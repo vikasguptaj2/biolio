@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import {
   CreditCard,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   Globe,
   Loader2,
   ShieldCheck,
+  ReceiptText,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -44,9 +45,30 @@ interface BillingPlan {
 
 interface CurrentSubscription {
   status: string;
+  current_period_start: string;
   current_period_end: string;
   billing_interval: string;
   plan_id: string;
+  cancel_at_period_end: boolean;
+}
+
+interface BillingPayment {
+  id: string;
+  receipt_number: string | null;
+  date: string;
+  plan_id: string | null;
+  interval: string | null;
+  amount_minor: number;
+  refunded_amount_minor: number;
+  currency: string;
+  payment_id: string;
+  status: string;
+  refunds: Array<{
+    id: string;
+    amount_minor: number;
+    status: string;
+    created_at: string;
+  }>;
 }
 
 interface CouponStatus {
@@ -99,12 +121,23 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+async function checkoutFingerprint(planId: string, planVersion: number, interval: string, coupon: string) {
+  const input = new TextEncoder().encode([planId, planVersion, interval, coupon].join("\u0000"));
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export default function BillingDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null);
   const [entitlements, setEntitlements] = useState<EntitlementData | null>(null);
   const [plans, setPlans] = useState<BillingPlan[]>([]);
   const [subscription, setSubscription] = useState<CurrentSubscription | null>(null);
+  const [payments, setPayments] = useState<BillingPayment[]>([]);
+  const [scheduledSubscription, setScheduledSubscription] = useState<CurrentSubscription | null>(null);
+  const [paymentHistoryError, setPaymentHistoryError] = useState("");
+  const [cancellationMessage, setCancellationMessage] = useState("");
+  const [canceling, setCanceling] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [billingInterval, setBillingInterval] = useState<"monthly" | "annual">("annual");
 
@@ -113,7 +146,6 @@ export default function BillingDashboardPage() {
   const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [checkoutMessage, setCheckoutMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const idempotencyByPlan = useRef(new Map<string, string>());
 
   useEffect(() => {
     async function loadBilling() {
@@ -162,14 +194,36 @@ export default function BillingDashboardPage() {
 
         const { data: currentPlan } = await supabase
           .from("subscriptions" as never)
-          .select("status, current_period_end, billing_interval, plan_id")
+          .select("status, current_period_start, current_period_end, billing_interval, plan_id, cancel_at_period_end")
           .eq("workspace_id", member.workspace_id)
           .eq("module", "bio")
           .in("status", ["trialing", "active", "past_due"])
-          .order("created_at", { ascending: false })
+          .lte("current_period_start", new Date().toISOString())
+          .gt("current_period_end", new Date().toISOString())
+          .order("current_period_start", { ascending: false })
           .limit(1)
           .maybeSingle();
         setSubscription(currentPlan as unknown as CurrentSubscription | null);
+
+        const { data: upcomingPlan } = await supabase
+          .from("subscriptions" as never)
+          .select("status, current_period_start, current_period_end, billing_interval, plan_id, cancel_at_period_end")
+          .eq("workspace_id", member.workspace_id)
+          .eq("module", "bio")
+          .in("status", ["trialing", "active", "past_due"])
+          .gt("current_period_start", new Date().toISOString())
+          .order("current_period_start", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        setScheduledSubscription(upcomingPlan as unknown as CurrentSubscription | null);
+
+        const paymentResponse = await fetch("/api/billing/invoices", { cache: "no-store" });
+        const paymentPayload = await paymentResponse.json();
+        if (paymentResponse.ok && Array.isArray(paymentPayload.payments)) {
+          setPayments(paymentPayload.payments as BillingPayment[]);
+        } else {
+          setPaymentHistoryError(paymentPayload?.error?.message || "Payment history is temporarily unavailable.");
+        }
       } catch (err) {
         console.error("Error loading billing", err);
       } finally {
@@ -232,10 +286,13 @@ export default function BillingDashboardPage() {
       setCheckoutLoading(null);
       return;
     }
-    let idempotencyKey = idempotencyByPlan.current.get(planId);
+    const appliedCoupon = couponStatus?.valid ? couponCode.trim().toUpperCase() : "";
+    const fingerprint = await checkoutFingerprint(planId, plan.version, billingInterval, appliedCoupon);
+    const storageKey = `biolio.checkout.${fingerprint}`;
+    let idempotencyKey = sessionStorage.getItem(storageKey) || undefined;
     if (!idempotencyKey) {
       idempotencyKey = crypto.randomUUID();
-      idempotencyByPlan.current.set(planId, idempotencyKey);
+      sessionStorage.setItem(storageKey, idempotencyKey);
     }
 
     try {
@@ -247,13 +304,20 @@ export default function BillingDashboardPage() {
           planId,
           planVersion: plan.version,
           billingInterval,
-          couponCode: couponStatus?.valid ? couponCode.trim().toUpperCase() : undefined,
+          couponCode: appliedCoupon || undefined,
         }),
       });
 
       const data = await res.json();
       if (!res.ok || !data.ok) {
+        if (data?.error?.code !== "CHECKOUT_RECOVERY_PENDING") sessionStorage.removeItem(storageKey);
         throw new Error(data?.error?.message || "Failed to initialize checkout session.");
+      }
+      if (data.status === "completed") {
+        sessionStorage.removeItem(storageKey);
+        setCheckoutMessage({ type: "success", text: "This payment is already verified and your plan is active." });
+        window.location.reload();
+        return;
       }
 
       // 2. Load Razorpay script
@@ -277,12 +341,11 @@ export default function BillingDashboardPage() {
           color: "#f36b3f",
         },
         handler: () => {
-          idempotencyByPlan.current.delete(planId);
           setCheckoutMessage({
             type: "success",
             text: "Razorpay confirmed your payment. Biolio is waiting for the signed payment notification before activating your plan.",
           });
-          void pollCheckoutStatus(data.checkoutSessionId);
+          void pollCheckoutStatus(data.checkoutSessionId, storageKey);
         },
         modal: {
           ondismiss: () => {
@@ -306,7 +369,7 @@ export default function BillingDashboardPage() {
     }
   };
 
-  async function pollCheckoutStatus(sessionId: string) {
+  async function pollCheckoutStatus(sessionId: string, storageKey: string) {
     for (let attempt = 0; attempt < 12; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       try {
@@ -316,11 +379,13 @@ export default function BillingDashboardPage() {
         const data = await response.json();
         if (!response.ok) continue;
         if (data.status === "completed") {
+          sessionStorage.removeItem(storageKey);
           setCheckoutMessage({ type: "success", text: "Payment verified. Your Biolio Bio plan is active." });
           window.location.reload();
           return;
         }
         if (data.status === "failed" || data.status === "expired") {
+          sessionStorage.removeItem(storageKey);
           setCheckoutMessage({ type: "error", text: "Payment was not completed. Your plan has not changed." });
           return;
         }
@@ -333,6 +398,27 @@ export default function BillingDashboardPage() {
       text: "Payment confirmation is still processing. Your plan will update after Razorpay’s signed notification arrives.",
     });
     setCheckoutLoading(null);
+  }
+
+  async function handleCancelAtPeriodEnd() {
+    if (!subscription || canceling) return;
+    setCanceling(true);
+    setCancellationMessage("");
+    try {
+      const response = await fetch("/api/billing/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const payload = await response.json();
+      if (!response.ok || !payload.ok) throw new Error(payload?.error?.message || "Cancellation preference could not be saved.");
+      setSubscription({ ...subscription, cancel_at_period_end: true });
+      setCancellationMessage(payload.message || "Your paid access remains available through the end of this prepaid term.");
+    } catch (error) {
+      setCancellationMessage(error instanceof Error ? error.message : "Cancellation preference could not be saved.");
+    } finally {
+      setCanceling(false);
+    }
   }
 
   if (loading) {
@@ -352,13 +438,13 @@ export default function BillingDashboardPage() {
       <div>
         <div className="inline-flex items-center gap-2 rounded-full border border-[#e5dcd1] bg-[#fffdf8] px-3 py-1 text-xs font-bold text-[#c45a3a] mb-2 shadow-xs">
           <CreditCard className="h-3.5 w-3.5 text-[#f36b3f]" />
-          DOMESTIC INR COMMERCIAL CONTRACTS
+          INR PREPAID PLANS
         </div>
         <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-[#211b29]">
           Plans &amp; Entitlements
         </h1>
         <p className="text-xs text-[#7c727e] max-w-xl">
-          Review your current quotas, active product modules, and manage plan upgrades with atomic coupon verification.
+          Review your current Bio plan, manage one-time prepaid terms, and view verified Razorpay payment receipts. Plans do not auto-renew.
         </p>
       </div>
 
@@ -434,11 +520,24 @@ export default function BillingDashboardPage() {
                   {plans.find((plan) => plan.id === subscription.plan_id)?.name || subscription.plan_id}
                 </div>
                 <p className="text-[11px] text-[#7c727e]">
-                  {subscription.status === "active" ? "Active" : subscription.status.replaceAll("_", " ")} · Renews or ends {new Date(subscription.current_period_end).toLocaleDateString()}
+                  {subscription.status === "active" ? "Active" : subscription.status.replaceAll("_", " ")} · Access through {new Date(subscription.current_period_end).toLocaleDateString()} · No automatic renewal
                 </p>
+                {!subscription.cancel_at_period_end && (
+                  <button type="button" onClick={() => void handleCancelAtPeriodEnd()} disabled={canceling} className="mt-3 inline-flex items-center gap-2 rounded-lg border border-[#e5dcd1] px-3 py-2 text-[10px] font-bold text-[#695f6c] hover:border-[#f36b3f] disabled:opacity-50">
+                    {canceling ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                    Set no-renew preference
+                  </button>
+                )}
+                {subscription.cancel_at_period_end && <p className="mt-2 text-[10px] font-semibold text-[#277a67]">No-renew preference saved.</p>}
+                {cancellationMessage && <p role="status" className="mt-2 text-[10px] text-[#695f6c]">{cancellationMessage}</p>}
               </>
             ) : (
               <p className="text-[11px] text-[#7c727e]">No paid Biolio Bio subscription is active for this workspace.</p>
+            )}
+            {scheduledSubscription && (
+              <p className="mt-2 rounded-lg bg-[#f3ece2] px-3 py-2 text-[10px] text-[#695f6c]">
+                Next prepaid term: {plans.find((plan) => plan.id === scheduledSubscription.plan_id)?.name || scheduledSubscription.plan_id}, starts {new Date(scheduledSubscription.current_period_start).toLocaleDateString()} and ends {new Date(scheduledSubscription.current_period_end).toLocaleDateString()}.
+              </p>
             )}
           </div>
         </div>
@@ -537,7 +636,7 @@ export default function BillingDashboardPage() {
 
                 <button
                   type="button"
-                  disabled={checkoutLoading === plan.id || isCurrent}
+              disabled={checkoutLoading === plan.id}
                   onClick={() => handleStartCheckout(plan.id)}
                   className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#211b29] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-50 transition-colors shadow-xs"
                 >
@@ -545,7 +644,7 @@ export default function BillingDashboardPage() {
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <>
-                      {isCurrent ? "Current plan" : `Continue with Razorpay`}
+                      {isCurrent ? "Prepay next term" : subscription || scheduledSubscription ? "Schedule next prepaid term" : "Continue with Razorpay"}
                       <ArrowRight className="h-3.5 w-3.5 text-[#f36b3f]" />
                     </>
                   )}
@@ -606,6 +705,56 @@ export default function BillingDashboardPage() {
           </div>
         )}
       </div>
+
+      <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-5">
+          <div>
+            <div className="inline-flex items-center gap-2 text-xs font-bold text-[#c45a3a]"><ReceiptText className="h-4 w-4 text-[#f36b3f]" /> VERIFIED PAYMENT RECORDS</div>
+            <h2 className="font-editorial text-xl font-bold text-[#211b29] mt-1">Payment history &amp; receipts</h2>
+          </div>
+          <p className="text-[11px] text-[#7c727e]">Amounts and refunds are reconciled from Razorpay payment events.</p>
+        </div>
+        {paymentHistoryError ? (
+          <p role="alert" className="rounded-lg bg-[#fde8eb] px-3 py-2 text-xs text-[#a62639]">{paymentHistoryError}</p>
+        ) : payments.length ? (
+          <div className="divide-y divide-[#eee6dc]">
+            {payments.map((payment) => {
+              const planName = plans.find((plan) => plan.id === payment.plan_id)?.name || payment.plan_id || "Biolio Bio";
+              const amount = new Intl.NumberFormat("en-IN", { style: "currency", currency: payment.currency }).format(payment.amount_minor / 100);
+              const refunded = payment.refunded_amount_minor > 0
+                ? new Intl.NumberFormat("en-IN", { style: "currency", currency: payment.currency }).format(payment.refunded_amount_minor / 100)
+                : null;
+              return (
+                <div key={payment.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#211b29]">
+                      <span>{planName}</span>
+                      <span className="rounded-full bg-[#f3ece2] px-2 py-0.5 text-[9px] uppercase tracking-wide text-[#695f6c]">{payment.status.replaceAll("_", " ")}</span>
+                    </div>
+                    <div className="mt-1 text-[10px] text-[#7c727e]">
+                      {new Date(payment.date).toLocaleString()} · {payment.interval || "payment attempt"}
+                      {payment.receipt_number ? ` · Receipt ${payment.receipt_number}` : " · Receipt issued after successful payment"}
+                    </div>
+                    <div className="mt-1 truncate font-mono text-[10px] text-[#8c828b]">{payment.payment_id}</div>
+                  </div>
+                  <div className="shrink-0 text-left sm:text-right">
+                    <div className="text-sm font-bold text-[#211b29]">{amount}</div>
+                    {refunded && <div className="text-[10px] text-[#a62639]">Refunded {refunded}</div>}
+                    {payment.refunds.map((refund) => (
+                      <div key={refund.id} className={`text-[10px] ${refund.status === "confirmed" ? "text-[#277a67]" : refund.status === "failed" ? "text-[#a62639]" : "text-[#7c727e]"}`}>
+                        {refund.status.replaceAll("_", " ")} · {new Intl.NumberFormat("en-IN", { style: "currency", currency: payment.currency }).format(refund.amount_minor / 100)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="rounded-xl bg-[#fbf8f2] px-4 py-6 text-center text-xs text-[#7c727e]">Payments and receipts will appear here after your first checkout.</p>
+        )}
+        <p className="mt-4 text-[10px] text-[#8c828b]">Biolio records the amount collected and any confirmed refund. A tax invoice needs merchant tax details that are not configured in this workspace.</p>
+      </section>
     </div>
   );
 }

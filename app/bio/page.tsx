@@ -43,7 +43,7 @@ export default function BioProductPage() {
                   href="/templates"
                   className="inline-flex items-center gap-2 rounded-lg border border-[#e5dcd1] bg-[#fffdf8] px-6 py-3.5 text-xs font-bold text-[#211b29] hover:bg-[#f4efe7] transition-colors"
                 >
-                  Explore 6 Seeded Templates
+                  Explore portfolio templates
                 </Link>
               </div>
             </div>

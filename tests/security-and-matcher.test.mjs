@@ -40,6 +40,85 @@ test("B-02: No hardcoded fallback password or secret exists in lib/admin-auth.ts
   );
 });
 
+test("Phase 0: creator navigation does not expose the operator login", () => {
+  for (const relativePath of [
+    "app/dashboard/layout.tsx",
+    "app/signin/page.tsx",
+    "components/marketing/footer.tsx",
+  ]) {
+    const source = fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
+    assert.doesNotMatch(source, /\/admin\/login/, `${relativePath} must not link to the admin login`);
+  }
+});
+
+test("Phase 0: admin pages and APIs require the isolated operator session", () => {
+  const middleware = fs.readFileSync(path.join(repoRoot, "lib/supabase/middleware.ts"), "utf8");
+  const adminLayout = fs.readFileSync(path.join(repoRoot, "app/admin/layout.tsx"), "utf8");
+  const adminAuth = fs.readFileSync(path.join(repoRoot, "lib/admin-auth.ts"), "utf8");
+  const adminOps = fs.readFileSync(path.join(repoRoot, "app/api/admin/ops/route.ts"), "utf8");
+
+  assert.match(middleware, /pathname\.startsWith\("\/admin"\)/);
+  assert.match(middleware, /request\.cookies\.get\(ADMIN_COOKIE_NAME\)/);
+  assert.match(adminLayout, /getVerifiedAdminSession\(\)/);
+  assert.match(adminLayout, /if \(!adminSession\)[\s\S]*redirect\("\/admin\/login"\)/);
+  assert.match(adminAuth, /cookieStore\.get\(ADMIN_COOKIE_NAME\)/);
+  assert.match(adminAuth, /admin_sessions/);
+  assert.match(adminOps, /requireAdminPermission\(/);
+  assert.match(adminOps, /410/);
+});
+
+test("Phase 0: public creator pages use an anonymous client and published-only reads", () => {
+  const publicClient = fs.readFileSync(path.join(repoRoot, "lib/supabase/public.ts"), "utf8");
+  const profilePage = fs.readFileSync(path.join(repoRoot, "app/[handle]/page.tsx"), "utf8");
+  const blogPage = fs.readFileSync(path.join(repoRoot, "app/[handle]/blog/[slug]/page.tsx"), "utf8");
+  const handleCheck = fs.readFileSync(path.join(repoRoot, "app/api/bio/handle/check/route.ts"), "utf8");
+  const contactRoute = fs.readFileSync(path.join(repoRoot, "app/api/bio/contact/route.ts"), "utf8");
+
+  assert.match(publicClient, /persistSession:\s*false/);
+  assert.match(profilePage, /createPublicClient/);
+  assert.doesNotMatch(profilePage, /@\/lib\/supabase\/server/);
+  assert.match(profilePage, /public_get_bio/);
+  assert.match(profilePage, /publicBio\.status !== "ok"/);
+  assert.match(blogPage, /createPublicClient/);
+  assert.doesNotMatch(blogPage, /@\/lib\/supabase\/server/);
+  assert.match(blogPage, /public_get_bio/);
+  assert.match(blogPage, /publicBio\?\.status === "ok"/);
+  const publicMigration = fs.readFileSync(path.join(repoRoot, "supabase/migrations/020_public_bio_and_atomic_studio.sql"), "utf8");
+  assert.match(publicMigration, /bp\.is_published\s*=\s*TRUE/);
+  assert.match(publicMigration, /bp\.moderation_state\s*=\s*'normal'/);
+  assert.match(publicMigration, /b\.status\s*=\s*'published'::public\.content_status/);
+  assert.match(handleCheck, /createPublicClient/);
+  assert.match(handleCheck, /reservedError/);
+  assert.match(handleCheck, /existingError/);
+  assert.match(contactRoute, /public_get_bio/);
+  assert.match(contactRoute, /rateLimitError/);
+  assert.match(contactRoute, /insertError/);
+});
+
+test("Phase 0: creator workspace authorization fails closed on lookup errors and unknown roles", () => {
+  const guard = fs.readFileSync(path.join(repoRoot, "lib/server/http/guard.ts"), "utf8");
+  const entitlements = fs.readFileSync(path.join(repoRoot, "lib/server/entitlements/guard.ts"), "utf8");
+
+  assert.match(guard, /if \(profileError\)/);
+  assert.match(guard, /if \(membershipError\)/);
+  assert.match(guard, /if \(ownershipError\)/);
+  assert.match(guard, /if \(workspaceError\)/);
+  assert.match(guard, /hasOwnProperty\.call\(roleRank, role\)/);
+  assert.match(entitlements, /if \(workspaceError\)/);
+});
+
+test("Each available Bio template has its own public renderer and local preview artwork", async () => {
+  const { BIO_TEMPLATES } = await import("../lib/design-tokens.ts");
+  const renderers = fs.readFileSync(path.join(repoRoot, "components/bio/template-renderers.tsx"), "utf8");
+  const registry = renderers.slice(renderers.indexOf("export const BIO_TEMPLATE_RENDERERS"));
+  const entries = [...registry.matchAll(/^\s*"([\w-]+)":\s*(\w+Renderer),/gm)];
+  assert.deepEqual(entries.map((entry) => entry[1]).sort(), BIO_TEMPLATES.map(({ id }) => id).sort());
+  assert.equal(new Set(entries.map((entry) => entry[2])).size, 3);
+  for (const template of BIO_TEMPLATES) {
+    assert.ok(fs.existsSync(path.join(repoRoot, "public", template.previewImage)));
+  }
+});
+
 test("B-03 & B-14: Instagram webhook enforces X-Hub-Signature-256 and self-comment suppression", () => {
   const igContent = fs.readFileSync(
     path.join(repoRoot, "app/api/webhooks/instagram/route.ts"),
@@ -157,34 +236,7 @@ test("B-25: Every top-level static route directory under app/ is reserved in SQL
   }
 });
 
-test("Enterprise v6: all 17 templates exist in design-tokens.ts and authenticated backend routes are present", () => {
-  const tokensSource = fs.readFileSync(
-    path.join(repoRoot, "lib/design-tokens.ts"),
-    "utf8"
-  );
-  const expectedSlugs = [
-    "sunday-studio",
-    "coastline",
-    "form-function",
-    "atelier-editorial",
-    "soft-focus",
-    "field-notes",
-    "studio-hours",
-    "obsidian-noir",
-    "sage-botanical",
-    "studio-minimal",
-    "sunset-amber",
-    "tokyo-cyber",
-    "monochrome-stark",
-    "terracotta-warmth",
-    "electric-indigo",
-    "brutalist-raw",
-    "velvet-night",
-  ];
-  for (const slug of expectedSlugs) {
-    assert.ok(tokensSource.includes(`id: "${slug}"`), `Missing template slug: ${slug}`);
-  }
-
+test("Enterprise v6: authenticated backend routes are present", () => {
   assert.ok(fs.existsSync(path.join(repoRoot, "lib/server/http/guard.ts")), "Missing guard.ts");
   assert.ok(fs.existsSync(path.join(repoRoot, "app/api/bio/studio/route.ts")), "Missing /api/bio/studio/route.ts");
   assert.ok(fs.existsSync(path.join(repoRoot, "app/api/automation/workflows/route.ts")), "Missing /api/automation/workflows/route.ts");

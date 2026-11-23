@@ -2,7 +2,10 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { useEffect, useState } from "react";
-import { BIO_TEMPLATES } from "@/lib/design-tokens";
+import { resolveBioTemplate, DEFAULT_BIO_TEMPLATE_ID, type BioTemplateId } from "@/lib/design-tokens";
+import { TemplatePicker } from "@/components/bio/template-picker";
+import { TemplateThumbnail } from "@/components/bio/template-thumbnail";
+import { BioTemplateRenderer } from "@/components/bio/template-renderers";
 import { CloudinaryUpload } from "@/components/media/cloudinary-upload";
 import type { EvaluatedWorkspaceEntitlements } from "@/lib/entitlements";
 import {
@@ -16,7 +19,6 @@ import {
   CheckCircle2,
   Loader2,
   Sparkles,
-  Lock,
   Copy,
   Eye,
   ChevronUp,
@@ -66,7 +68,7 @@ export default function BioStudioPage() {
   const [entitlements, setEntitlements] =
     useState<EvaluatedWorkspaceEntitlements | null>(null);
   const [handle, setHandle] = useState("");
-  const [bioProfileId, setBioProfileId] = useState("");
+  const [draftVersion, setDraftVersion] = useState(1);
   const [avatarMediaId, setAvatarMediaId] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState("");
   const [coverMediaId, setCoverMediaId] = useState<string | null>(null);
@@ -78,7 +80,7 @@ export default function BioStudioPage() {
   const [location, setLocation] = useState("");
   const [igFollowers, setIgFollowers] = useState("");
   const [ytSubscribers, setYtSubscribers] = useState("");
-  const [templateId, setTemplateId] = useState("sunday-studio");
+  const [templateId, setTemplateId] = useState<BioTemplateId>(DEFAULT_BIO_TEMPLATE_ID);
   const [showBiolioBranding, setShowBiolioBranding] = useState(true);
   const [seoTitle, setSeoTitle] = useState("");
   const [seoDescription, setSeoDescription] = useState("");
@@ -106,6 +108,9 @@ export default function BioStudioPage() {
       url: string;
       icon: string;
       is_visible: boolean;
+      link_type?: string;
+      platform?: string | null;
+      is_featured?: boolean;
     }>
   >([]);
 
@@ -130,6 +135,8 @@ export default function BioStudioPage() {
       campaign_summary: string;
       collab_year: string;
       case_study_url: string;
+      category?: string;
+      is_featured?: boolean;
     }>
   >([]);
 
@@ -141,6 +148,15 @@ export default function BioStudioPage() {
       category: string;
       excerpt: string;
       content_markdown: string;
+      content_json?: Record<string, unknown>;
+      content_text?: string;
+      content_schema_version?: number;
+      sanitized_html?: string;
+      reading_time_minutes?: number;
+      published_at?: string | null;
+      seo_title?: string | null;
+      seo_description?: string | null;
+      cover_media_id?: string | null;
       status: string;
     }>
   >([]);
@@ -206,7 +222,7 @@ export default function BioStudioPage() {
 
         setEntitlements(data.entitlements);
         const p = data.profile || {};
-        setBioProfileId(p.id || "");
+        setDraftVersion(Number(p.draft_version || 1));
         setAvatarMediaId(p.avatar_media_id || null);
         setCoverMediaId(p.cover_media_id || null);
         setAvatarUrl(p.avatar_url || "");
@@ -219,7 +235,9 @@ export default function BioStudioPage() {
         setShortBio(p.short_bio || p.about_story || "");
         setCategory(p.category || "");
         setLocation(p.location || "");
-        setTemplateId(p.template_id || "sunday-studio");
+        const requestedTemplate = new URLSearchParams(window.location.search).get("template");
+        setTemplateId(resolveBioTemplate(requestedTemplate || p.template_id).id);
+        if (requestedTemplate) setActiveTab("style");
         setSeoTitle(
           p.seo_title ||
             (p.display_name ? `${p.display_name} — Creator Website` : "")
@@ -254,12 +272,15 @@ export default function BioStudioPage() {
 
         if (Array.isArray(data.links) && data.links.length > 0) {
           setLinks(
-            data.links.map((l: { id?: string; title: string; url: string; icon?: string; is_visible?: boolean }) => ({
+            data.links.map((l: { id?: string; title: string; url: string; icon?: string; is_visible?: boolean; link_type?: string; platform?: string | null; is_featured?: boolean }) => ({
               id: l.id,
               title: l.title,
               url: l.url,
               icon: l.icon || "✦",
               is_visible: Boolean(l.is_visible ?? true),
+              link_type: l.link_type || "standard",
+              platform: l.platform || null,
+              is_featured: Boolean(l.is_featured),
             }))
           );
         } else {
@@ -288,13 +309,15 @@ export default function BioStudioPage() {
           data.collaborations.length > 0
         ) {
           setCollaborations(
-            data.collaborations.map((c: { id?: string; brand_name: string; campaign_title?: string; campaign_summary?: string; collab_year?: string; case_study_url?: string }) => ({
+            data.collaborations.map((c: { id?: string; brand_name: string; campaign_title?: string; campaign_summary?: string; collab_year?: string; case_study_url?: string; category?: string; is_featured?: boolean }) => ({
               id: c.id,
               brand_name: c.brand_name,
               campaign_title: c.campaign_title || "Creative Partner",
               campaign_summary: c.campaign_summary || "",
               collab_year: c.collab_year || "2026",
               case_study_url: c.case_study_url || "https://biolio.site",
+              category: c.category || "Campaign",
+              is_featured: Boolean(c.is_featured),
             }))
           );
         } else {
@@ -303,13 +326,22 @@ export default function BioStudioPage() {
 
         if (Array.isArray(data.blogPosts) && data.blogPosts.length > 0) {
           setBlogPosts(
-            data.blogPosts.map((b: { id?: string; title: string; slug: string; category?: string; excerpt?: string; content_markdown?: string; status?: string }) => ({
+            data.blogPosts.map((b: { id?: string; title: string; slug: string; category?: string; excerpt?: string; content_markdown?: string; content_json?: Record<string, unknown>; content_text?: string; content_schema_version?: number; sanitized_html?: string; reading_time_minutes?: number; published_at?: string | null; seo_title?: string | null; seo_description?: string | null; cover_media_id?: string | null; status?: string }) => ({
               id: b.id,
               title: b.title,
               slug: b.slug,
               category: b.category || "EDITORIAL",
               excerpt: b.excerpt || "",
               content_markdown: b.content_markdown || "",
+              content_json: b.content_json || {},
+              content_text: b.content_text || "",
+              content_schema_version: b.content_schema_version || 1,
+              sanitized_html: b.sanitized_html || "",
+              reading_time_minutes: b.reading_time_minutes || 1,
+              published_at: b.published_at || null,
+              seo_title: b.seo_title || null,
+              seo_description: b.seo_description || null,
+              cover_media_id: b.cover_media_id || null,
               status: b.status || "published",
             }))
           );
@@ -350,6 +382,7 @@ export default function BioStudioPage() {
           showBiolioBranding,
           avatarMediaId,
           coverMediaId,
+          expectedDraftVersion: draftVersion,
           sectionsVisibility,
           sectionOrder,
           creatorMetrics: [
@@ -362,7 +395,7 @@ export default function BioStudioPage() {
           links,
           gallery: galleryItems,
           collaborations,
-          blogPosts,
+          ...(entitlements?.canUseBlogPublishing ? { blogPosts } : {}),
           publish: true,
         }),
       });
@@ -370,6 +403,26 @@ export default function BioStudioPage() {
       if (!res.ok) {
         setErrorMsg(data?.error?.message || "Failed to publish changes.");
       } else {
+        if (Number.isSafeInteger(data?.draft_version)) setDraftVersion(data.draft_version);
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("template")) {
+          url.searchParams.delete("template");
+          window.history.replaceState(window.history.state, "", url);
+        }
+        if (data?.savedIds) {
+          const savedLinks = new Map<number, string>((data.savedIds.links || []).map((item: { id: string; position: number }) => [item.position, item.id]));
+          const savedGallery = new Map<number, string>((data.savedIds.gallery || []).map((item: { id: string; position: number }) => [item.position, item.id]));
+          const savedCollaborations = new Map<number, string>((data.savedIds.collaborations || []).map((item: { id: string; position: number }) => [item.position, item.id]));
+          const savedBlogPosts = new Map<string, string>((data.savedIds.blogPosts || []).map((item: { id: string; slug: string }) => [item.slug, item.id]));
+          setLinks((items) => items.map((item, position) => ({ ...item, id: savedLinks.get(position) || item.id })));
+          setGalleryItems((items) => items.map((item, position) => ({ ...item, id: savedGallery.get(position) || item.id })));
+          setCollaborations((items) => items.map((item, position) => ({ ...item, id: savedCollaborations.get(position) || item.id })));
+          setBlogPosts((items) => items.map((item) => ({ ...item, id: savedBlogPosts.get(item.slug) || item.id })));
+        }
+        if (data?.publishError) {
+          setErrorMsg(data.publishError.message || "Your changes were saved but could not be published.");
+          return;
+        }
         if (data?.published?.version_number) {
           setPublishedVersion(data.published.version_number);
         }
@@ -407,8 +460,11 @@ export default function BioStudioPage() {
     );
   }
 
-  const activeTemplate =
-    BIO_TEMPLATES.find((t) => t.id === templateId) || BIO_TEMPLATES[0];
+  const activeTemplate = resolveBioTemplate(templateId);
+  const previewGallery = sectionsVisibility.gallery !== false ? galleryItems.filter((item) => item.external_url) : [];
+  const featured = sectionsVisibility.featured_work !== false ? galleryItems.find((item) => item.is_featured && item.external_url) : undefined;
+  const heroItem = featured || previewGallery[0];
+  const previewLinks = sectionsVisibility.links !== false ? links.filter((link) => link.is_visible) : [];
 
   // Full-Page Public View Preview Mode
   if (activeTab === "preview") {
@@ -420,10 +476,10 @@ export default function BioStudioPage() {
               BIOLIO BIO &bull; PUBLIC VIEW
             </div>
             <h1 className="font-editorial text-4xl font-semibold text-[#251d2a]">
-              This is what the world sees.
+              Preview your design
             </h1>
             <p className="text-xs text-[#817680] mt-1">
-              Full-page preview of <code className="font-mono">biolio.site/{handle}</code> using the{" "}
+              Draft layout, links and gallery for <code className="font-mono">biolio.site/{handle}</code> in the{" "}
               <strong>{activeTemplate.name}</strong> template.
             </p>
           </div>
@@ -446,109 +502,49 @@ export default function BioStudioPage() {
           </div>
         </div>
 
-        <div className="rounded-[7px] border border-[#e5dbd0] bg-[#eee8e3] p-6">
-          <div
-            className="mx-auto max-w-3xl rounded-2xl overflow-hidden shadow-2xl border"
-            style={{
-              backgroundColor: activeTemplate.theme.bg,
-              color: activeTemplate.theme.text,
-              borderColor: activeTemplate.theme.border,
-            }}
+        <div className="overflow-hidden rounded-xl border border-[#e5dbd0]">
+          <BioTemplateRenderer
+            template={activeTemplate}
+            displayName={displayName || handle}
+            handle={handle}
+            homeHref="#creator-main"
+            category={category}
+            location={location}
+            tagline={tagline}
+            shortBio={shortBio}
+            avatarUrl={avatarUrl || null}
+            coverUrl={coverUrl || null}
+            heroMedia={heroItem ? { source: heroItem.external_url, title: heroItem.title, isVideo: heroItem.media_type === "video_embed" } : null}
+            initials={(displayName || handle).trim().slice(0, 1).toUpperCase()}
+            hasVisibleWork={previewGallery.length > 0}
+            workAnchor="#portfolio"
+            contactIsVisible={false}
+            showBranding={showBiolioBranding}
+            navigation={[
+              ...(previewLinks.length ? [{ key: "links", id: "links", label: "Links" }] : []),
+              ...(previewGallery.length ? [{ key: "gallery", id: "portfolio", label: "Portfolio" }] : []),
+            ]}
           >
-            <div
-              className="h-64 p-8 flex items-end relative bg-cover bg-center"
-              style={{
-                backgroundImage: `linear-gradient(90deg, rgba(33,27,41,0.75), rgba(33,27,41,0.2)), url('${activeTemplate.previewImage}')`,
-              }}
-            >
-              <div className="text-white">
-                <span className="rounded bg-white/20 px-2.5 py-1 text-[9px] font-extrabold uppercase tracking-wider">
-                  {category}
-                </span>
-                <h2 className="font-editorial text-4xl font-bold mt-3">
-                  {displayName}
-                </h2>
-                <p className="text-xs opacity-90 mt-1">{tagline}</p>
-              </div>
-            </div>
-
-            <div className="p-8 space-y-8">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b pb-6" style={{ borderColor: activeTemplate.theme.border }}>
-                <div>
-                  <div className="text-[9px] font-extrabold uppercase tracking-widest opacity-60">
-                    A LITTLE ABOUT ME
-                  </div>
-                  <p className="font-editorial text-lg mt-2 max-w-xl leading-relaxed">
-                    {shortBio}
-                  </p>
+            {previewLinks.length > 0 && <section id="links" className="py-10">
+              <h2 className="mb-4 text-2xl font-bold">Links</h2>
+              <div className="grid gap-2">{previewLinks.map((link, index) => (
+                <div key={link.id || index} className="border p-3" style={{ backgroundColor: activeTemplate.theme.cardBg, borderColor: activeTemplate.theme.border, borderRadius: activeTemplate.theme.cardRadius }}>
+                  {link.icon} {link.title}
                 </div>
-                <div className="flex gap-3 shrink-0">
-                  <div className="rounded-lg border p-3 text-center min-w-[90px]" style={{ backgroundColor: activeTemplate.theme.cardBg, borderColor: activeTemplate.theme.border }}>
-                    <div className="text-[10px] opacity-70">◎ Instagram</div>
-                    <div className="font-bold text-sm mt-0.5">{igFollowers}</div>
-                  </div>
-                  <div className="rounded-lg border p-3 text-center min-w-[90px]" style={{ backgroundColor: activeTemplate.theme.cardBg, borderColor: activeTemplate.theme.border }}>
-                    <div className="text-[10px] opacity-70">▶ YouTube</div>
-                    <div className="font-bold text-sm mt-0.5">{ytSubscribers}</div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Links */}
-              <div className="space-y-2.5">
-                <div className="text-[9px] font-extrabold uppercase tracking-widest opacity-60">
-                  FEATURED DESTINATIONS
-                </div>
-                {links
-                  .filter((l) => l.is_visible)
-                  .map((l, i) => (
-                    <div
-                      key={i}
-                      className="flex items-center justify-between p-3.5 border text-xs font-bold"
-                      style={{
-                        backgroundColor: activeTemplate.theme.cardBg,
-                        borderColor: activeTemplate.theme.border,
-                        borderRadius: activeTemplate.theme.cardRadius,
-                      }}
-                    >
-                      <span>
-                        {l.icon} {l.title}
-                      </span>
-                      <span>↗</span>
-                    </div>
-                  ))}
-              </div>
-
-              {/* Gallery */}
-              {galleryItems.length > 0 && (
-                <div className="space-y-3">
-                  <div className="text-[9px] font-extrabold uppercase tracking-widest opacity-60">
-                    SELECTED VISUAL STORIES
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {galleryItems.slice(0, 6).map((g, i) => (
-                      <div
-                        key={i}
-                        className="rounded-lg overflow-hidden border"
-                        style={{ borderColor: activeTemplate.theme.border }}
-                      >
-                        {g.external_url && (g.media_type === "video_embed" ? (
-                          <a href={parsePublicVideoLink(g.external_url)?.canonicalUrl || undefined} target="_blank" rel="noopener noreferrer" className="flex h-36 items-center justify-center bg-[#211b29] px-3 text-center text-xs font-bold text-white">
-                            {parsePublicVideoLink(g.external_url)?.hostLabel || "Video link"}
-                          </a>
-                        ) : (
-                          <img src={g.external_url} alt={g.title} className="h-36 w-full object-cover" />
-                        ))}
-                        <div className="p-2.5 text-[11px] font-bold truncate">
-                          {g.title}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+              ))}</div>
+            </section>}
+            {previewGallery.length > 0 && <section id="portfolio" className="py-10">
+              <h2 className="mb-4 text-2xl font-bold">Portfolio</h2>
+              <div className="grid gap-4 sm:grid-cols-2">{previewGallery.map((item, index) => (
+                <figure key={item.id || index} className="min-w-0">
+                  {item.media_type === "video_embed" ? (
+                    <a href={parsePublicVideoLink(item.external_url)?.canonicalUrl || undefined} target="_blank" rel="noopener noreferrer" className="grid aspect-video place-items-center bg-[#211b29] p-4 text-center text-sm font-bold text-white">Watch on {parsePublicVideoLink(item.external_url)?.hostLabel || "video platform"}</a>
+                  ) : <img src={item.external_url} alt={item.title} className="aspect-video w-full object-cover" />}
+                  <figcaption className="mt-2 text-sm font-bold">{item.title}</figcaption>
+                </figure>
+              ))}</div>
+            </section>}
+          </BioTemplateRenderer>
         </div>
       </div>
     );
@@ -723,7 +719,7 @@ export default function BioStudioPage() {
                 <span className="h-5 w-5 rounded bg-white flex items-center justify-center text-[10px]">
                   ✧
                 </span>
-                <span>Templates &amp; theme (17)</span>
+                <span>Templates &amp; theme</span>
               </button>
 
               <div className="mt-4 rounded-[5px] border border-[#e2d8ef] bg-[#f2edf8] p-3 text-[10px] text-[#79659e] leading-relaxed">
@@ -787,7 +783,6 @@ export default function BioStudioPage() {
                         <CloudinaryUpload
                           purpose="avatar"
                           resourceType="image"
-                          bioProfileId={bioProfileId || undefined}
                           onUploaded={(asset) => {
                             setAvatarMediaId(asset.id);
                             setAvatarUrl(asset.secure_url);
@@ -807,7 +802,6 @@ export default function BioStudioPage() {
                         <CloudinaryUpload
                           purpose="cover"
                           resourceType="image"
-                          bioProfileId={bioProfileId || undefined}
                           onUploaded={(asset) => {
                             setCoverMediaId(asset.id);
                             setCoverUrl(asset.secure_url);
@@ -1319,6 +1313,8 @@ export default function BioStudioPage() {
                             category: "EDITORIAL",
                             excerpt: "",
                             content_markdown: "",
+                            content_json: {},
+                            content_text: "",
                             status: "draft",
                           },
                         ])
@@ -1383,6 +1379,9 @@ export default function BioStudioPage() {
                             onChange={(e) => {
                               const next = [...blogPosts];
                               next[idx].content_markdown = e.target.value;
+                              next[idx].content_text = e.target.value;
+                              next[idx].content_json = {};
+                              next[idx].sanitized_html = undefined;
                               next[idx].excerpt = e.target.value.slice(0, 140);
                               setBlogPosts(next);
                             }}
@@ -1498,61 +1497,13 @@ export default function BioStudioPage() {
                 <div className="space-y-4">
                   <div>
                     <h3 className="font-display text-base font-extrabold text-[#211b29]">
-                      Find your visual language (All 17 Seeded Templates).
+                      Choose a portfolio template
                     </h3>
-                    <p className="text-[11px] text-[#857a83]">
-                      Select any template below to update your live phone preview immediately.
+                    <p className="text-xs text-[#675d69]">
+                      Choose a design, then publish to update your public website.
                     </p>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[430px] overflow-y-auto pr-1">
-                    {BIO_TEMPLATES.map((tpl) => {
-                      const locked =
-                        tpl.minTier !== "free" &&
-                        !entitlements?.canUseCustomThemes;
-                      const selected = templateId === tpl.id;
-                      return (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          disabled={locked}
-                          onClick={() => setTemplateId(tpl.id)}
-                          className={`rounded-[7px] border-2 p-3 text-left transition-all cursor-pointer ${
-                            selected
-                              ? "border-[#f36b3f] bg-[#fff5f0]"
-                              : "border-[#e5dcd1] bg-white hover:border-[#cbb9a9]"
-                          } ${locked ? "opacity-60 cursor-not-allowed" : ""}`}
-                        >
-                          <div className="flex gap-1.5 mb-2">
-                            {[
-                              tpl.theme.bg,
-                              tpl.theme.cardBg,
-                              tpl.theme.accent,
-                              tpl.theme.text,
-                            ].map((hex, i) => (
-                              <span
-                                key={i}
-                                className="h-5 flex-1 rounded border border-black/10"
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="font-editorial font-bold text-sm text-[#211b29]">
-                              {tpl.name}
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded bg-[#eee6dc] px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-[#211b29]">
-                              {locked && <Lock className="h-2.5 w-2.5" />}
-                              {tpl.minTier}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-[#7c727e] mt-1 line-clamp-1">
-                            {tpl.description}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <TemplatePicker value={templateId} onChange={setTemplateId} />
                 </div>
               )}
             </div>
@@ -1567,7 +1518,7 @@ export default function BioStudioPage() {
                 Live preview
               </div>
               <div className="text-[10px] text-[#857a83]">
-                {activeTemplate.name} &bull; Mobile view
+                {activeTemplate.name} &bull; Style preview
               </div>
             </div>
             <span className="rounded bg-[#e4f1eb] px-2 py-0.5 text-[9px] font-extrabold uppercase text-[#277a67]">
@@ -1585,40 +1536,11 @@ export default function BioStudioPage() {
             >
               <div>
                 <div className="mx-auto h-3 w-20 rounded-b-lg bg-[#211b29] -mt-3.5 mb-3" />
-                <div className="text-center space-y-1.5">
-                  <img
-                    src={activeTemplate.previewImage}
-                    alt={displayName}
-                    className="h-16 w-16 mx-auto object-cover border-2 border-white shadow"
-                    style={{
-                      borderRadius: activeTemplate.theme.avatarRadius,
-                    }}
-                  />
-                  <h3 className="font-editorial text-base font-bold">
-                    {displayName}
-                  </h3>
-                  <p
-                    className="text-[9px] leading-relaxed px-2"
-                    style={{ color: activeTemplate.theme.mutedText }}
-                  >
-                    {shortBio}
-                  </p>
-                  <div className="flex justify-center gap-1.5 pt-1">
-                    {["◎", "▶", "in", "✉"].map((s, i) => (
-                      <span
-                        key={i}
-                        className="h-5 w-5 rounded-full bg-black/5 flex items-center justify-center text-[9px]"
-                      >
-                        {s}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                <TemplateThumbnail template={activeTemplate} creator={{ name: displayName, category, handle, image: coverUrl || (heroItem?.media_type === "image" ? heroItem.external_url : null) }} />
+                {shortBio && <p className="mt-2 text-xs leading-relaxed" style={{ color: activeTemplate.theme.mutedText }}>{shortBio}</p>}
 
                 <div className="mt-4 space-y-2">
-                  {links
-                    .filter((l) => l.is_visible)
-                    .map((l, idx) => (
+                  {previewLinks.map((l, idx) => (
                       <div
                         key={idx}
                         className="flex items-center gap-2 px-3 py-2 text-[9px] font-extrabold border shadow-2xs"
@@ -1642,9 +1564,9 @@ export default function BioStudioPage() {
                     ))}
                 </div>
 
-                {galleryItems.length > 0 && (
+                {previewGallery.length > 0 && (
                   <div className="grid grid-cols-2 gap-1.5 mt-3">
-                    {galleryItems.slice(0, 2).map((g, i) => g.media_type === "video_embed" ? (
+                    {previewGallery.slice(0, 2).map((g, i) => g.media_type === "video_embed" ? (
                       <div key={i} className="flex h-14 items-center justify-center rounded bg-[#211b29] px-2 text-center text-[8px] font-bold text-white">Video link · {parsePublicVideoLink(g.external_url)?.hostLabel || "External platform"}</div>
                     ) : (
                       <img key={i} src={g.external_url} alt={g.title} className="h-14 w-full object-cover rounded" />

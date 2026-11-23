@@ -14,6 +14,7 @@ export default function AdminLoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [totp, setTotp] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,6 +30,7 @@ export default function AdminLoginPage() {
         body: JSON.stringify({
           email: email.trim(),
           password,
+          totp,
         }),
       });
 
@@ -41,7 +43,7 @@ export default function AdminLoginPage() {
         return;
       }
 
-      router.push("/admin");
+      router.push(data?.requiresMfaSetup ? "/admin/security/mfa" : "/admin");
       router.refresh();
     } catch {
       setError("Failed to contact Super Admin authentication gate.");
@@ -58,10 +60,10 @@ export default function AdminLoginPage() {
           </div>
           <div>
             <h1 className="font-display text-xl font-extrabold tracking-tight">
-              Biolio Super Admin
+              Biolio Admin Console
             </h1>
             <p className="text-[11px] font-bold uppercase tracking-widest text-[#ff8f85]">
-              Isolated Operator Session Gate
+              Role-based secure access
             </p>
           </div>
         </div>
@@ -69,10 +71,9 @@ export default function AdminLoginPage() {
         <div className="mb-6 rounded-xl border border-[#3a3042] bg-[#16121c] p-3.5 text-[11px] text-[#c4b8cb] leading-relaxed">
           <div className="flex items-center gap-1.5 font-bold text-[#f5b851] mb-1">
             <KeyRound className="h-3.5 w-3.5" />
-            Server-Verified Root Credential Gate
+            Administrator sign-in
           </div>
-          Protected by <code className="text-white">ADMIN_EMAIL</code> and{" "}
-          <code className="text-white">ADMIN_PASSWORD_HASH</code> (scrypt) with brute-force lockout and audited session tracking.
+          Use your assigned admin identity. Passwords, active roles, and authenticator checks are verified by the server.
         </div>
 
         {error && (
@@ -95,6 +96,22 @@ export default function AdminLoginPage() {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@gmail.com"
               className="w-full rounded-xl border border-[#2e2638] bg-[#16121c] px-4 py-3 text-sm text-white placeholder:text-[#5e5466] focus:border-[#f36b3f] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[#9e93a4]">
+              Authenticator code <span className="font-normal normal-case tracking-normal">(if enrolled)</span>
+            </label>
+            <input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9 ]{6,8}"
+              maxLength={8}
+              value={totp}
+              onChange={(event) => setTotp(event.target.value)}
+              className="w-full rounded-xl border border-[#3a3042] bg-[#16121c] px-4 py-3 text-center font-mono text-sm tracking-[0.35em] text-white outline-none focus:border-[#c9b5f4]"
+              placeholder="000000"
             />
           </div>
 

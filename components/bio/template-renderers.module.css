@@ -1,0 +1,125 @@
+.site {
+  min-height: 100vh;
+  padding-inline: clamp(1rem, 5vw, 5rem);
+  background: var(--bio-bg);
+  color: var(--bio-ink);
+  font-family: var(--bio-body);
+  overflow-wrap: anywhere;
+}
+.top, .main, .footer { width: 100%; max-width: 74rem; margin-inline: auto; }
+.top, .footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem 2rem;
+  padding-block: 1rem;
+}
+.top { border-block-end: 1px solid var(--bio-border); }
+.signature { font-weight: 800; font-size: 1.05rem; letter-spacing: -.03em; }
+.navigation { display: flex; flex-wrap: wrap; gap: 0 1.25rem; font-size: .875rem; font-weight: 650; }
+.navigation a, .signature, .footer a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.navigation a:hover, .footer a:hover, .contact:hover { text-decoration: underline; text-underline-offset: .25em; }
+.site :focus-visible { outline: 3px solid var(--bio-accent); outline-offset: 3px; }
+.skip {
+  position: absolute; z-index: 2; top: .75rem; left: 1rem; padding: .75rem 1rem;
+  background: var(--bio-bg); color: var(--bio-ink); transform: translateY(-180%);
+}
+.skip:focus { transform: none; }
+.hero { display: grid; gap: clamp(1.5rem, 5vw, 5rem); align-items: center; padding-block: clamp(2.5rem, 7vw, 6rem); }
+.hero > *, .details > *, .sections > * { min-width: 0; }
+.details, .metadata, .metadata span, .actions, .actions a, .brand { display: flex; align-items: center; }
+.details { gap: 1rem; }
+.avatar { width: 3.25rem; height: 3.25rem; object-fit: cover; border-radius: 50%; flex: none; }
+.metadata { flex-wrap: wrap; gap: .25rem 1rem; font-size: .875rem; font-weight: 650; }
+.metadata span { gap: .3rem; }
+.metadata svg { flex: none; }
+.name { font-family: var(--bio-heading); font-size: clamp(3.25rem, 7vw, 7.25rem); line-height: .98; letter-spacing: -.055em; }
+.details + .name { margin-block-start: 1.5rem; }
+.tagline { max-width: 36ch; margin-block-start: 1.25rem; font-size: clamp(1.125rem, 2vw, 1.55rem); line-height: 1.35; font-weight: 600; }
+.shortBio { max-width: 60ch; margin-block-start: .85rem; color: var(--bio-muted); line-height: 1.65; white-space: pre-line; }
+.actions { gap: .5rem 1.2rem; flex-wrap: wrap; margin-block-start: 1.5rem; }
+.actions a, .brand { gap: .45rem; }
+.actions a { min-height: 2.75rem; font-size: .95rem; font-weight: 700; }
+.primary { padding: .65rem 1.1rem; background-color: var(--bio-button); color: var(--bio-button-text); }
+.primary:hover { text-decoration: underline; text-underline-offset: .2em; }
+.artwork { min-width: 0; overflow: hidden; background-color: var(--bio-surface); }
+.cover { width: 100%; height: 100%; object-fit: cover; }
+.monogram { display: grid; place-items: center; height: 100%; }
+.monogram span { font-family: var(--bio-heading); font-size: clamp(5rem, 13vw, 12rem); line-height: 1; letter-spacing: -.08em; }
+.sections { border-top: 1px solid var(--bio-border); }
+.sections > section + section { border-top: 1px solid var(--bio-border); }
+.sections h2, .sections h3 { font-family: var(--bio-heading); }
+.sections img, .sections iframe { max-width: 100%; }
+.footer { border-block-start: 1px solid var(--bio-border); font-size: .9rem; }
+.footer a:first-child { font-weight: 700; }
+.brand { color: var(--bio-muted); }
+
+/* A portrait plate beside a serif introduction. */
+.sunday .name { font-weight: 500; }
+.sunday .signature { font-family: var(--bio-heading); font-size: 1.35rem; }
+.sunday .primary { border-radius: .25rem; }
+.sunday .artwork { aspect-ratio: 5 / 4; border-radius: 48% 48% .2rem .2rem; }
+.sunday .monogram {
+  background: repeating-linear-gradient(0deg, transparent 0 1.8rem, color-mix(in srgb, var(--bio-accent) 14%, transparent) 1.8rem calc(1.8rem + 1px));
+}
+.sunday .monogram span { display: grid; place-items: center; width: 60%; aspect-ratio: 1; border: 1px solid var(--bio-accent); border-radius: 50%; color: var(--bio-accent); background: var(--bio-bg); }
+.sunday .sections h2 { font-weight: 500; }
+
+/* A gig poster with a full-width masthead and a landscape media strip. */
+.night .hero { gap: clamp(1.1rem, 2.7vw, 2.7rem); }
+.night .masthead { grid-column: 1 / -1; }
+.night .name { font-size: clamp(3.6rem, 10vw, 9.5rem); font-weight: 850; line-height: .96; }
+.night .artwork { aspect-ratio: 16 / 9; border: 1px solid var(--bio-border); }
+.night .monogram {
+  background: repeating-linear-gradient(110deg, transparent 0 1.2rem, color-mix(in srgb, var(--bio-accent) 30%, transparent) 1.22rem 1.34rem);
+}
+.night .monogram span { padding: .05em .25em .12em; color: var(--bio-bg); background: var(--bio-accent); font-weight: 850; transform: skew(-7deg); }
+.night .primary { border-radius: 999px; }
+.night .copy > :first-child { margin-block-start: 0; }
+.night .signature, .night .metadata { color: var(--bio-accent); }
+.night .sections h2 { letter-spacing: -.055em; }
+.night .sections :global(#links) ul { display: grid; gap: .625rem; border: 0; }
+.night .sections :global(#links) li { border: 1px solid var(--bio-border); background-color: var(--bio-surface); }
+.night .sections :global(#links) a { padding-inline: 1rem; }
+
+/* A pinboard with a die-cut nameplate and a matted photo. */
+.sticker .hero { gap: clamp(1.5rem, 3vw, 3rem); justify-items: center; }
+.sticker .name { grid-column: 1 / -1; text-align: center; font-size: clamp(3rem, 7.5vw, 7.75rem); font-weight: 850; }
+.sticker .collage {
+  position: relative; isolation: isolate; width: min(90%, 33rem); padding: .55rem;
+  border: 2px solid var(--bio-ink); background: var(--bio-surface); box-shadow: .35rem .35rem var(--bio-ink);
+}
+.sticker .collage::before {
+  content: ""; z-index: -1; position: absolute; inset: -.25rem .2rem .25rem -.3rem;
+  border: 2px solid var(--bio-ink); background: var(--bio-surface); transform: rotate(-3deg);
+}
+.sticker .collage::after {
+  content: ""; position: absolute; width: 30%; height: 1.1rem; top: -.7rem; left: 35%; transform: rotate(3deg);
+  background: repeating-linear-gradient(-45deg, var(--bio-accent) 0 .25rem, var(--bio-surface) .25rem .5rem);
+  border: 1px solid var(--bio-ink); pointer-events: none;
+}
+.sticker .artwork { aspect-ratio: 4 / 3; border: 2px solid var(--bio-ink); }
+.sticker .monogram { background: radial-gradient(var(--bio-accent) 1.5px, transparent 2px) 0 0 / 1rem 1rem; }
+.sticker .monogram span { background: var(--bio-bg); border: 2px solid var(--bio-ink); border-radius: 50%; padding: .1em .22em .2em; transform: rotate(-7deg); font-weight: 850; }
+.sticker .avatar { border: 2px solid var(--bio-ink); border-radius: .8rem; transform: rotate(-5deg); }
+.sticker .metadata span:first-child { border: 1.5px solid var(--bio-ink); border-radius: 999px; padding: .25rem .75rem; background: var(--bio-surface); }
+.sticker .primary { border: 2px solid var(--bio-ink); border-radius: .65rem; box-shadow: 3px 3px var(--bio-ink); }
+.sticker .sections :global(#links) ul { display: grid; gap: .75rem; border: 0; }
+.sticker .sections :global(#links) li { border: 2px solid var(--bio-ink); border-radius: .875rem; background: var(--bio-surface); box-shadow: 2px 2px var(--bio-ink); }
+.sticker .sections :global(#links) a { padding-inline: 1rem; }
+
+.site .artwork[data-video] { aspect-ratio: 16 / 9; border-radius: 0; }
+.site .artwork[data-video] > * { width: 100%; height: 100%; }
+@media (min-width: 48rem) {
+  .sunday .hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); }
+  .sunday .artwork { aspect-ratio: 4 / 5; }
+  .night .hero { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+  .night .sections :global(#links) ul, .sticker .sections :global(#links) ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sticker .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-inline: clamp(0rem, 3vw, 3rem); }
+  .sticker .copy { justify-self: start; }
+}
+@media (max-width: 47.999rem) {
+  .navigation { width: 100%; gap: 0 1rem; }
+  .sticker .copy { width: 100%; max-width: 34rem; }
+}

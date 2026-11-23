@@ -7,12 +7,12 @@ import {
 
 export class EntitlementError extends Error {
   public readonly status: number;
-  public readonly code: "MODULE_LOCKED" | "QUOTA_EXCEEDED" | "ACCOUNT_SUSPENDED";
+  public readonly code: "MODULE_LOCKED" | "QUOTA_EXCEEDED" | "ACCOUNT_SUSPENDED" | "AUTHORIZATION_UNAVAILABLE";
   public readonly meta?: Record<string, unknown>;
 
   constructor(
     status: number,
-    code: "MODULE_LOCKED" | "QUOTA_EXCEEDED" | "ACCOUNT_SUSPENDED",
+    code: "MODULE_LOCKED" | "QUOTA_EXCEEDED" | "ACCOUNT_SUSPENDED" | "AUTHORIZATION_UNAVAILABLE",
     message: string,
     meta?: Record<string, unknown>
   ) {
@@ -37,7 +37,7 @@ export async function requireEntitlement(
 ): Promise<EvaluatedWorkspaceEntitlements> {
   const adminDb = createAdminClient();
 
-  const { data: ws } = await (
+  const { data: ws, error: workspaceError } = await (
     adminDb.from("workspaces" as never) as unknown as {
       select: (cols: string) => {
         eq: (col: string, val: string) => {
@@ -48,6 +48,7 @@ export async function requireEntitlement(
               intended_modules: string[];
               workspace_entitlements: unknown;
             } | null;
+            error: { message: string } | null;
           }>;
         };
       };
@@ -56,6 +57,14 @@ export async function requireEntitlement(
     .select("id, status, intended_modules, workspace_entitlements(*)")
     .eq("id", workspaceId)
     .maybeSingle();
+
+  if (workspaceError) {
+    throw new EntitlementError(
+      503,
+      "AUTHORIZATION_UNAVAILABLE",
+      "Workspace entitlements could not be verified. Please retry shortly."
+    );
+  }
 
   if (!ws || !["active", "past_due"].includes(ws.status)) {
     throw new EntitlementError(

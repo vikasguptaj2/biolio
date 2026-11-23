@@ -1,13 +1,15 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { FeatureFlagToggleButton } from "@/components/admin/admin-controls";
+import { requireAdminPagePermission } from "@/lib/admin-auth";
 import { Flag, ShieldAlert, CheckCircle2 } from "lucide-react";
 
 export const instant = false;
 
 export default async function AdminFlagsPage() {
+  await requireAdminPagePermission("flags.manage");
   const adminDb = createAdminClient();
 
-  const { data: flags } = await adminDb
+  const { data: flags, error } = await adminDb
     .from("feature_flags")
     .select("*")
     .order("key", { ascending: true });
@@ -17,18 +19,20 @@ export default async function AdminFlagsPage() {
       <div>
         <div className="inline-flex items-center gap-2 rounded-full bg-[#a62639]/20 border border-[#a62639]/40 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#ff8f85] mb-3">
           <Flag className="h-3.5 w-3.5" />
-          Operational Circuit Breakers
+          Platform Feature Flags
         </div>
         <h1 className="font-display text-3xl font-extrabold text-white tracking-tight">
-          Global Feature Flags &amp; Killswitches
+          Feature flags
         </h1>
         <p className="text-xs text-[#9e93a4] mt-1">
-          Seeded operational killswitches from <code className="text-white">006_v6_seeds_and_bootstrap.sql</code>. Toggle circuit breakers live to halt Meta webhook ingestion or outbound DM dispatch during incidents.
+          Changes are permission checked and audited. Instagram and automation controls remain frozen while Biolio Bio is the active product focus.
         </p>
       </div>
 
       <div className="grid grid-cols-1 gap-4">
-        {flags && flags.length > 0 ? (
+        {error ? (
+          <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">Feature flags are unavailable because the database query failed.</div>
+        ) : flags && flags.length > 0 ? (
           flags.map((flag: { key: string; description: string | null; is_enabled: boolean }) => {
             const isKillswitch = flag.key.startsWith("killswitch.");
             return (
@@ -91,7 +95,7 @@ export default async function AdminFlagsPage() {
           })
         ) : (
           <div className="rounded-2xl border border-[#2e2638] bg-[#1d1824] p-8 text-center text-xs text-[#9e93a4]">
-            No feature flags found. Run migration 006 to seed global killswitches.
+            No feature flags are configured.
           </div>
         )}
       </div>

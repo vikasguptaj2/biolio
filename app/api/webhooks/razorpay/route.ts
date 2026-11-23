@@ -22,6 +22,26 @@ function safeEqualHex(actual: string, expected: string): boolean {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
+async function readBoundedRawBody(request: NextRequest, maximumBytes: number): Promise<Buffer | null> {
+  const declaredSize = Number(request.headers.get("content-length") || 0);
+  if (Number.isFinite(declaredSize) && declaredSize > maximumBytes) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maximumBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, totalBytes);
+}
+
 export async function POST(request: NextRequest) {
   const env = getServerEnv();
   if (!env.RAZORPAY_WEBHOOK_SECRET) {
@@ -29,14 +49,14 @@ export async function POST(request: NextRequest) {
   }
 
   const signature = request.headers.get("x-razorpay-signature") || "";
-  const rawBody = await request.text();
-  if (rawBody.length > 1_048_576) {
+  const rawBody = await readBoundedRawBody(request, 1_048_576);
+  if (!rawBody) {
     return NextResponse.json({ error: { code: "PAYLOAD_TOO_LARGE" } }, { status: 413 });
   }
 
   const expectedSignature = crypto
     .createHmac("sha256", env.RAZORPAY_WEBHOOK_SECRET)
-    .update(rawBody, "utf8")
+    .update(rawBody)
     .digest("hex");
   if (!safeEqualHex(signature, expectedSignature)) {
     return NextResponse.json({ error: { code: "UNAUTHENTICATED" } }, { status: 401 });
@@ -44,7 +64,7 @@ export async function POST(request: NextRequest) {
 
   let payload: Record<string, unknown>;
   try {
-    const parsed: unknown = JSON.parse(rawBody);
+    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBody));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
     payload = parsed as Record<string, unknown>;
   } catch {
@@ -135,18 +155,41 @@ export async function POST(request: NextRequest) {
       const orderId = typeof payment?.order_id === "string"
         ? payment.order_id
         : typeof order?.id === "string" ? order.id : "";
-      const paymentId = typeof payment?.id === "string" ? payment.id : "";
-      const amount = typeof payment?.amount === "number"
-        ? payment.amount
-        : typeof order?.amount_paid === "number" ? order.amount_paid : -1;
-      const currency = typeof payment?.currency === "string"
-        ? payment.currency
-        : typeof order?.currency === "string" ? order.currency : "";
-      const noteData = payment?.notes && typeof payment.notes === "object"
+      let paymentId = typeof payment?.id === "string" ? payment.id : "";
+      let amount = typeof payment?.amount === "number" ? payment.amount : -1;
+      let currency = typeof payment?.currency === "string" ? payment.currency : "";
+      let noteData = payment?.notes && typeof payment.notes === "object"
         ? payment.notes as Record<string, unknown>
         : order?.notes && typeof order.notes === "object"
           ? order.notes as Record<string, unknown>
           : {};
+
+      // order.paid contains the paid order entity; fetch its captured payment
+      // from Razorpay's authenticated API if the webhook did not include it.
+      if (orderId && (!paymentId || amount < 1 || !currency)) {
+        if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+          await setEventStatus("failed", undefined, { reason: "provider_api_not_configured" });
+          return NextResponse.json({ received: true, processed: false }, { status: 500 });
+        }
+        const authHeader = `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString("base64")}`;
+        const response = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}/payments`, {
+          headers: { Authorization: authHeader },
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (!response.ok) throw new Error("Razorpay payment lookup failed.");
+        const paymentList: unknown = await response.json();
+        const items = paymentList && typeof paymentList === "object" && "items" in paymentList && Array.isArray(paymentList.items)
+          ? paymentList.items as Array<Record<string, unknown>>
+          : [];
+        const captured = items.find((item) => item.status === "captured" && item.order_id === orderId);
+        if (captured) {
+          paymentId = typeof captured.id === "string" ? captured.id : "";
+          amount = typeof captured.amount === "number" ? captured.amount : -1;
+          currency = typeof captured.currency === "string" ? captured.currency : "";
+        }
+      }
+
       const noteSessionId = typeof noteData.checkout_session_id === "string"
         ? noteData.checkout_session_id : "";
 
@@ -168,11 +211,28 @@ export async function POST(request: NextRequest) {
       if (byOrder.error) throw new Error("Checkout lookup failed.");
       checkout = byOrder.data;
 
-      // Notes are signed by Razorpay with the event body. This fallback handles
-      // an order-save retry while still requiring the exact pending session.
-      if (!checkout && /^[0-9a-f-]{36}$/i.test(noteSessionId)) {
+      // Order notes survive a lost create-order response. If the payment event
+      // has no notes, read the order from Razorpay before resolving the session.
+      if (!noteData.checkout_session_id && env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
+        const authHeader = `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString("base64")}`;
+        const response = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, {
+          headers: { Authorization: authHeader },
+          cache: "no-store",
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (response.ok) {
+          const fetchedOrder: unknown = await response.json();
+          if (fetchedOrder && typeof fetchedOrder === "object" && "notes" in fetchedOrder
+              && fetchedOrder.notes && typeof fetchedOrder.notes === "object") {
+            noteData = fetchedOrder.notes as Record<string, unknown>;
+          }
+        }
+      }
+      const resolvedSessionId = typeof noteData.checkout_session_id === "string"
+        ? noteData.checkout_session_id : noteSessionId;
+      if (!checkout && /^[0-9a-f-]{36}$/i.test(resolvedSessionId)) {
         const byId = await checkoutTable.select("id, workspace_id, razorpay_order_id, status")
-          .eq("id", noteSessionId).maybeSingle();
+          .eq("id", resolvedSessionId).maybeSingle();
         if (byId.error) throw new Error("Checkout lookup failed.");
         checkout = byId.data;
         if (checkout && checkout.razorpay_order_id && checkout.razorpay_order_id !== orderId) {
@@ -196,6 +256,7 @@ export async function POST(request: NextRequest) {
           p_amount_minor: amount,
           p_currency: currency,
           p_provider_event_row_id: eventRow.id,
+          p_order_id: orderId,
         }
       );
       if (paymentError) {
@@ -207,26 +268,42 @@ export async function POST(request: NextRequest) {
 
     if (eventType === "payment.failed") {
       const orderId = typeof payment?.order_id === "string" ? payment.order_id : "";
-      if (orderId) {
-        const checkoutTable = db.from("checkout_sessions" as never) as unknown as {
-          update: (row: Record<string, unknown>) => {
-            eq: (column: string, value: string) => {
-              eq: (column2: string, value2: string) => Promise<{ error: unknown }>;
-            };
-          };
-        };
-        const { error } = await checkoutTable.update({ status: "failed" })
-          .eq("razorpay_order_id", orderId).eq("status", "pending");
-        if (error) throw new Error("Failed payment status could not be saved.");
+      const paymentId = typeof payment?.id === "string" ? payment.id : "";
+      const amount = typeof payment?.amount === "number" ? payment.amount : -1;
+      const currency = typeof payment?.currency === "string" ? payment.currency : "";
+      if (orderId && paymentId && amount > 0 && currency) {
+        const { error } = await (db.rpc as unknown as (
+          name: string,
+          args: Record<string, unknown>
+        ) => Promise<{ data: unknown; error: unknown }>) (
+          "record_razorpay_payment_failure",
+          {
+            p_provider_event_row_id: eventRow.id,
+            p_order_id: orderId,
+            p_payment_id: paymentId,
+            p_amount_minor: amount,
+            p_currency: currency,
+          }
+        );
+        if (error) throw new Error("Failed payment attempt could not be recorded.");
+      } else {
+        await setEventStatus("ignored_out_of_order", undefined, { reason: "failed_attempt_without_checkout_reference" });
       }
-      await setEventStatus("processed");
+      if (orderId && paymentId && amount > 0 && currency) {
+        // The RPC records this as a failed attempt while leaving the order
+        // payable. A later capture event can still complete the same checkout.
+      }
       return NextResponse.json({ received: true });
     }
 
-    if (eventType === "refund.processed") {
+    if (["refund.created", "refund.processed", "refund.failed"].includes(eventType)) {
       const paymentId = typeof refund?.payment_id === "string" ? refund.payment_id : "";
+      const refundId = typeof refund?.id === "string" ? refund.id : "";
       const amount = typeof refund?.amount === "number" ? refund.amount : -1;
-      if (!paymentId || !Number.isSafeInteger(amount) || amount < 0) {
+      const status = eventType === "refund.processed"
+        ? "confirmed"
+        : eventType === "refund.failed" ? "failed" : "provider_pending";
+      if (!paymentId || !refundId || !Number.isSafeInteger(amount) || amount < 1) {
         await setEventStatus("failed", undefined, { reason: "missing_refund_fields" });
         return NextResponse.json({ received: true, processed: false });
       }
@@ -238,7 +315,9 @@ export async function POST(request: NextRequest) {
         {
           p_provider_event_row_id: eventRow.id,
           p_payment_id: paymentId,
+          p_refund_id: refundId,
           p_refund_amount_minor: amount,
+          p_refund_status: status,
         }
       );
       if (error) throw new Error("Refund projection failed.");

@@ -1228,6 +1228,7 @@ export type Database = {
           default_theme_config: Json
           description: string | null
           id: string
+          is_active: boolean
           is_premium: boolean
           name: string
           preview_image_url: string | null
@@ -1239,6 +1240,7 @@ export type Database = {
           default_theme_config?: Json
           description?: string | null
           id: string
+          is_active?: boolean
           is_premium?: boolean
           name: string
           preview_image_url?: string | null
@@ -1250,6 +1252,7 @@ export type Database = {
           default_theme_config?: Json
           description?: string | null
           id?: string
+          is_active?: boolean
           is_premium?: boolean
           name?: string
           preview_image_url?: string | null
@@ -3308,6 +3311,15 @@ export type Database = {
       }
       project_workspace_entitlements: {
         Args: { p_workspace_id: string }
+        Returns: Json
+      }
+      provision_bio_workspace: {
+        Args: {
+          p_creator_role: string
+          p_display_name: string
+          p_handle: string
+          p_template_id: string
+        }
         Returns: Json
       }
       provision_workspace_and_claim_handle: {

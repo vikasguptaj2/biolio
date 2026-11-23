@@ -14,7 +14,7 @@ import {
 import { Instagram } from "@/components/icons/instagram";
 import { MarketingHeader } from "@/components/marketing/header";
 import { MarketingFooter } from "@/components/marketing/footer";
-import { BIOLIO_TEMPLATES } from "@/lib/design-tokens";
+import { TemplateCollection } from "@/components/marketing/template-collection";
 
 export default function HomePage() {
   const router = useRouter();
@@ -233,7 +233,7 @@ export default function HomePage() {
                   <ul className="space-y-3 text-xs font-semibold text-[#211b29] mb-8">
                     <li className="flex items-center gap-2.5">
                       <CheckCircle2 className="h-4 w-4 text-[#277a67]" />
-                      6 seeded atelier templates or bespoke custom CSS themes
+                      Three portfolio templates you can switch between anytime
                     </li>
                     <li className="flex items-center gap-2.5">
                       <CheckCircle2 className="h-4 w-4 text-[#277a67]" />
@@ -308,14 +308,9 @@ export default function HomePage() {
         <section className="py-20 lg:py-28 bg-[#f4efe7] border-b border-[#e5dcd1]">
           <div className="mx-auto max-w-7xl px-6 lg:px-12">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-12 gap-6">
-              <div>
-                <span className="text-xs font-bold uppercase tracking-widest text-[#f36b3f] mb-2 block">
-                  Seed Collection
-                </span>
-                <h2 className="font-editorial text-3xl sm:text-4xl font-semibold text-[#211b29]">
-                  Six bespoke templates. Infinite expressions.
-                </h2>
-              </div>
+              <h2 className="font-editorial text-3xl sm:text-4xl font-semibold text-[#211b29]">
+                Find a home for your portfolio
+              </h2>
               <Link
                 href="/templates"
                 className="inline-flex items-center gap-2 text-xs font-bold text-[#211b29] hover:text-[#f36b3f] transition-colors"
@@ -324,57 +319,7 @@ export default function HomePage() {
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {Object.values(BIOLIO_TEMPLATES).map((template) => (
-                <div
-                  key={template.id}
-                  className="rounded-xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs hover:shadow-md transition-all group"
-                >
-                  <div
-                    className="h-36 rounded-lg mb-5 flex flex-col justify-end p-4 border transition-transform group-hover:scale-[1.02]"
-                    style={{
-                      backgroundColor: template.theme.bg,
-                      borderColor: template.theme.border,
-                    }}
-                  >
-                    <div
-                      className="inline-block px-3 py-1 rounded text-[10px] font-bold w-max"
-                      style={{
-                        backgroundColor: template.theme.buttonBg,
-                        color: template.theme.buttonText,
-                      }}
-                    >
-                      Sample Link Card
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between mb-2">
-                    <h3 className="font-editorial text-xl font-bold text-[#211b29]">
-                      {template.name}
-                    </h3>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#f4efe7] text-[#7c727e]">
-                      {template.category}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-[#7c727e] line-clamp-2 mb-4 leading-relaxed">
-                    {template.description}
-                  </p>
-
-                  <div className="pt-3 border-t border-[#eee6dc] flex items-center justify-between">
-                    <span className="text-[10px] font-mono text-[#a99ca7]">
-                      {template.id}
-                    </span>
-                    <Link
-                      href={`/signup?template=${template.id}`}
-                      className="text-xs font-bold text-[#f36b3f] hover:underline"
-                    >
-                      Use this &rarr;
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <TemplateCollection />
           </div>
         </section>
 

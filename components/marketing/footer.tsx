@@ -41,7 +41,7 @@ export function MarketingFooter() {
               </li>
               <li>
                 <Link href="/templates" className="hover:text-[#ff946f] transition-colors">
-                  Design Templates (17 Curated)
+                  Portfolio templates
                 </Link>
               </li>
               <li>
@@ -81,11 +81,6 @@ export function MarketingFooter() {
               <li>
                 <Link href="/refunds" className="hover:text-[#ff946f] transition-colors">
                   Refund &amp; Cancellation Policy
-                </Link>
-              </li>
-              <li>
-                <Link href="/admin/login" className="hover:text-[#ff946f] transition-colors">
-                  Super Admin Control Center
                 </Link>
               </li>
               <li>

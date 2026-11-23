@@ -19,7 +19,7 @@ export default function FaqPage() {
     },
     {
       q: "Can I customize my creator website with templates and a blog?",
-      a: "Yes. Biolio includes 17 curated editorial templates (such as Sunday Studio, Coastline, Form & Function, Atelier Editorial, Obsidian Noir, and Sage Botanical) plus sections for links, social metrics, portfolio galleries, brand collaborations, visitor contact inquiries, and a built-in blog.",
+      a: "Yes. Biolio includes three portfolio templates (Sunday Studio, Night Signal, and Sticker Club) plus sections for links, social metrics, portfolio galleries, brand collaborations, visitor contact inquiries, and a built-in blog.",
     },
     {
       q: "How does Instagram Automation work safely?",

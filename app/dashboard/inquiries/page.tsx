@@ -5,13 +5,8 @@ import Link from "next/link";
 import {
   Inbox,
   Search,
-  CheckCircle2,
-  Clock,
   Mail,
-  Archive,
   Building,
-  DollarSign,
-  ArrowRight,
   ExternalLink,
   ChevronRight,
   RefreshCw,
@@ -60,7 +55,7 @@ export default function InquiriesDashboardPage() {
   }
 
   useEffect(() => {
-    loadInquiries();
+    queueMicrotask(() => void loadInquiries());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 

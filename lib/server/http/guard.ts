@@ -107,10 +107,13 @@ export async function requireWorkspaceAccess(options?: {
   const adminDb = createAdminClient();
 
   // Check user_profiles account_status
-  const { data: profile } = await (adminDb.from("user_profiles" as never) as unknown as {
+  const { data: profile, error: profileError } = await (adminDb.from("user_profiles" as never) as unknown as {
     select: (col: string) => {
       eq: (col2: string, val: string) => {
-        maybeSingle: () => Promise<{ data: { account_status: string } | null }>;
+        maybeSingle: () => Promise<{
+          data: { account_status: string } | null;
+          error: { message: string } | null;
+        }>;
       };
     };
   })
@@ -118,21 +121,27 @@ export async function requireWorkspaceAccess(options?: {
     .eq("id", user.id)
     .maybeSingle();
 
-  if (profile && profile.account_status === "suspended") {
+  if (profileError) {
+    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Creator access could not be verified. Please retry shortly.");
+  }
+  if (!profile || profile.account_status !== "active") {
     throw new RouteAccessError(
       403,
       "ACCOUNT_SUSPENDED",
-      "Your creator account has been suspended."
+      "Your creator account is not active."
     );
   }
 
   // Resolve active workspace membership from session
-  const { data: memberships } = await (adminDb.from("workspace_members" as never) as unknown as {
+  const { data: memberships, error: membershipError } = await (adminDb.from("workspace_members" as never) as unknown as {
     select: (cols: string) => {
       eq: (col: string, val: string) => {
         eq: (col2: string, val2: string) => {
           order: (col3: string, opt: { ascending: boolean }) => {
-            limit: (n: number) => Promise<{ data: Array<{ workspace_id: string; role: string; status: string }> | null }>;
+            limit: (n: number) => Promise<{
+              data: Array<{ workspace_id: string; role: string; status: string }> | null;
+              error: { message: string } | null;
+            }>;
           };
         };
       };
@@ -144,15 +153,21 @@ export async function requireWorkspaceAccess(options?: {
     .order("created_at", { ascending: true })
     .limit(1);
 
+  if (membershipError) {
+    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace access could not be verified. Please retry shortly.");
+  }
   let membership = memberships?.[0];
 
   // Fallback: check if user owns a workspace directly
   if (!membership) {
-    const { data: ownedWs } = await (adminDb.from("workspaces" as never) as unknown as {
+    const { data: ownedWs, error: ownershipError } = await (adminDb.from("workspaces" as never) as unknown as {
       select: (cols: string) => {
         eq: (col: string, val: string) => {
           order: (col2: string, opt: { ascending: boolean }) => {
-            limit: (n: number) => Promise<{ data: Array<{ id: string }> | null }>;
+          limit: (n: number) => Promise<{
+            data: Array<{ id: string }> | null;
+            error: { message: string } | null;
+          }>;
           };
         };
       };
@@ -161,6 +176,10 @@ export async function requireWorkspaceAccess(options?: {
       .eq("owner_id", user.id)
       .order("created_at", { ascending: true })
       .limit(1);
+
+    if (ownershipError) {
+      throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace ownership could not be verified. Please retry shortly.");
+    }
 
     if (ownedWs?.[0]?.id) {
       membership = {
@@ -179,7 +198,7 @@ export async function requireWorkspaceAccess(options?: {
     );
   }
 
-  const role = (membership.role || "owner") as "owner" | "admin" | "editor";
+  const role = membership.role;
   const minRole = options?.minRole || "editor";
 
   const roleRank: Record<"editor" | "admin" | "owner", number> = {
@@ -188,18 +207,25 @@ export async function requireWorkspaceAccess(options?: {
     owner: 3,
   };
 
-  if (roleRank[role] < roleRank[minRole]) {
+  if (
+    !Object.prototype.hasOwnProperty.call(roleRank, role) ||
+    roleRank[role as keyof typeof roleRank] < roleRank[minRole]
+  ) {
     throw new RouteAccessError(
       403,
       "FORBIDDEN",
       `This action requires '${minRole}' workspace permissions.`
     );
   }
+  const validatedRole = role as WorkspaceAccessContext["role"];
 
-  const { data: ws } = await (adminDb.from("workspaces" as never) as unknown as {
+  const { data: ws, error: workspaceError } = await (adminDb.from("workspaces" as never) as unknown as {
     select: (cols: string) => {
       eq: (col: string, val: string) => {
-        maybeSingle: () => Promise<{ data: { id: string; name: string; slug: string; status: string } | null }>;
+        maybeSingle: () => Promise<{
+          data: { id: string; name: string; slug: string; status: string } | null;
+          error: { message: string } | null;
+        }>;
       };
     };
   })
@@ -207,6 +233,9 @@ export async function requireWorkspaceAccess(options?: {
     .eq("id", membership.workspace_id)
     .maybeSingle();
 
+  if (workspaceError) {
+    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace status could not be verified. Please retry shortly.");
+  }
   if (!ws || !["active", "past_due"].includes(ws.status)) {
     throw new RouteAccessError(
       403,
@@ -233,7 +262,7 @@ export async function requireWorkspaceAccess(options?: {
     workspaceId: ws.id,
     workspaceSlug: ws.slug,
     workspaceName: ws.name,
-    role,
+    role: validatedRole,
     entitlements,
   };
 }

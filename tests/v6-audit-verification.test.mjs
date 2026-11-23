@@ -48,7 +48,12 @@ test("B-12 & F-04: Razorpay webhook enforces X-Razorpay-Signature HMAC, idempote
   assert.match(rzpWebhookContent, /x-razorpay-signature/, "Must check x-razorpay-signature");
   assert.match(rzpWebhookContent, /timingSafeEqual/, "Must use constant-time signature comparison");
   assert.match(rzpWebhookContent, /checkout_sessions/, "Must resolve tenant from authoritative checkout_sessions");
-  assert.match(rzpWebhookContent, /365/, "Must support 365-day annual intervals");
+  assert.match(rzpWebhookContent, /process_razorpay_payment/, "Must delegate verified payments to the database transaction");
+  const billingMigration = fs.readFileSync(
+    path.join(webRoot, "supabase", "migrations", "019_v6_billing_processing_and_analytics.sql"),
+    "utf8"
+  );
+  assert.match(billingMigration, /WHEN 'annual' THEN now\(\) \+ interval '1 year'/, "Annual access must expire one year after payment");
 });
 
 test("B-15: Deterministic word-boundary matcher matches 'GUIDE' in 'Send me the GUIDE!' but never matches 'misguided'", () => {
@@ -95,14 +100,21 @@ test("B-25: Every top-level static route directory under app/ is reserved in SQL
   }
 });
 
-test("Enterprise v6: all 17 templates exist in design-tokens.ts and authenticated backend routes are present", () => {
-  const tokensPath = path.join(webRoot, "lib", "design-tokens.ts");
-  const tokensContent = fs.readFileSync(tokensPath, "utf8");
-  assert.match(tokensContent, /id: "sunday-studio"/);
-  assert.match(tokensContent, /id: "atelier-editorial"/);
-  assert.match(tokensContent, /id: "velvet-night"/);
-  assert.match(tokensContent, /id: "tokyo-cyber"/);
-  assert.match(tokensContent, /id: "sage-botanical"/);
+test("Bio offers three designs and resolves saved template choices without rewriting snapshots", async () => {
+  const { BIO_TEMPLATES, resolveBioTemplate } = await import("../lib/design-tokens.ts");
+  assert.deepEqual(BIO_TEMPLATES.map(({ name }) => name), ["Sunday Studio", "Night Signal", "Sticker Club"]);
+  for (const template of BIO_TEMPLATES) {
+    assert.equal(resolveBioTemplate(template.id), template);
+  }
+  for (const id of ["studio-hours", "obsidian-noir", "electric-indigo", "velvet-night"]) {
+    assert.equal(resolveBioTemplate(id).id, "tokyo-cyber");
+  }
+  for (const id of ["soft-focus", "sunset-amber", "terracotta-warmth"]) {
+    assert.equal(resolveBioTemplate(id).id, "brutalist-raw");
+  }
+  for (const id of ["coastline", "form-function", "atelier-editorial", "field-notes", "sage-botanical", "studio-minimal", "monochrome-stark", null, "__proto__", "unknown"]) {
+    assert.equal(resolveBioTemplate(id).id, "sunday-studio");
+  }
 });
 
 test("F-01 & F-08: HTML sanitization strips script tags and inline events", () => {
@@ -213,10 +225,15 @@ test("Enterprise v6 Analytics: Purged hardcoded fake metrics and connected to re
   const analyticsContent = fs.readFileSync(analyticsPagePath, "utf8");
 
   assert.doesNotMatch(analyticsContent, /142/, "Must not contain fake 142 views metric");
-  assert.doesNotMatch(analyticsContent, /68/, "Must not contain fake 68 clicks metric");
-  assert.match(analyticsContent, /analytics_events/, "Must query real public.analytics_events table");
-  assert.match(analyticsContent, /bio\.page_view/, "Must count bio.page_view events");
-  assert.match(analyticsContent, /bio\.link_click/, "Must count bio.link_click events");
+  assert.doesNotMatch(analyticsContent, /value:\s*68\b|>\s*68\s*</, "Must not contain a hardcoded 68 clicks metric");
+  assert.match(analyticsContent, /get_bio_analytics/, "Must query the database analytics aggregation RPC");
+  const analyticsMigration = fs.readFileSync(
+    path.join(webRoot, "supabase", "migrations", "019_v6_billing_processing_and_analytics.sql"),
+    "utf8"
+  );
+  assert.match(analyticsMigration, /FROM public\.analytics_events/, "RPC must aggregate real analytics events");
+  assert.match(analyticsMigration, /event_type = 'bio\.page_view'/, "Must count bio.page_view events");
+  assert.match(analyticsMigration, /event_type = 'bio\.link_click'/, "Must count bio.link_click events");
 
   const bioStudioPath = path.join(webRoot, "app", "dashboard", "bio", "page.tsx");
   const bioStudioContent = fs.readFileSync(bioStudioPath, "utf8");
@@ -265,15 +282,20 @@ test("Enterprise v6 Publishing CMS: Tiptap rich-text editor component and conten
 test("Enterprise v6 Non-destructive persistence: Studio API preserves entity IDs and tokens", () => {
   const studioRoutePath = path.join(webRoot, "app", "api", "bio", "studio", "route.ts");
   const studioContent = fs.readFileSync(studioRoutePath, "utf8");
+  const studioPersistencePath = path.join(webRoot, "lib", "server", "bio", "studio.ts");
+  const studioPersistence = fs.readFileSync(studioPersistencePath, "utf8");
+  const studioMigrationPath = path.join(webRoot, "supabase", "migrations", "020_public_bio_and_atomic_studio.sql");
+  const studioMigration = fs.readFileSync(studioMigrationPath, "utf8");
 
   assert.doesNotMatch(studioContent, /DELETE FROM bio_links/i, "Must not perform bulk destructive DELETE on links");
   assert.doesNotMatch(studioContent, /DELETE FROM bio_gallery_items/i, "Must not perform bulk destructive DELETE on gallery items");
-  assert.match(studioContent, /opaque_token/, "Must preserve opaque_token on links for click attribution");
-  assert.match(studioContent, /content_json/, "Must persist Tiptap content_json on blog posts");
+  assert.match(studioPersistence, /content_json/, "Must persist Tiptap content_json on blog posts");
+  assert.match(studioMigration, /UPDATE public\.bio_links SET[\s\S]*?WHERE id = v_id AND workspace_id = p_workspace_id/,
+    "Existing links are updated within their workspace without replacing opaque tokens");
 
   const publicBioPath = path.join(webRoot, "app", "[handle]", "page.tsx");
   const publicBioContent = fs.readFileSync(publicBioPath, "utf8");
-  assert.match(publicBioContent, /\/r\/\$\{link\.opaque_token\}/, "Public bio must route clicks through /r/[token] for click attribution");
+  assert.match(publicBioContent, /\/r\/\$\{(?:encodeURIComponent\(link\.opaque_token\)|link\.opaque_token)\}/, "Public bio must route clicks through /r/[token] for click attribution");
 });
 
 test("Enterprise v6 Migrations: 016 reserved routes and 017 Tiptap blog schema with FTS GIN index exist", () => {

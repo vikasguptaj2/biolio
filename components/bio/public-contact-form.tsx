@@ -4,17 +4,17 @@ import React, { useState } from "react";
 import { Send, CheckCircle2, AlertCircle, Loader2, Mail } from "lucide-react";
 
 export interface PublicContactFormProps {
-  workspaceId: string;
   handle?: string;
   accentColor?: string;
+  accentTextColor?: string;
   surfaceColor?: string;
   inkColor?: string;
 }
 
 export function PublicContactForm({
-  workspaceId,
   handle = "creator",
   accentColor = "#f36b3f",
+  accentTextColor = "#211b29",
   surfaceColor = "#fffdf8",
   inkColor = "#211b29",
 }: PublicContactFormProps) {
@@ -45,7 +45,6 @@ export function PublicContactForm({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          workspaceId,
           handle,
           senderName: senderName.trim(),
           senderEmail: senderEmail.trim(),
@@ -57,7 +56,7 @@ export function PublicContactForm({
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || "Failed to deliver inquiry");
+        throw new Error(body?.error?.message || "Failed to deliver inquiry");
       }
 
       setSubmitted(true);
@@ -200,7 +199,7 @@ export function PublicContactForm({
         type="submit"
         disabled={loading}
         className="inline-flex min-h-12 w-full items-center justify-center gap-2 px-4 py-3 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-50"
-        style={{ backgroundColor: accentColor }}
+        style={{ backgroundColor: accentColor, color: accentTextColor }}
       >
         {loading ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" />

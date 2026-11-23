@@ -4,6 +4,7 @@ import { useState, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { AlertCircle, Lock, Mail, Loader2, Sparkles, ShieldCheck } from "lucide-react";
+import { sanitizeNextPath, creatorDestination } from "@/lib/creator-navigation";
 import { createClient } from "@/lib/supabase/client";
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -39,10 +40,7 @@ function SignInScreen() {
     setErrorMsg(null);
     try {
       const supabase = createClient();
-      const safeNext =
-        nextParam.startsWith("/") && !nextParam.startsWith("//")
-          ? nextParam
-          : "/dashboard";
+      const safeNext = sanitizeNextPath(nextParam);
 
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -110,16 +108,9 @@ function SignInScreen() {
           .eq("status", "active")
           .limit(1);
 
-        const safeNext =
-          nextParam.startsWith("/") && !nextParam.startsWith("//")
-            ? nextParam
-            : "/dashboard";
+        const safeNext = sanitizeNextPath(nextParam);
 
-        if (!memberships || memberships.length === 0) {
-          router.push("/onboarding");
-        } else {
-          router.push(safeNext);
-        }
+        router.push(creatorDestination(safeNext, Boolean(memberships?.length)));
         router.refresh();
       }
     } catch (err: unknown) {
@@ -264,15 +255,6 @@ function SignInScreen() {
           </div>
         </div>
 
-        {/* Operator Gate Footnote */}
-        <div className="mt-6 text-center text-xs text-[#7c727e]">
-          <Link
-            href="/admin/login"
-            className="hover:text-[#211b29] underline decoration-[#c4b8cb]"
-          >
-            Super Admin Operator Gate &rarr;
-          </Link>
-        </div>
       </div>
     </div>
   );

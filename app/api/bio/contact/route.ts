@@ -10,6 +10,12 @@ interface PublicBioResult {
   contact_enabled?: boolean;
   workspace_id?: string;
   bio_profile_id?: string;
+  snapshot?: {
+    profile?: {
+      contact_form_enabled?: boolean;
+      sections_visibility?: Record<string, unknown>;
+    };
+  };
 }
 
 /**
@@ -95,10 +101,16 @@ export async function POST(request: NextRequest) {
       p_handle: handle,
     });
 
+    const publishedProfile = pubBio?.snapshot?.profile;
+    const contactIsEnabled =
+      pubBio?.contact_enabled !== false &&
+      publishedProfile?.contact_form_enabled !== false &&
+      publishedProfile?.sections_visibility?.contact !== false;
+
     if (
       !pubBio ||
       pubBio.status !== "ok" ||
-      !pubBio.contact_enabled ||
+      !contactIsEnabled ||
       !pubBio.workspace_id ||
       !pubBio.bio_profile_id
     ) {
@@ -126,11 +138,14 @@ export async function POST(request: NextRequest) {
 
     // 3. Enforce rate limiting: max 5 submissions per 15 minutes per IP hash (F-13)
     const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-    const { count: recentCount } = await (
+    const { count: recentCount, error: rateLimitError } = await (
       adminDb.from("bio_contact_submissions" as never) as unknown as {
         select: (cols: string, opt: { count: string; head: boolean }) => {
           eq: (col: string, val: string) => {
-            gt: (col2: string, val2: string) => Promise<{ count: number | null }>;
+          gt: (col2: string, val2: string) => Promise<{
+            count: number | null;
+            error: { message: string } | null;
+          }>;
           };
         };
       }
@@ -138,6 +153,13 @@ export async function POST(request: NextRequest) {
       .select("*", { count: "exact", head: true })
       .eq("rate_limit_key_hmac", ipHash)
       .gt("created_at", fifteenMinutesAgo);
+
+    if (rateLimitError) {
+      return NextResponse.json(
+        { error: { code: "RATE_LIMIT_UNAVAILABLE", message: "Inquiry protection is temporarily unavailable." } },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     if ((recentCount ?? 0) >= 5) {
       return NextResponse.json(
@@ -151,9 +173,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await (
+    const { error: insertError } = await (
       adminDb.from("bio_contact_submissions" as never) as unknown as {
-        insert: (row: Record<string, unknown>) => Promise<unknown>;
+        insert: (row: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
       }
     ).insert({
       workspace_id: pubBio.workspace_id,
@@ -166,6 +188,12 @@ export async function POST(request: NextRequest) {
       rate_limit_key_hmac: ipHash,
       status: "new",
     });
+    if (insertError) {
+      return NextResponse.json(
+        { error: { code: "SUBMISSION_FAILED", message: "Your inquiry could not be saved. Please try again." } },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     // Record bio.contact_submit analytics event (F-10)
     await recordAnalyticsEvent({

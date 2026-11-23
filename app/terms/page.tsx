@@ -51,7 +51,7 @@ export default function TermsOfServicePage() {
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
-                  <strong className="text-[#211b29]">Biolio Bio:</strong> Customizable link-in-bio website studio, 17 curated aesthetic templates, blog/journal editor, portfolio gallery, brand collaborations showcase, and visitor inquiry forms.
+                  <strong className="text-[#211b29]">Biolio Bio:</strong> Customizable link-in-bio website studio, three portfolio templates, blog/journal editor, portfolio gallery, brand collaborations showcase, and visitor inquiry forms.
                 </li>
                 <li>
                   <strong className="text-[#211b29]">Biolio Instagram Automation:</strong> Meta Graph API v21.0 compliant keyword matching, comment-to-DM triggers, and execution queue workflows.

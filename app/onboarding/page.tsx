@@ -4,13 +4,11 @@ import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
-  CheckCircle2,
   AlertCircle,
-  Globe,
 } from "lucide-react";
-import { Instagram } from "@/components/icons/instagram";
 import { createClient } from "@/lib/supabase/client";
-import { BIOLIO_TEMPLATES } from "@/lib/design-tokens";
+import { resolveBioTemplate } from "@/lib/design-tokens";
+import { TemplatePicker } from "@/components/bio/template-picker";
 
 function OnboardingContent() {
   const router = useRouter();
@@ -20,9 +18,8 @@ function OnboardingContent() {
   const [handle, setHandle] = useState(searchParams?.get("handle") || "");
   const [displayName, setDisplayName] = useState(searchParams?.get("name") || "");
   const [creatorRole, setCreatorRole] = useState("Creator / Influencer");
-  const [intendedModules, setIntendedModules] = useState<string[]>(["bio", "automation"]);
   const [selectedTemplate, setSelectedTemplate] = useState(
-    searchParams?.get("template") || "atelier-editorial"
+    () => resolveBioTemplate(searchParams?.get("template")).id
   );
 
   const [loading, setLoading] = useState(false);
@@ -37,7 +34,7 @@ function OnboardingContent() {
       } = await supabase.auth.getUser();
 
       if (!user) {
-        router.push("/signin?redirectTo=/onboarding");
+        router.replace(`/signin?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
         return;
       }
 
@@ -51,16 +48,6 @@ function OnboardingContent() {
     }
     verifyUser();
   }, [router, displayName, handle]);
-
-  const toggleModule = (mod: string) => {
-    if (intendedModules.includes(mod)) {
-      if (intendedModules.length > 1) {
-        setIntendedModules(intendedModules.filter((m) => m !== mod));
-      }
-    } else {
-      setIntendedModules([...intendedModules, mod]);
-    }
-  };
 
   const handleCompleteOnboarding = async () => {
     setErrorMsg(null);
@@ -77,24 +64,6 @@ function OnboardingContent() {
 
       const supabase = createClient();
 
-      // Defensively ensure user_profiles row exists before provisioning workspace
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      if (user) {
-        await supabase.from("user_profiles").upsert(
-          {
-            id: user.id,
-            email: user.email || `${cleanHandle}@biolio.site`,
-            full_name: displayName.trim() || user.user_metadata?.full_name || cleanHandle,
-            account_status: "active",
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-      }
-
       interface ProvisionResponse {
         ok: boolean;
         workspace_id?: string;
@@ -105,12 +74,12 @@ function OnboardingContent() {
 
       // Call our atomic PostgreSQL RPC to claim handle and provision workspace
       const { data, error } = await supabase.rpc(
-        "provision_workspace_and_claim_handle",
+        "provision_bio_workspace",
         {
           p_handle: cleanHandle,
           p_display_name: displayName.trim(),
           p_creator_role: creatorRole,
-          p_intended_modules: intendedModules,
+          p_template_id: selectedTemplate,
         }
       );
 
@@ -121,18 +90,7 @@ function OnboardingContent() {
         throw new Error(result?.message || "Failed to provision workspace.");
       }
 
-      // If a template was selected and bio_profile was created, update template_id
-      if (result.bio_profile_id && selectedTemplate) {
-        await supabase
-          .from("bio_profiles")
-          .update({
-            template_id: selectedTemplate,
-          })
-          .eq("id", result.bio_profile_id);
-      }
-
-      // Route directly to dashboard
-      router.push("/dashboard");
+      router.push("/dashboard/bio");
       router.refresh();
     } catch (err: unknown) {
       setErrorMsg((err as Error).message || "Failed to complete onboarding.");
@@ -155,12 +113,11 @@ function OnboardingContent() {
     <div className="min-h-screen flex flex-col justify-center py-12 px-6 sm:px-12 bg-[#f4efe7] text-[#211b29]">
       <div className="sm:mx-auto sm:w-full sm:max-w-xl text-center mb-8">
         <div className="inline-flex items-center gap-2 rounded-full border border-[#e5dcd1] bg-[#fffdf8] px-3.5 py-1 text-xs font-bold text-[#c45a3a] mb-4">
-          STEP {step} OF 3 &bull; ATELIER ONBOARDING
+          Step {step} of 2
         </div>
         <h2 className="font-editorial text-3xl sm:text-4xl font-bold tracking-tight text-[#211b29]">
           {step === 1 && "Confirm your handle & brand identity"}
-          {step === 2 && "Configure your creator intentions"}
-          {step === 3 && "Select your launch template"}
+          {step === 2 && "Choose a portfolio template"}
         </h2>
       </div>
 
@@ -244,133 +201,22 @@ function OnboardingContent() {
                   }}
                   className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#3a3040] transition-colors"
                 >
-                  Next: Select Engines
+                  Choose a template
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
             </div>
           )}
 
-          {/* STEP 2: Engines & Modules */}
           {step === 2 && (
             <div className="space-y-5">
-              <p className="text-xs text-[#7c727e]">
-                Which Biolio engines do you plan to use? (You can toggle these at any time in your workspace settings).
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div
-                  onClick={() => toggleModule("bio")}
-                  className={`p-5 rounded-xl border cursor-pointer transition-all ${
-                    intendedModules.includes("bio")
-                      ? "border-[#f36b3f] bg-[#fce8df]/30 shadow-xs"
-                      : "border-[#e5dcd1] bg-[#f4efe7] opacity-60"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="h-9 w-9 rounded-lg bg-[#fce8df] text-[#f36b3f] flex items-center justify-center">
-                      <Globe className="h-5 w-5" />
-                    </div>
-                    {intendedModules.includes("bio") && (
-                      <CheckCircle2 className="h-5 w-5 text-[#f36b3f]" />
-                    )}
-                  </div>
-                  <h4 className="font-editorial text-lg font-bold text-[#211b29]">
-                    Bio Website Studio
-                  </h4>
-                  <p className="text-[11px] text-[#7c727e] mt-1">
-                    Editorial link page, image galleries, and micro-blog.
-                  </p>
-                </div>
-
-                <div
-                  onClick={() => toggleModule("automation")}
-                  className={`p-5 rounded-xl border cursor-pointer transition-all ${
-                    intendedModules.includes("automation")
-                      ? "border-[#211b29] bg-[#211b29]/5 shadow-xs"
-                      : "border-[#e5dcd1] bg-[#f4efe7] opacity-60"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="h-9 w-9 rounded-lg bg-[#211b29] text-white flex items-center justify-center">
-                      <Instagram className="h-5 w-5" />
-                    </div>
-                    {intendedModules.includes("automation") && (
-                      <CheckCircle2 className="h-5 w-5 text-[#211b29]" />
-                    )}
-                  </div>
-                  <h4 className="font-editorial text-lg font-bold text-[#211b29]">
-                    Instagram Automation
-                  </h4>
-                  <p className="text-[11px] text-[#7c727e] mt-1">
-                    Instant keyword DM triggers & comment auto-replies.
-                  </p>
-                </div>
-              </div>
-
-              <div className="pt-4 flex justify-between">
-                <button
-                  type="button"
-                  onClick={() => setStep(1)}
-                  className="text-xs font-bold text-[#7c727e] hover:text-[#211b29]"
-                >
-                  &larr; Back
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStep(3)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#3a3040] transition-colors"
-                >
-                  Next: Pick Template
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 3: Initial Template */}
-          {step === 3 && (
-            <div className="space-y-5">
-              <p className="text-xs text-[#7c727e]">
-                Choose your launch aesthetic. You can modify colors, typography, and blocks at any time.
-              </p>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {Object.values(BIOLIO_TEMPLATES).map((template) => (
-                  <div
-                    key={template.id}
-                    onClick={() => setSelectedTemplate(template.id)}
-                    className={`p-3 rounded-xl border cursor-pointer transition-all text-center ${
-                      selectedTemplate === template.id
-                        ? "border-[#f36b3f] ring-2 ring-[#f36b3f]/20 bg-[#fff]"
-                        : "border-[#e5dcd1] bg-[#f4efe7] hover:bg-[#fff]"
-                    }`}
-                  >
-                    <div
-                      className="h-14 rounded-lg mb-2 flex items-center justify-center font-bold text-xs"
-                      style={{
-                        backgroundColor: template.theme.bg,
-                        color: template.theme.text,
-                        border: `1px solid ${template.theme.border}`,
-                        fontFamily: template.theme.fontHeading,
-                      }}
-                    >
-                      Aa
-                    </div>
-                    <div className="text-xs font-bold text-[#211b29] truncate">
-                      {template.name}
-                    </div>
-                    <div className="text-[10px] text-[#7c727e] truncate">
-                      {template.category}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <p className="text-sm text-[#6b606e]">Choose a design for your first draft. You can switch it anytime in your studio.</p>
+              <TemplatePicker value={selectedTemplate} onChange={setSelectedTemplate} />
 
               <div className="pt-6 border-t border-[#eee6dc] flex justify-between items-center">
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
+                  onClick={() => setStep(1)}
                   className="text-xs font-bold text-[#7c727e] hover:text-[#211b29]"
                 >
                   &larr; Back

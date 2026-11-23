@@ -3,6 +3,7 @@
 import { useState, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { resolveBioTemplate } from "@/lib/design-tokens";
 import { createClient } from "@/lib/supabase/client";
 import {
   Sparkles,
@@ -31,7 +32,12 @@ function SignUpScreen() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // 1. Google OAuth — Intact & Untouched
+  const requestedTemplate = searchParams?.get("template");
+  const onboardingParams = new URLSearchParams();
+  const cleanHandle = handleInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 30);
+  if (cleanHandle) onboardingParams.set("handle", cleanHandle);
+  if (requestedTemplate) onboardingParams.set("template", resolveBioTemplate(requestedTemplate).id);
+  const onboardingPath = onboardingParams.size ? `/onboarding?${onboardingParams}` : "/onboarding";
   async function handleContinueWithGoogle(e: React.FormEvent) {
     e.preventDefault();
     setGoogleLoading(true);
@@ -40,13 +46,6 @@ function SignUpScreen() {
 
     try {
       const supabase = createClient();
-      const cleanHandle = handleInput
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, "");
-      const onboardingPath = cleanHandle
-        ? `/onboarding?handle=${encodeURIComponent(cleanHandle)}`
-        : "/onboarding";
 
       const { error: oauthErr } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -87,13 +86,6 @@ function SignUpScreen() {
 
     try {
       const supabase = createClient();
-      const cleanHandle = handleInput
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, "");
-      const onboardingPath = cleanHandle
-        ? `/onboarding?handle=${encodeURIComponent(cleanHandle)}`
-        : "/onboarding";
 
       const { data, error: signUpErr } = await supabase.auth.signUp({
         email: email.trim(),
@@ -314,7 +306,7 @@ function SignUpScreen() {
             Encrypted Supabase Auth
           </span>
           <Link
-            href="/signin"
+            href={requestedTemplate || cleanHandle ? `/signin?next=${encodeURIComponent(onboardingPath)}` : "/signin"}
             className="font-bold text-[#211b29] hover:text-[#f36b3f]"
           >
             Already a creator? Sign in &rarr;

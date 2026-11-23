@@ -1,21 +1,26 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { CreateCouponCampaignModal } from "@/components/admin/admin-controls";
 import { TicketPercent, CheckCircle2, Clock } from "lucide-react";
+import { requireAdminPagePermission } from "@/lib/admin-auth";
+import { PromotionStatusButton } from "@/components/admin/admin-promotion-controls";
 
 export const instant = false;
+
+function moneyMinor(amount: number, currency: string) {
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: 2 }).format(amount / 100);
+}
 
 interface CampaignItem {
   id: string;
   name: string;
   description?: string | null;
-  status: string;
-  scope?: string;
-  eligible_modules?: string[] | null;
+  is_active: boolean;
+  scope_type: string;
   discount_type: string;
   discount_value: number;
-  max_redemptions?: number | null;
-  current_redemptions?: number;
-  redemption_count?: number;
+  max_redemptions_total?: number | null;
+  reserved_or_redeemed_total: number;
+  expires_at: string | null;
   coupon_codes?: Array<{ id: string; code_masked_preview: string; is_active: boolean }>;
 }
 
@@ -31,12 +36,13 @@ interface RedemptionItem {
 }
 
 export default async function AdminCouponsPage() {
+  await requireAdminPagePermission("promotions.manage");
   const adminDb = createAdminClient();
 
-  const [{ data: campaigns }, { data: redemptions }] = await Promise.all([
+  const [{ data: campaigns, error: campaignError }, { data: redemptions, error: redemptionError }] = await Promise.all([
     (adminDb.from("promotions" as never) as unknown as {
       select: (q: string) => {
-        order: (col: string, opt: { ascending: boolean }) => Promise<{ data: CampaignItem[] | null }>;
+        order: (col: string, opt: { ascending: boolean }) => Promise<{ data: CampaignItem[] | null; error: unknown }>;
       };
     })
       .select("*, coupon_codes(id, code_masked_preview, is_active)")
@@ -44,7 +50,7 @@ export default async function AdminCouponsPage() {
     (adminDb.from("coupon_redemptions" as never) as unknown as {
       select: (q: string) => {
         order: (col: string, opt: { ascending: boolean }) => {
-          limit: (n: number) => Promise<{ data: RedemptionItem[] | null }>;
+          limit: (n: number) => Promise<{ data: RedemptionItem[] | null; error: unknown }>;
         };
       };
     })
@@ -64,10 +70,10 @@ export default async function AdminCouponsPage() {
             Two-Phase Promotional Engine
           </div>
           <h1 className="font-display text-3xl font-extrabold text-white tracking-tight">
-            Coupon Campaigns &amp; Redemptions
+            Bio promotions &amp; redemptions
           </h1>
           <p className="text-xs text-[#9e93a4] mt-1">
-            SHA-256 hashed promo codes with 30-minute reservation holds, module scoping (Bio Only, IG Automation Only, or Bundle), and atomic concurrency caps.
+            Coupon codes are stored as keyed hashes. Promotion, code, usage limit, and audit event are created in one database transaction. Codes created here apply to Biolio Bio only.
           </p>
         </div>
 
@@ -80,7 +86,7 @@ export default async function AdminCouponsPage() {
           Configured Coupon Campaigns
         </h3>
 
-        {campaigns && campaigns.length > 0 ? (
+        {campaignError ? <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-5 text-xs text-red-800">Promotion data is unavailable because the database query failed.</div> : campaigns && campaigns.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {campaigns.map((camp) => (
               <div
@@ -93,7 +99,7 @@ export default async function AdminCouponsPage() {
                       {camp.name}
                     </span>
                     <span className="rounded-full bg-[#277a67]/20 px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#6ac2a2]">
-                      {camp.status}
+                      {camp.is_active ? "Enabled" : "Disabled"}
                     </span>
                   </div>
                   <p className="text-xs text-[#9e93a4] mb-4">
@@ -105,32 +111,33 @@ export default async function AdminCouponsPage() {
                   <span>
                     Discount:{" "}
                     <strong className="text-[#f36b3f]">
-                      {camp.discount_type === "percentage"
-                        ? `${camp.discount_value / 100}%`
-                        : `$${(camp.discount_value / 100).toFixed(2)}`}
+                        {camp.discount_type === "percentage"
+                          ? `${camp.discount_value / 100}%`
+                          : `₹${(camp.discount_value / 100).toFixed(2)}`}
                     </strong>
                   </span>
                   <span>
-                    Modules:{" "}
+                    Scope:{" "}
                     <strong className="text-white">
-                      {Array.isArray(camp.eligible_modules)
-                        ? camp.eligible_modules.join(", ")
-                        : "all"}
+                      {camp.scope_type.replaceAll("_", " ")}
                     </strong>
                   </span>
                   <span>
-                    Redeemed:{" "}
+                    Used:{" "}
                     <strong className="text-white">
-                      {camp.current_redemptions} / {camp.max_redemptions ?? "∞"}
+                      {camp.reserved_or_redeemed_total} / {camp.max_redemptions_total ?? "∞"}
                     </strong>
                   </span>
+                  <span>Code: <strong className="font-mono text-white">{camp.coupon_codes?.[0]?.code_masked_preview || "—"}</strong></span>
+                  <span>Expires: <strong className="text-white">{camp.expires_at ? new Date(camp.expires_at).toLocaleDateString() : "No expiry"}</strong></span>
+                  <PromotionStatusButton promotionId={camp.id} isActive={camp.is_active} />
                 </div>
               </div>
             ))}
           </div>
         ) : (
           <div className="rounded-xl border border-dashed border-[#2e2638] p-8 text-center text-xs text-[#9e93a4]">
-            No promotional coupon campaigns created yet. Click &ldquo;New Dynamic Coupon Campaign&rdquo; above to launch one.
+            No Bio coupon campaigns are configured yet.
           </div>
         )}
       </div>
@@ -140,7 +147,7 @@ export default async function AdminCouponsPage() {
         <h3 className="font-display text-lg font-bold text-white mb-4">
           Recent Two-Phase Redemptions
         </h3>
-        {redemptions && redemptions.length > 0 ? (
+        {redemptionError ? <p role="alert" className="text-xs text-red-700">Redemption data is unavailable because the database query failed.</p> : redemptions && redemptions.length > 0 ? (
           <div className="space-y-2.5">
             {redemptions.map((r) => (
               <div
@@ -163,9 +170,9 @@ export default async function AdminCouponsPage() {
                 <div className="text-[#e5dcd1]">
                   Saved{" "}
                   <strong className="text-[#6ac2a2]">
-                    ${(((r.discount_minor ?? r.discount_applied_minor) || 0) / 100).toFixed(2)}
+                    {moneyMinor((r.discount_minor ?? r.discount_applied_minor) || 0, r.currency)}
                   </strong>{" "}
-                  on ${((r.subtotal_minor || 0) / 100).toFixed(2)}
+                  on {moneyMinor(r.subtotal_minor || 0, r.currency)}
                 </div>
               </div>
             ))}

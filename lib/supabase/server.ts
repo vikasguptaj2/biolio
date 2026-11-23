@@ -76,26 +76,63 @@ export async function getSessionContext() {
       membership: null,
       entitlements: null,
       isSuspended: false,
+      isAccessUnavailable: false,
     };
   }
 
   // Fetch user profile
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from("user_profiles")
     .select("*")
     .eq("id", user.id)
     .maybeSingle();
 
-  const isSuspended = profile?.account_status === "suspended";
+  if (profileError) {
+    return {
+      user,
+      profile: null,
+      workspace: null,
+      membership: null,
+      entitlements: null,
+      isSuspended: false,
+      isAccessUnavailable: true,
+    };
+  }
+
+  if (!profile) {
+    return {
+      user,
+      profile: null,
+      workspace: null,
+      membership: null,
+      entitlements: null,
+      isSuspended: false,
+      isAccessUnavailable: true,
+    };
+  }
+
+  const isSuspended = Boolean(profile && profile.account_status !== "active");
 
   // 1. Fetch user's active workspace membership
-  const { data: memberships } = await supabase
+  const { data: memberships, error: membershipError } = await supabase
     .from("workspace_members")
     .select("workspace_id, role, status")
     .eq("user_id", user.id)
     .eq("status", "active")
     .order("created_at", { ascending: true })
     .limit(1);
+
+  if (membershipError) {
+    return {
+      user,
+      profile,
+      workspace: null,
+      membership: null,
+      entitlements: null,
+      isSuspended,
+      isAccessUnavailable: true,
+    };
+  }
 
   let membership: SessionMembershipRow | null =
     (memberships?.[0] as unknown as SessionMembershipRow) || null;
@@ -104,12 +141,24 @@ export async function getSessionContext() {
 
   // 2. Fallback: check if user owns a workspace directly
   if (!workspaceId) {
-    const { data: owned } = await supabase
+    const { data: owned, error: ownershipError } = await supabase
       .from("workspaces")
       .select("id")
       .eq("owner_id", user.id)
       .order("created_at", { ascending: true })
       .limit(1);
+
+    if (ownershipError) {
+      return {
+        user,
+        profile,
+        workspace: null,
+        membership: null,
+        entitlements: null,
+        isSuspended,
+        isAccessUnavailable: true,
+      };
+    }
 
     if (owned?.[0]?.id) {
       workspaceId = owned[0].id;
@@ -129,17 +178,45 @@ export async function getSessionContext() {
       membership: null,
       entitlements: null,
       isSuspended,
+      isAccessUnavailable: false,
     };
   }
 
   // 3. Fetch full workspace with entitlements projection
-  const { data: workspace } = await supabase
+  const { data: workspace, error: workspaceError } = await supabase
     .from("workspaces")
     .select("id, name, slug, creator_role, status, owner_id, intended_modules, workspace_entitlements(*)")
     .eq("id", workspaceId)
     .maybeSingle();
 
+  if (workspaceError || !workspace) {
+    return {
+      user,
+      profile,
+      workspace: null,
+      membership: null,
+      entitlements: null,
+      isSuspended,
+      isAccessUnavailable: true,
+    };
+  }
+
   const wsTyped = workspace as unknown as SessionWorkspaceRow | null;
+  if (
+    !membership ||
+    !["owner", "admin", "editor"].includes(membership.role) ||
+    !["active", "past_due"].includes(wsTyped?.status || "")
+  ) {
+    return {
+      user,
+      profile,
+      workspace: null,
+      membership: null,
+      entitlements: null,
+      isSuspended: isSuspended || !["active", "past_due"].includes(wsTyped?.status || ""),
+      isAccessUnavailable: false,
+    };
+  }
   const rawEnt = Array.isArray(wsTyped?.workspace_entitlements)
     ? wsTyped.workspace_entitlements[0]
     : wsTyped?.workspace_entitlements;
@@ -157,5 +234,6 @@ export async function getSessionContext() {
     membership,
     entitlements,
     isSuspended,
+    isAccessUnavailable: false,
   };
 }

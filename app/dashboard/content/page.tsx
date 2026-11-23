@@ -8,16 +8,13 @@ import {
   Search,
   CheckCircle2,
   Clock,
-  Eye,
   Trash2,
   ExternalLink,
   Edit3,
   Loader2,
   Save,
   Globe,
-  Archive,
   ArrowLeft,
-  Calendar,
 } from "lucide-react";
 import { TiptapEditor } from "@/components/blog/tiptap-editor";
 import { uploadCloudinaryAsset } from "@/components/media/cloudinary-upload";
@@ -48,6 +45,7 @@ export default function ContentDashboardPage() {
   const [activeTab, setActiveTab] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [handle, setHandle] = useState("");
+  const [draftVersion, setDraftVersion] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -112,6 +110,7 @@ export default function ContentDashboardPage() {
       }
       setPosts(data.blogPosts || []);
       setHandle(data.profile?.handle || data.workspace?.slug || "");
+      setDraftVersion(Number(data.profile?.draft_version || 1));
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Error loading blog stories.");
     } finally {
@@ -120,7 +119,7 @@ export default function ContentDashboardPage() {
   }
 
   useEffect(() => {
-    loadBlogData();
+    queueMicrotask(() => void loadBlogData());
   }, []);
 
   function handleOpenNew() {
@@ -189,13 +188,21 @@ export default function ContentDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           blogPosts: nextPosts,
-          publish: false, // Save draft without forcing full bio snapshot unless published
+          expectedDraftVersion: draftVersion,
+          publish: targetStatus !== "draft",
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error?.message || "Failed to save story.");
+      }
+      if (Number.isSafeInteger(data?.draft_version)) setDraftVersion(data.draft_version);
+      if (data?.publishError) {
+        setErrorMsg(data.publishError.message || "The story was saved but could not be published.");
+        await loadBlogData();
+        setIsEditing(false);
+        return;
       }
 
       showToast(
@@ -217,15 +224,23 @@ export default function ContentDashboardPage() {
     setSaving(true);
     try {
       const nextPosts = posts.filter((p) => p.id !== id);
+      const shouldRepublish = posts.find((post) => post.id === id)?.status === "published";
       const res = await fetch("/api/bio/studio", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           blogPosts: nextPosts,
-          publish: false,
+          expectedDraftVersion: draftVersion,
+          publish: shouldRepublish,
         }),
       });
-      if (!res.ok) throw new Error("Failed to delete story.");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error?.message || "Failed to delete story.");
+      if (Number.isSafeInteger(data?.draft_version)) setDraftVersion(data.draft_version);
+      if (data?.publishError) {
+        await loadBlogData();
+        throw new Error(data.publishError.message || "The story was deleted but the website snapshot could not be refreshed.");
+      }
       showToast("Story deleted.");
       await loadBlogData();
     } catch (err: unknown) {

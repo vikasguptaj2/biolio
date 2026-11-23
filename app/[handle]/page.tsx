@@ -9,12 +9,12 @@ import {
   ArrowUpRight,
   BookOpen,
   BriefcaseBusiness,
-  MapPin,
 } from "lucide-react";
-import { createClient } from "@/lib/supabase/server";
-import { BIO_TEMPLATES } from "@/lib/design-tokens";
+import { createPublicClient } from "@/lib/supabase/public";
+import { resolveBioTemplate } from "@/lib/design-tokens";
 import { PublicContactForm } from "@/components/bio/public-contact-form";
 import { PublicVideo } from "@/components/bio/public-video";
+import { BioTemplateRenderer } from "@/components/bio/template-renderers";
 import { normalizePublicHttpsUrl, parsePublicVideoLink } from "@/lib/video-links";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 
@@ -52,6 +52,9 @@ interface SnapshotProfile {
   category?: string;
   location?: string;
   template_id?: string;
+  seo_title?: string;
+  seo_description?: string;
+  allow_indexing?: boolean;
   theme_config?: Record<string, unknown>;
   section_order?: string[];
   sections_visibility?: Record<string, unknown>;
@@ -114,7 +117,32 @@ interface SnapshotBioPayload {
     reading_minutes?: number;
     excerpt?: string;
     published_at?: string;
+    content_json?: Record<string, unknown>;
+    content_text?: string;
+    sanitized_html?: string;
+    seo_title?: string | null;
+    seo_description?: string | null;
   }>;
+}
+
+interface PublicBioRpcResponse {
+  status: string;
+  handle?: string;
+  workspace_id?: string;
+  bio_profile_id?: string;
+  version_number?: number;
+  published_at?: string;
+  allow_indexing?: boolean;
+  snapshot?: SnapshotBioPayload;
+}
+
+async function getPublishedBio(handle: string): Promise<PublicBioRpcResponse | null> {
+  const supabase = createPublicClient();
+  const { data } = await (supabase.rpc as unknown as (
+    fn: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ data: PublicBioRpcResponse | null; error: unknown }>)("public_get_bio", { p_handle: handle });
+  return data;
 }
 
 export async function generateMetadata({ params }: PublicPageProps): Promise<Metadata> {
@@ -124,28 +152,21 @@ export async function generateMetadata({ params }: PublicPageProps): Promise<Met
     return { title: "Creator website | Biolio", robots: { index: false, follow: false } };
   }
 
-  const supabase = await createClient();
-  const [{ data: profile }, { data: publishedSnapshot }] = await Promise.all([
-    supabase
-      .from("bio_profiles")
-      .select("display_name, allow_indexing, seo_title, seo_description, is_published, moderation_state")
-      .eq("handle", cleanHandle)
-      .maybeSingle(),
-    supabase
-      .from("bio_published_versions")
-      .select("snapshot_payload")
-      .eq("handle_at_publish", cleanHandle)
-      .order("version_number", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  ]);
-
-  if (!profile || !profile.is_published || profile.moderation_state !== "normal" || !publishedSnapshot) {
+  const publicBio = await getPublishedBio(cleanHandle);
+  if (!publicBio || publicBio.status !== "ok" || !publicBio.snapshot) {
     return { title: "Creator website | Biolio", robots: { index: false, follow: false } };
   }
 
-  const payload = publishedSnapshot.snapshot_payload as SnapshotBioPayload;
+  const payload = publicBio.snapshot;
   const creator = payload.profile || {};
+  const profile = {
+    display_name: creator.display_name || payload.display_name || cleanHandle,
+    seo_title: creator.seo_title,
+    seo_description: creator.seo_description,
+    allow_indexing: creator.allow_indexing ?? publicBio.allow_indexing ?? true,
+    is_published: true,
+    moderation_state: "normal",
+  };
   const displayName = creator.display_name || payload.display_name || profile.display_name || cleanHandle;
   const title = profile.seo_title || `${displayName} — Creator website`;
   const description = profile.seo_description || creator.short_bio || payload.bio_text || `Explore the work, stories and links from ${displayName}.`;
@@ -168,9 +189,11 @@ export async function generateMetadata({ params }: PublicPageProps): Promise<Met
   return {
     title,
     description,
+    alternates: { canonical: "/" + cleanHandle },
     robots: { index: canIndex, follow: canIndex },
     openGraph: {
       type: "website",
+      url: "https://biolio.site/" + cleanHandle,
       title,
       description,
       ...(imageUrl ? { images: [{ url: imageUrl }] } : {}),
@@ -203,15 +226,11 @@ function safeSectionOrder(value: unknown): SectionKey[] {
 
 function CreatorBioSkeleton() {
   return (
-    <main className="min-h-screen animate-pulse bg-[#fffdf8] px-5 py-12 text-[#211b29]">
+    <main className="min-h-screen animate-pulse bg-[#fffdf8] px-5 py-12 text-[#211b29]" aria-busy="true">
       <div className="mx-auto max-w-6xl space-y-16">
         <div className="h-8 w-36 bg-[#eee6dc]" />
         <div className="grid gap-10 md:grid-cols-2">
-          <div className="space-y-5">
-            <div className="h-20 w-3/4 bg-[#eee6dc]" />
-            <div className="h-5 w-2/3 bg-[#eee6dc]" />
-            <div className="h-24 w-full bg-[#eee6dc]" />
-          </div>
+          <div className="space-y-5"><div className="h-20 w-3/4 bg-[#eee6dc]" /><div className="h-5 w-2/3 bg-[#eee6dc]" /><div className="h-24 w-full bg-[#eee6dc]" /></div>
           <div className="aspect-[4/3] bg-[#eee6dc]" />
         </div>
         <div className="h-72 bg-[#eee6dc]" />
@@ -223,11 +242,7 @@ function CreatorBioSkeleton() {
 export default function CreatorPublicBioPage({
   params,
 }: PublicPageProps) {
-  return (
-    <Suspense fallback={<CreatorBioSkeleton />}>
-      <CreatorBioContent params={params} />
-    </Suspense>
-  );
+  return <Suspense fallback={<CreatorBioSkeleton />}><CreatorBioContent params={params} /></Suspense>;
 }
 
 async function CreatorBioContent({
@@ -237,43 +252,18 @@ async function CreatorBioContent({
   const cleanHandle = handle.trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{1,29}$/.test(cleanHandle)) notFound();
 
-  const supabase = await createClient();
-  const [{ data: profile }, { data: publishedSnapshot }] = await Promise.all([
-    supabase
-      .from("bio_profiles")
-      .select("id, workspace_id, handle, display_name, is_published, current_published_version_id, moderation_state")
-      .eq("handle", cleanHandle)
-      .maybeSingle(),
-    supabase
-      .from("bio_published_versions")
-      .select("snapshot_payload")
-      .eq("handle_at_publish", cleanHandle)
-      .order("version_number", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  ]);
-
-  // Supabase RLS only exposes a published, non-moderated profile and its active snapshot.
-  // Never use draft profile content as a public fallback.
-  if (
-    !profile ||
-    !profile.is_published ||
-    profile.moderation_state !== "normal" ||
-    !publishedSnapshot
-  ) {
-    notFound();
-  }
-
-  const snapshot = publishedSnapshot.snapshot_payload as SnapshotBioPayload;
+  const publicBio = await getPublishedBio(cleanHandle);
+  if (!publicBio || publicBio.status !== "ok" || !publicBio.snapshot) notFound();
+  const snapshot = publicBio.snapshot;
   const snapshotProfile = snapshot.profile || {};
-  const workspaceId = profile.workspace_id || snapshot.workspace_id || snapshotProfile.workspace_id;
-  const displayName = snapshotProfile.display_name || snapshot.display_name || profile.display_name || cleanHandle;
+  const workspaceId = publicBio.workspace_id || snapshot.workspace_id || snapshotProfile.workspace_id;
+  const displayName = snapshotProfile.display_name || snapshot.display_name || cleanHandle;
   const tagline = snapshotProfile.tagline || snapshot.tagline || "";
   const shortBio = snapshotProfile.short_bio || snapshot.bio_text || snapshot.bio || "";
   const aboutStory = snapshotProfile.about_story || snapshotProfile.bio || shortBio;
   const category = snapshotProfile.category || "Creator";
   const location = snapshotProfile.location || snapshot.location || "";
-  const templateId = snapshotProfile.template_id || snapshot.template_id || "atelier-editorial";
+  const template = resolveBioTemplate(snapshotProfile.template_id || snapshot.template_id);
   const themeConfig = snapshotProfile.theme_config || {};
   const showBranding =
     typeof themeConfig.show_biolio_branding === "boolean"
@@ -283,7 +273,6 @@ async function CreatorBioContent({
   const sectionVisibility = snapshotProfile.sections_visibility || {};
   const sectionOrder = safeSectionOrder(snapshotProfile.section_order);
   const enabled = (section: SectionKey) => sectionVisibility[section] !== false;
-  const template = BIO_TEMPLATES.find((item) => item.id === templateId) || BIO_TEMPLATES[0];
   const avatarUrl = normalizePublicHttpsUrl(typeof themeConfig.avatar_url === "string" ? themeConfig.avatar_url : "");
   const coverUrl = normalizePublicHttpsUrl(typeof themeConfig.cover_url === "string" ? themeConfig.cover_url : "");
 
@@ -327,7 +316,7 @@ async function CreatorBioContent({
     const requestHeaders = await headers();
     recordAnalyticsEvent({
       workspaceId,
-      bioProfileId: profile.id,
+      bioProfileId: publicBio.bio_profile_id,
       eventType: "bio.page_view",
       headers: requestHeaders,
     }).catch(() => {});
@@ -394,7 +383,7 @@ async function CreatorBioContent({
           <article className="grid overflow-hidden md:grid-cols-[1.4fr_0.8fr]" style={{ backgroundColor: template.tokens.surface, borderRadius: template.theme.cardRadius }}>
             <div className="min-h-64 overflow-hidden">
               {featuredItem.isVideo ? (
-                <PublicVideo url={featuredItem.source || ""} title={featuredItem.title || "Featured video"} inkColor={template.tokens.ink} surfaceColor={template.tokens.surface} accentColor={template.tokens.accent} />
+                <PublicVideo url={featuredItem.source || ""} title={featuredItem.title || "Featured video"} inkColor={template.tokens.ink} surfaceColor={template.tokens.surface} accentColor={template.tokens.accent} accentTextColor={template.theme.buttonText} />
               ) : (
                 <Image src={featuredItem.source || ""} alt={featuredItem.title || "Featured portfolio work"} width={1200} height={840} unoptimized className="h-full min-h-64 w-full object-cover" />
               )}
@@ -426,7 +415,7 @@ async function CreatorBioContent({
                 <article key={item.id} className={`${spanClass} min-w-0`}>
                   <div className="overflow-hidden" style={{ backgroundColor: template.tokens.surface, borderRadius: template.theme.cardRadius }}>
                     {item.isVideo ? (
-                      <PublicVideo url={item.source || ""} title={item.title || "Portfolio video"} inkColor={template.tokens.ink} surfaceColor={template.tokens.surface} accentColor={template.tokens.accent} />
+                      <PublicVideo url={item.source || ""} title={item.title || "Portfolio video"} inkColor={template.tokens.ink} surfaceColor={template.tokens.surface} accentColor={template.tokens.accent} accentTextColor={template.theme.buttonText} />
                     ) : (
                       <Image src={item.source || ""} alt={item.title || "Portfolio work"} width={900} height={650} unoptimized className="aspect-[4/3] w-full object-cover" />
                     )}
@@ -480,7 +469,7 @@ async function CreatorBioContent({
             <h2 id="journal-heading" className="font-display text-3xl font-extrabold tracking-tight sm:text-4xl">Notes from the studio</h2>
           </div>
           <div className="border-y border-current/15">
-            {blogPosts.map((post, index) => (
+            {blogPosts.map((post) => (
               <article key={post.id || post.slug} className="border-b border-current/10 last:border-b-0">
                 <Link href={`/${cleanHandle}/blog/${encodeURIComponent(post.slug)}`} className="group grid gap-3 py-5 sm:grid-cols-[1fr_auto] sm:items-center">
                   <div>
@@ -520,9 +509,9 @@ async function CreatorBioContent({
               <p className="mt-3 max-w-md text-sm leading-6 opacity-75">Send a note directly to {displayName}. You can reach out without creating an account.</p>
             </div>
             <PublicContactForm
-              workspaceId={workspaceId}
               handle={cleanHandle}
               accentColor={template.tokens.accent}
+              accentTextColor={template.theme.buttonText}
               surfaceColor={template.tokens.surface}
               inkColor={template.tokens.ink}
             />
@@ -546,82 +535,25 @@ async function CreatorBioContent({
     .filter((item): item is { key: SectionKey; id: string; label: string } => Boolean(item.id && item.label));
 
   return (
-    <div
-      className="min-h-screen scroll-smooth"
-      style={{ backgroundColor: template.tokens.bg, color: template.tokens.ink, fontFamily: template.tokens.fontBody }}
+    <BioTemplateRenderer
+      template={template}
+      displayName={displayName}
+      handle={cleanHandle}
+      category={category}
+      location={location}
+      tagline={tagline}
+      shortBio={shortBio}
+      avatarUrl={avatarUrl}
+      coverUrl={coverUrl}
+      heroMedia={heroMedia}
+      initials={initials}
+      hasVisibleWork={hasVisibleWork}
+      workAnchor={featuredItem ? "#featured-work" : "#portfolio"}
+      contactIsVisible={contactIsVisible}
+      showBranding={showBranding}
+      navigation={navigation}
     >
-      <header className="border-b border-current/10">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-5 px-5 py-5 md:px-8">
-          <Link href={`/${cleanHandle}`} className="min-w-0" aria-label={`${displayName} home`}>
-            <span className="block truncate font-display text-base font-extrabold tracking-tight">{displayName}</span>
-            <span className="mt-0.5 block truncate text-xs opacity-65">@{cleanHandle}</span>
-          </Link>
-          <nav aria-label="Creator website sections" className="flex max-w-[60vw] items-center gap-5 overflow-x-auto text-sm font-semibold sm:max-w-none sm:gap-7">
-            {navigation.map((item) => (
-              <a key={item.key} href={`#${item.id}`} className="whitespace-nowrap opacity-75 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-4">
-                {item.label}
-              </a>
-            ))}
-          </nav>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl px-5 md:px-8">
-        <section className="grid items-center gap-10 py-14 sm:py-20 lg:grid-cols-[1.05fr_0.95fr] lg:gap-16" aria-labelledby="creator-name">
-          <div className="max-w-2xl">
-            {avatarUrl && (
-              <Image
-                src={avatarUrl}
-                alt={`${displayName} profile`}
-                width={88}
-                height={88}
-                priority
-                unoptimized
-                className="mb-6 h-20 w-20 rounded-full object-cover ring-4 ring-current/10 sm:h-24 sm:w-24"
-              />
-            )}
-            <p className="mb-5 flex flex-wrap items-center gap-2 text-sm font-semibold opacity-75">
-              <span>{category}</span>
-              {location && <><span aria-hidden="true">·</span><span className="inline-flex items-center gap-1.5"><MapPin className="h-4 w-4" aria-hidden="true" />{location}</span></>}
-            </p>
-            <h1 id="creator-name" className="font-display text-5xl font-extrabold leading-[0.98] tracking-[-0.055em] sm:text-7xl lg:text-8xl">{displayName}</h1>
-            {tagline && <p className="mt-6 max-w-xl text-xl font-semibold leading-8 sm:text-2xl">{tagline}</p>}
-            {shortBio && <p className="mt-5 max-w-xl text-base leading-7 opacity-75">{shortBio}</p>}
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              {hasVisibleWork && <a href={featuredItem ? "#featured-work" : "#portfolio"} className="inline-flex min-h-12 items-center justify-center gap-2 px-5 text-sm font-bold text-white transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-4" style={{ backgroundColor: template.tokens.accent }}>Explore my work <ArrowDown className="h-4 w-4" aria-hidden="true" /></a>}
-              {contactIsVisible && <a href="#contact" className="inline-flex min-h-12 items-center justify-center gap-2 border border-current/20 px-5 text-sm font-bold transition-colors hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-4">Let&apos;s work together <ArrowUpRight className="h-4 w-4" aria-hidden="true" /></a>}
-            </div>
-          </div>
-          <div className="relative min-w-0 overflow-hidden" style={{ backgroundColor: template.tokens.surface, borderRadius: template.theme.cardRadius }}>
-            {coverUrl ? (
-              <Image src={coverUrl} alt={`${displayName} creator website cover`} width={1100} height={850} priority unoptimized className="aspect-[4/3] w-full object-cover" />
-            ) : heroMedia && !heroMedia.isVideo ? (
-              <Image src={heroMedia.source || ""} alt={heroMedia.title || `${displayName}'s portfolio`} width={1100} height={850} priority unoptimized className="aspect-[4/3] w-full object-cover" />
-            ) : heroMedia?.isVideo ? (
-              <PublicVideo url={heroMedia.source || ""} title={heroMedia.title || `${displayName} video`} inkColor={template.tokens.ink} surfaceColor={template.tokens.surface} accentColor={template.tokens.accent} />
-            ) : (
-              <div className="flex aspect-[4/3] flex-col items-start justify-end p-7 sm:p-10" aria-label={`${displayName} creator profile`}>
-                <span className="font-display text-[7rem] font-extrabold leading-[0.8] tracking-[-0.08em] sm:text-[10rem]" style={{ color: template.tokens.accent }}>{initials || "B"}</span>
-                <span className="mt-7 text-sm font-semibold opacity-70">{tagline || `${category} · ${cleanHandle}`}</span>
-              </div>
-            )}
-          </div>
-        </section>
-
-        <div className="divide-y divide-current/10">
-          {orderedSections.map((key) => renderSection(key))}
-        </div>
-      </main>
-
-      <footer className="mt-8 border-t border-current/10">
-        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-5 py-8 text-sm sm:flex-row sm:items-center sm:justify-between md:px-8">
-          <p className="font-bold">{displayName}</p>
-          <div className="flex items-center gap-4 opacity-70">
-            <span>@{cleanHandle}</span>
-            {showBranding && <Link href="/" className="font-semibold underline underline-offset-4">Built with Biolio</Link>}
-          </div>
-        </div>
-      </footer>
-    </div>
+      {orderedSections.map((key) => renderSection(key))}
+    </BioTemplateRenderer>
   );
 }

@@ -12,6 +12,7 @@ import {
   BookOpen,
   Inbox,
 } from "lucide-react";
+import { resolveBioTemplate } from "@/lib/design-tokens";
 import { getSessionContext, createClient } from "@/lib/supabase/server";
 
 export default async function DashboardPage() {
@@ -279,7 +280,7 @@ export default async function DashboardPage() {
                     Bio Website Studio
                   </h3>
                   <div className="text-[10px] text-[#7c727e]">
-                    Template: {bioProfile?.template_id || "atelier-editorial"}
+                    Template: {resolveBioTemplate(bioProfile?.template_id).name}
                   </div>
                 </div>
               </div>
@@ -296,7 +297,7 @@ export default async function DashboardPage() {
             </div>
 
             <p className="text-xs text-[#7c727e] leading-relaxed mb-4">
-              {realLinks} active links, {realArticles} blog stories, and {bioProfile?.template_id || "sunday-studio"} styling tokens active.
+              {realLinks} active links and {realArticles} blog stories on your website.
             </p>
           </div>
 

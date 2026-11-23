@@ -1,0 +1,69 @@
+.canvas {
+  container-type: inline-size;
+  display: block;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  aspect-ratio: 7 / 5;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: left;
+}
+.header, .name, .category, .image { position: absolute; }
+.header {
+  inset: 6% 7% auto;
+  padding-bottom: 3%;
+  border-bottom: 1px solid currentColor;
+  font-size: 2.6cqw;
+  font-weight: 700;
+  opacity: .78;
+}
+.name {
+  z-index: 1;
+  left: 7%;
+  top: 38%;
+  max-width: 42%;
+  overflow-wrap: anywhere;
+  font: 500 11cqw/.95 var(--heading);
+  letter-spacing: -.065em;
+}
+.category {
+  left: 7%;
+  top: 28%;
+  max-width: 41%;
+  font-size: 2.65cqw;
+  line-height: 1.2;
+}
+.image {
+  inset: 26% 7% 10% 52%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--accent);
+  font: 600 16cqw/1 var(--heading);
+}
+.canvas[data-template="sunday-studio"] .image { border-radius: 48% 48% 0 0; }
+.canvas[data-template="tokyo-cyber"] .header { color: var(--accent); }
+.canvas[data-template="tokyo-cyber"] .name {
+  top: 19%; max-width: 88%;
+  font-size: 13cqw; font-weight: 900; text-transform: uppercase;
+}
+.canvas[data-template="tokyo-cyber"] .image { inset: 44% 38% 8% 7%; }
+.canvas[data-template="tokyo-cyber"] .category {
+  top: 57%; left: 67%; max-width: 26%; font-family: monospace; color: var(--accent);
+}
+.canvas[data-template="brutalist-raw"] .header { border-bottom: 2px solid currentColor; }
+.canvas[data-template="brutalist-raw"] .name {
+  top: 20%; left: 7%; width: 86%; max-width: 86%; text-align: center;
+  font-weight: 900; transform: rotate(-3deg);
+}
+.canvas[data-template="brutalist-raw"] .image {
+  inset: 41% 40% 7% 11%; border: 1.4cqw solid white; outline: 1px solid var(--ink);
+  background: white; box-shadow: 1cqw 1cqw var(--ink); transform: rotate(-5deg);
+}
+.canvas[data-template="brutalist-raw"] .category {
+  top: 60%; left: 64%; max-width: 28%; padding: 2%;
+  border: 1px solid var(--ink); border-radius: .4em;
+  background: white; font-size: 3.2cqw; transform: rotate(4deg);
+}

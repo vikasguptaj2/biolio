@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { sanitizeNextPath, creatorDestination } from "@/lib/creator-navigation";
 import { getPublicEnv } from "@/lib/server/config/env";
 
 /**
@@ -13,52 +14,6 @@ import { getPublicEnv } from "@/lib/server/config/env";
  * 3. Verifies `user_profiles.account_status === 'active'`; if suspended, signs out and redirects to `/signin?error=suspended`.
  * 4. If user has no workspace yet, redirects to `/onboarding`.
  */
-
-function sanitizeNextPath(rawNext: string | null): string {
-  if (!rawNext || typeof rawNext !== "string") return "/dashboard";
-  const trimmed = rawNext.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > 200 ||
-    !trimmed.startsWith("/") ||
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/\\") ||
-    trimmed.includes("://") ||
-    /[\x00-\x1f\x7f]/.test(trimmed)
-  ) {
-    return "/dashboard";
-  }
-
-  let decoded = trimmed;
-  try {
-    decoded = decodeURIComponent(trimmed);
-  } catch {
-    return "/dashboard";
-  }
-
-  if (
-    decoded.startsWith("//") ||
-    decoded.startsWith("/\\") ||
-    decoded.includes("://")
-  ) {
-    return "/dashboard";
-  }
-
-  const allowedPrefixes = [
-    "/dashboard",
-    "/onboarding",
-    "/auth/reset-password",
-    "/reset-password",
-  ];
-  const isAllowed = allowedPrefixes.some(
-    (prefix) =>
-      trimmed === prefix ||
-      trimmed.startsWith(`${prefix}/`) ||
-      trimmed.startsWith(`${prefix}?`)
-  );
-
-  return isAllowed ? trimmed : "/dashboard";
-}
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
@@ -159,9 +114,5 @@ export async function GET(request: NextRequest) {
     .eq("status", "active")
     .limit(1);
 
-  if (!memberships || memberships.length === 0) {
-    return makeRedirect("/onboarding");
-  }
-
-  return makeRedirect(safeNext);
+  return makeRedirect(creatorDestination(safeNext, Boolean(memberships?.length)));
 }

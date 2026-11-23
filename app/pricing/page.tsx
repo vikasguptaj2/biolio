@@ -38,7 +38,7 @@ const CANONICAL_PLANS: PlanItem[] = [
     badge: "Most Popular · Save 25%",
     description: "The complete setup for solo creators: Bio Website Studio and Instagram DM Automation.",
     features: [
-      "All 17 Seeded Atelier & Modern Templates",
+      "All three portfolio templates",
       "Custom themes & colors on biolio.site/{handle}",
       "30 Gallery Items & 20 Micro-blog essays",
       "5 Active Instagram keyword rules",
@@ -78,7 +78,7 @@ const CANONICAL_PLANS: PlanItem[] = [
     description: "For writers, artists, and photographers who want a distinct editorial web presence.",
     features: [
       "Personal portfolio on biolio.site/{handle}",
-      "All 17 Seeded Templates + Custom Fonts",
+      "All three portfolio templates",
       "30 Visual Portfolio Gallery Items",
       "20 Long-form micro-blog essays with Markdown",
       "Direct Visitor Booking & Inquiry Inbox",

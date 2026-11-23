@@ -7,12 +7,14 @@ export function PublicVideo({
   inkColor,
   surfaceColor,
   accentColor,
+  accentTextColor = "#ffffff",
 }: {
   url: string;
   title: string;
   inkColor: string;
   surfaceColor: string;
   accentColor: string;
+  accentTextColor?: string;
 }) {
   const video = parsePublicVideoLink(url);
   if (!video) return null;
@@ -44,7 +46,7 @@ export function PublicVideo({
     >
       <span
         className="flex h-12 w-12 items-center justify-center rounded-full"
-        style={{ backgroundColor: accentColor, color: "#ffffff" }}
+        style={{ backgroundColor: accentColor, color: accentTextColor }}
       >
         <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
       </span>
