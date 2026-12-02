@@ -1,3 +1,4 @@
+import { articleImageSource } from "@/lib/blog-media";
 import { createElement, Fragment, type ReactNode } from "react";
 import { validateTiptapJson } from "@/lib/server/blog/tiptap-server";
 
@@ -15,19 +16,6 @@ function safeHttpsUrl(input: unknown): string | null {
     const url = new URL(input);
     if (url.protocol !== "https:" || url.username || url.password) return null;
     return url.toString();
-  } catch {
-    return null;
-  }
-}
-
-function safeImageUrl(input: unknown): string | null {
-  const safeUrl = safeHttpsUrl(input);
-  if (!safeUrl) return null;
-  try {
-    const url = new URL(safeUrl);
-    return url.hostname === "res.cloudinary.com" && url.pathname.includes("/image/upload/")
-      ? url.toString()
-      : null;
   } catch {
     return null;
   }
@@ -125,7 +113,7 @@ function renderNode(node: TiptapNode, key: string): ReactNode {
     case "horizontalRule": return createElement("hr", { key, className: "my-8 border-current/20" });
     case "hardBreak": return createElement("br", { key });
     case "image": {
-      const src = safeImageUrl(attrs.src);
+      const src = articleImageSource(attrs.src);
       if (!src) return null;
       const alt = typeof attrs.alt === "string" ? attrs.alt.slice(0, 300) : "";
       return createElement("figure", { key, className: "my-7" },

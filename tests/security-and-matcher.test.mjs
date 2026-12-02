@@ -75,24 +75,27 @@ test("Phase 0: public creator pages use an anonymous client and published-only r
   const contactRoute = fs.readFileSync(path.join(repoRoot, "app/api/bio/contact/route.ts"), "utf8");
 
   assert.match(publicClient, /persistSession:\s*false/);
-  assert.match(profilePage, /createPublicClient/);
-  assert.doesNotMatch(profilePage, /@\/lib\/supabase\/server/);
-  assert.match(profilePage, /public_get_bio/);
-  assert.match(profilePage, /publicBio\.status !== "ok"/);
-  assert.match(blogPage, /createPublicClient/);
-  assert.doesNotMatch(blogPage, /@\/lib\/supabase\/server/);
-  assert.match(blogPage, /public_get_bio/);
-  assert.match(blogPage, /publicBio\?\.status === "ok"/);
+  const loader = fs.readFileSync(path.join(repoRoot, "lib/server/bio/public.ts"), "utf8");
+  const projectPage = fs.readFileSync(path.join(repoRoot, "app/[handle]/work/[id]/page.tsx"), "utf8");
+  for (const page of [profilePage, projectPage, blogPage]) {
+    assert.match(page, /resolvePublicBio/);
+    assert.doesNotMatch(page, /@\/lib\/supabase\/(?:server|admin)/);
+  }
+  assert.match(loader, /createPublicClient\(\)\.rpc\("public_get_bio"/);
+  assert.match(loader, /bio\?\.status === "ok" && bio\.snapshot/);
+  assert.match(loader, /if \(error\) throw/);
   const publicMigration = fs.readFileSync(path.join(repoRoot, "supabase/migrations/020_public_bio_and_atomic_studio.sql"), "utf8");
   assert.match(publicMigration, /bp\.is_published\s*=\s*TRUE/);
   assert.match(publicMigration, /bp\.moderation_state\s*=\s*'normal'/);
   assert.match(publicMigration, /b\.status\s*=\s*'published'::public\.content_status/);
   assert.match(handleCheck, /createPublicClient/);
-  assert.match(handleCheck, /reservedError/);
-  assert.match(handleCheck, /existingError/);
-  assert.match(contactRoute, /public_get_bio/);
-  assert.match(contactRoute, /rateLimitError/);
-  assert.match(contactRoute, /insertError/);
+  assert.match(handleCheck, /check_creator_handle/);
+  assert.match(handleCheck, /status: "unavailable"/);
+  const receipts = fs.readFileSync(path.join(repoRoot, "supabase/migrations/033_bio_inquiry_receipts.sql"), "utf8");
+  assert.match(contactRoute, /submit_bio_inquiry/);
+  assert.match(receipts, /public\.public_get_bio\(p_handle\)/);
+  assert.match(receipts, /pg_advisory_xact_lock/);
+  assert.match(receipts, /existing\.id,'new',false/);
 });
 
 test("Phase 0: creator workspace authorization fails closed on lookup errors and unknown roles", () => {

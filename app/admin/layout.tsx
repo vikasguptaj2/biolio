@@ -46,6 +46,11 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     redirect("/admin/login");
   }
 
+  if (adminSession.requiresMfa && !adminSession.mfaVerifiedAt) {
+    if (pathname !== "/admin/security/mfa") redirect("/admin/security/mfa");
+    return <main className="mx-auto max-w-3xl p-6 md:p-12">{children}</main>;
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[#f4efe7] text-[#211b29] md:flex-row">
       <aside className="flex w-full shrink-0 flex-col justify-between bg-[#211b29] text-[#f8f3ec] md:sticky md:top-0 md:h-screen md:w-[258px]">

@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerEnv } from "@/lib/server/config/env";
@@ -75,6 +76,7 @@ interface WebhookEventRow {
 }
 
 export async function GET(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const { searchParams } = new URL(request.url);
   const mode = searchParams.get("hub.mode");
   const token = searchParams.get("hub.verify_token");
@@ -117,6 +119,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const env = getServerEnv();
 
   // 1. Fail closed if META_APP_SECRET is not configured

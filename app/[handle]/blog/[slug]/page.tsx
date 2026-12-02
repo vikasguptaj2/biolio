@@ -4,9 +4,11 @@ import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { ArrowLeft, Clock, Calendar } from "lucide-react";
-import { createPublicClient } from "@/lib/supabase/public";
+import { publicSiteOrigin, resolvePublicBio } from "@/lib/server/bio/public";
+import Image from "next/image";
+import { after } from "next/server";
 import { resolveBioTemplate } from "@/lib/design-tokens";
-import { normalizePublicHttpsUrl } from "@/lib/video-links";
+import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 import { LegacyMarkdownContent, TiptapContent } from "@/components/blog/tiptap-content";
 
@@ -14,57 +16,12 @@ interface PageProps {
   params: Promise<{ handle: string; slug: string }>;
 }
 
-interface PublicPostSnapshot {
-  id?: string;
-  title: string;
-  slug: string;
-  category?: string;
-  reading_time_minutes?: number;
-  excerpt?: string;
-  content_json?: Record<string, unknown>;
-  content_text?: string;
-  sanitized_html?: string;
-  seo_title?: string | null;
-  seo_description?: string | null;
-  published_at?: string;
-}
-
-interface PublicBioSnapshot {
-  status: string;
-  workspace_id?: string;
-  bio_profile_id?: string;
-  allow_indexing?: boolean;
-  snapshot?: {
-    display_name?: string;
-    template_id?: string;
-    profile?: {
-      display_name?: string;
-      template_id?: string;
-      allow_indexing?: boolean;
-      seo_title?: string;
-      seo_description?: string;
-      theme_config?: Record<string, unknown>;
-    };
-    blog_posts?: PublicPostSnapshot[];
-  };
-}
-
-async function getPublicBio(handle: string): Promise<PublicBioSnapshot | null> {
-  const supabase = createPublicClient();
-  const { data } = await (supabase.rpc as unknown as (
-    fn: string,
-    args: Record<string, unknown>,
-  ) => Promise<{ data: PublicBioSnapshot | null; error: unknown }>)("public_get_bio", { p_handle: handle });
-  return data;
-}
-
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  try {
     const { handle, slug } = await params;
     const cleanHandle = handle.trim().toLowerCase();
     const cleanSlug = slug.trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{1,29}$/.test(cleanHandle)) return { title: "Article not found | Biolio", robots: { index: false, follow: false } };
-    const publicBio = await getPublicBio(cleanHandle);
+    const publicBio = await resolvePublicBio(cleanHandle, "/blog/" + encodeURIComponent(cleanSlug));
     const snapshot = publicBio?.status === "ok" ? publicBio.snapshot : undefined;
     const post = snapshot?.blog_posts?.find((item) => item.slug.toLowerCase() === cleanSlug);
     if (!snapshot || !post) return { title: "Article not found | Biolio", robots: { index: false, follow: false } };
@@ -74,16 +31,18 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     const description = post.seo_description || post.excerpt || "An article by " + creatorName + ".";
     const canIndex = creator.allow_indexing ?? publicBio?.allow_indexing ?? true;
     const themeConfig = creator.theme_config || {};
-    const imageUrl = normalizePublicHttpsUrl(typeof themeConfig.cover_url === "string" ? themeConfig.cover_url : "") ||
-      normalizePublicHttpsUrl(typeof themeConfig.avatar_url === "string" ? themeConfig.avatar_url : "");
+    const rawImage = normalizePortfolioImageUrl(post.cover_url) || normalizePortfolioImageUrl(creator.cover_url || themeConfig.cover_url) ||
+      normalizePortfolioImageUrl(creator.avatar_url || themeConfig.avatar_url);
+    const origin = publicSiteOrigin();
+    const imageUrl = rawImage ? new URL(rawImage, origin).href : null;
     return {
       title,
       description,
-      alternates: { canonical: "/" + cleanHandle + "/blog/" + encodeURIComponent(post.slug) },
+      alternates: { canonical: origin + "/" + cleanHandle + "/blog/" + encodeURIComponent(post.slug) },
       robots: { index: canIndex, follow: canIndex },
       openGraph: {
         type: "article",
-        url: "https://biolio.site/" + cleanHandle + "/blog/" + encodeURIComponent(post.slug),
+        url: origin + "/" + cleanHandle + "/blog/" + encodeURIComponent(post.slug),
         title,
         description,
         ...(imageUrl ? { images: [{ url: imageUrl }] } : {}),
@@ -95,9 +54,6 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
         ...(imageUrl ? { images: [imageUrl] } : {}),
       },
     };
-  } catch {
-    return { title: "Article | Biolio", robots: { index: false, follow: false } };
-  }
 }
 
 export default function BlogPostPage({ params }: PageProps) {
@@ -123,7 +79,7 @@ async function BlogPostContent({ params }: PageProps) {
   const cleanSlug = slug.trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{1,29}$/.test(cleanHandle)) notFound();
 
-  const publicBio = await getPublicBio(cleanHandle);
+  const publicBio = await resolvePublicBio(cleanHandle, "/blog/" + encodeURIComponent(cleanSlug));
   const snapshot = publicBio?.status === "ok" ? publicBio.snapshot : undefined;
   const post = snapshot?.blog_posts?.find((item) => item.slug.toLowerCase() === cleanSlug);
   if (!publicBio || !snapshot || !post) notFound();
@@ -133,12 +89,12 @@ async function BlogPostContent({ params }: PageProps) {
   const workspaceId = publicBio.workspace_id;
   if (workspaceId) {
     const headerList = await headers();
-    recordAnalyticsEvent({
+    after(() => recordAnalyticsEvent({
       workspaceId,
       bioProfileId: publicBio.bio_profile_id,
       eventType: "bio.blog_view",
       headers: headerList,
-    }).catch(() => {});
+    }));
   }
 
   const { theme } = resolveBioTemplate(creator.template_id || snapshot.template_id);
@@ -184,11 +140,13 @@ async function BlogPostContent({ params }: PageProps) {
             </div>
             <div>
               <div className="text-xs font-bold">{creatorName}</div>
-              <div className="text-[10px]" style={{ color: theme.mutedText }}>biolio.site/{cleanHandle}</div>
+              <div className="text-[10px]" style={{ color: theme.mutedText }}>@{cleanHandle}</div>
             </div>
           </div>
         </header>
 
+        {normalizePortfolioImageUrl(post.cover_url) && <Image src={normalizePortfolioImageUrl(post.cover_url)!} alt={post.title}
+          width={1200} height={700} unoptimized className="mb-8 h-auto w-full rounded-xl object-cover" />}
         <div className="prose prose-sm max-w-none space-y-6 leading-relaxed sm:prose-base" style={{ fontFamily: theme.fontBody }}>
           {hasTiptapContent ? (
             <TiptapContent document={post.content_json} />

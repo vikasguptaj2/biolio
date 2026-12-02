@@ -346,6 +346,9 @@ export async function requireAdminPermission(
 ): Promise<AdminSession> {
   const session = await getVerifiedAdminSession();
   if (!session) throw new AdminAuthError("Admin authentication is required.", 401, "ADMIN_UNAUTHENTICATED");
+  if (session.requiresMfa && !session.mfaVerifiedAt) {
+    throw new AdminAuthError("Verify an authenticator to access the admin console.", 428, "ADMIN_MFA_REQUIRED");
+  }
   if (!session.permissions.includes(permission)) {
     throw new AdminAuthError("Your administrator role does not allow this action.", 403, "ADMIN_PERMISSION_DENIED");
   }
@@ -363,6 +366,7 @@ export async function requireAdminPermission(
 export async function requireAdminPagePermission(permission: string): Promise<AdminSession> {
   const session = await getVerifiedAdminSession();
   if (!session) redirect("/admin/login");
+  if (session.requiresMfa && !session.mfaVerifiedAt) redirect("/admin/security/mfa");
   if (!session.permissions.includes(permission)) notFound();
   return session;
 }

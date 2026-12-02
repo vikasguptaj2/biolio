@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
@@ -63,6 +64,7 @@ export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     actor = await requireAdminPermission("billing.refund");
+    if (CREATOR_PILOT.salesPaused) return pausedFeature("sales");
   } catch (error) {
     return adminErrorResponse(error);
   }

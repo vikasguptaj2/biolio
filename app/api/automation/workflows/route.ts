@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -49,6 +50,7 @@ function normalizeTargetScope(
 }
 
 export async function GET() {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
     const ctx = await requireWorkspaceAccess({
       minRole: "editor",
@@ -117,6 +119,7 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({
@@ -402,6 +405,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({
@@ -454,6 +458,7 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({

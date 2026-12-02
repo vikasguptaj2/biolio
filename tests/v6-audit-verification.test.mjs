@@ -293,8 +293,9 @@ test("Enterprise v6 Non-destructive persistence: Studio API preserves entity IDs
   assert.match(studioMigration, /UPDATE public\.bio_links SET[\s\S]*?WHERE id = v_id AND workspace_id = p_workspace_id/,
     "Existing links are updated within their workspace without replacing opaque tokens");
 
-  const publicBioPath = path.join(webRoot, "app", "[handle]", "page.tsx");
-  const publicBioContent = fs.readFileSync(publicBioPath, "utf8");
+  const publicBioPage = fs.readFileSync(path.join(webRoot, "app", "[handle]", "page.tsx"), "utf8");
+  assert.match(publicBioPage, /<PortfolioSite\s+snapshot=\{bio\.snapshot\}/, "Public route must present the published snapshot through the shared portfolio renderer");
+  const publicBioContent = fs.readFileSync(path.join(webRoot, "components", "bio", "portfolio-site.tsx"), "utf8");
   assert.match(publicBioContent, /\/r\/\$\{(?:encodeURIComponent\(link\.opaque_token\)|link\.opaque_token)\}/, "Public bio must route clicks through /r/[token] for click attribution");
 });
 

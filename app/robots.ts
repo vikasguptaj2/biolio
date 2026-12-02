@@ -1,10 +1,12 @@
 import type { MetadataRoute } from "next";
 
+import { publicSiteOrigin } from "@/lib/server/bio/public";
+
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: "*",
-      allow: "/",
+      allow: ["/", "/api/media/assets/"],
       disallow: [
         "/admin/",
         "/dashboard/",
@@ -18,6 +20,6 @@ export default function robots(): MetadataRoute.Robots {
         "/r/",
       ],
     },
-    sitemap: "https://biolio.site/sitemap.xml",
+    sitemap: publicSiteOrigin() + "/sitemap.xml",
   };
 }

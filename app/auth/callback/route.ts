@@ -1,118 +1,47 @@
-import { NextResponse, type NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
+import { sanitizeNextPath } from "@/lib/creator-navigation";
+import { authTemporarilyUnavailable, continuationPath, creatorAuthOriginAllowed } from "@/lib/creator-auth-flow";
+import { authUnavailable, creatorRedirect } from "@/lib/server/auth/redirect";
 import { createClient } from "@/lib/supabase/server";
-import { sanitizeNextPath, creatorDestination } from "@/lib/creator-navigation";
-import { getPublicEnv } from "@/lib/server/config/env";
-
-/**
- * HARDENED OAUTH & SESSION CALLBACK (`GET /auth/callback`)
- * Closes Audit Finding: B-05 (Open Redirect & Unchecked Code Exchange)
- *
- * Security Rules (03_AUTH_AND_ACCESS.md §1.4):
- * 1. `next` / `redirectTo` must start with a single `/`, must NOT start with `//` or `/\`,
- *    must contain no `://` or control chars, length <= 200, and must match `/dashboard*` or `/onboarding*`.
- * 2. Checks `exchangeCodeForSession(code)` error and fails closed to `/signin?error=oauth_failed`.
- * 3. Verifies `user_profiles.account_status === 'active'`; if suspended, signs out and redirects to `/signin?error=suspended`.
- * 4. If user has no workspace yet, redirects to `/onboarding`.
- */
 
 export async function GET(request: NextRequest) {
-  const requestUrl = new URL(request.url);
-  const code = requestUrl.searchParams.get("code");
-  const rawNext =
-    requestUrl.searchParams.get("next") ||
-    requestUrl.searchParams.get("redirectTo");
-  const safeNext = sanitizeNextPath(rawNext);
-
-  const { NEXT_PUBLIC_SITE_URL } = getPublicEnv();
-  const baseOrigin =
-    process.env.NODE_ENV === "production"
-      ? NEXT_PUBLIC_SITE_URL
-      : requestUrl.origin;
-
-  const makeRedirect = (path: string) => {
-    const res = NextResponse.redirect(`${baseOrigin}${path}`, { status: 302 });
-    res.headers.set("Cache-Control", "no-store");
-    return res;
-  };
-
-  if (!code) {
-    return makeRedirect("/signin?error=oauth_failed");
-  }
-
-  const supabase = await createClient();
-  const { error: exchangeErr } = await supabase.auth.exchangeCodeForSession(
-    code
-  );
-
-  if (exchangeErr) {
-    return makeRedirect("/signin?error=oauth_failed");
-  }
-
-  const {
-    data: { user },
-    error: userErr,
-  } = await supabase.auth.getUser();
-
-  if (userErr || !user) {
-    return makeRedirect("/signin?error=oauth_failed");
-  }
-
-  // 1. Strictly check if user already exists and is suspended BEFORE any upsert (Closes F-02)
-  const { data: existingProfile } = await supabase
-    .from("user_profiles")
-    .select("account_status")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (
-    existingProfile &&
-    (existingProfile as { account_status: string | null }).account_status === "suspended"
-  ) {
-    await supabase.auth.signOut();
-    return makeRedirect("/signin?error=suspended");
-  }
-
-  // 2. Safe creation or non-destructive update
-  if (!existingProfile) {
-    await supabase.from("user_profiles").insert({
-      id: user.id,
-      email: user.email || `${user.id}@placeholder.biolio.site`,
-      full_name:
-        user.user_metadata?.full_name ||
-        user.email?.split("@")[0] ||
-        "Creator",
-      account_status: "active",
-      updated_at: new Date().toISOString(),
+  const url = request.nextUrl;
+  const approvedOrigins = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.NEXT_PUBLIC_SITE_URL,
+    ...((process.env.CREATOR_AUTH_ORIGINS || "").split(",")),
+    ...[process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL].filter(Boolean).map(host => "https://" + host),
+  ];
+  if (!creatorAuthOriginAllowed(url.origin, approvedOrigins, process.env.NODE_ENV !== "production")) {
+    return new Response("This sign-in address is not configured for Biolio. Open the website where you started signing in.", {
+      status: 400, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
     });
-  } else {
-    // Only update non-privileged fields (never overwrite account_status)
-    await supabase
-      .from("user_profiles")
-      .update({
-        full_name:
-          user.user_metadata?.full_name ||
-          user.email?.split("@")[0] ||
-          "Creator",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", user.id);
   }
 
-  // If redirecting to password reset, bypass workspace check
-  if (
-    safeNext.startsWith("/auth/reset-password") ||
-    safeNext.startsWith("/reset-password")
-  ) {
-    return makeRedirect(safeNext);
+  const type = url.searchParams.get("type");
+  const code = url.searchParams.get("code");
+  const tokenHash = url.searchParams.get("token_hash");
+  const next = type === "recovery" ? "/auth/reset-password" : sanitizeNextPath(url.searchParams.get("next") || url.searchParams.get("redirectTo"));
+  const recovery = next === "/auth/reset-password" || next === "/reset-password";
+  const failed = "/signin?error=" + (recovery ? "recovery_expired" : "auth_link_failed") + "&next=" + encodeURIComponent(next);
+  const retry = recovery ? "/forgot-password" : "/signin?next=" + encodeURIComponent(next);
+  if (url.searchParams.has("error")) return creatorRedirect(failed);
+
+  try {
+    const db = await createClient();
+    let result;
+    if (code && !tokenHash) {
+      result = await db.auth.exchangeCodeForSession(code);
+    } else if (!code && tokenHash && tokenHash.length <= 256 && (type === "recovery" || type === "signup" || type === "email")) {
+      result = await db.auth.verifyOtp({ token_hash: tokenHash, type });
+    } else {
+      return creatorRedirect(failed);
+    }
+    if (result.error) {
+      return authTemporarilyUnavailable(result.error) ? authUnavailable(retry) : creatorRedirect(failed);
+    }
+    return creatorRedirect(continuationPath(next));
+  } catch {
+    return authUnavailable(retry);
   }
-
-  // Check if user already has an active workspace membership
-  const { data: memberships } = await supabase
-    .from("workspace_members")
-    .select("workspace_id")
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .limit(1);
-
-  return makeRedirect(creatorDestination(safeNext, Boolean(memberships?.length)));
 }

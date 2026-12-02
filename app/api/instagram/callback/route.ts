@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyOAuthState, encryptToken } from "@/lib/server/crypto/token";
 import { getServerEnv } from "@/lib/server/config/env";
@@ -52,6 +53,7 @@ interface IgUserResponse {
  * 9. Redirects creator back to /dashboard/automation?connected=1.
  */
 export async function GET(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const state = searchParams.get("state");

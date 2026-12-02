@@ -51,6 +51,7 @@ export function AdminMfaEnrollment({ email, enrolled }: { email: string; enrolle
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || "That authenticator code could not be verified.");
+      router.replace("/admin");
       router.refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Authenticator verification failed.");

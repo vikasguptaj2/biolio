@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { hashCouponCode } from "@/lib/server/coupons/hash";
@@ -32,6 +33,7 @@ export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({ minRole: "admin" });
+    if (CREATOR_PILOT.salesPaused) return pausedFeature("sales");
     const raw = await request.text();
     if (raw.length > 8_192) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Request is too large." } }, { status: 413, headers: { "Cache-Control": "no-store" } });

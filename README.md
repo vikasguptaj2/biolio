@@ -1,36 +1,27 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Biolio
 
-## Getting Started
+Biolio gives a creator one public URL for a portfolio, social links, external videos, collaborations, articles and business inquiries. Visitors can browse and contact a published creator without an account.
 
-First, run the development server:
+## Run locally
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
+Use pnpm in this directory. Configure the project’s Supabase and Cloudinary environment variables in `.env.local` using `.env.example` as a reference. Set `NEXT_PUBLIC_SITE_URL` to the local origin for local use and to the public HTTPS origin on the deployed server. `NEXT_PUBLIC_APP_URL` is also supported. The Supabase service-role key and Cloudinary API secret belong on the server.
+
+```sh
+pnpm install --frozen-lockfile
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [the local application](http://localhost:3000). To serve a production build locally, run `pnpm build` followed by `pnpm start`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Publish a portfolio
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Sign in, choose a handle and open **Website studio**. Choose Sunday Studio, Night Signal or Sticker Club.
+2. Add content. Upload in a specific field to attach a profile photo, cover, gallery image, collaboration logo or journal image. For an existing upload, open **Media library**, choose **Place on site**, and select its placement in the editor. Add videos by pasting public links.
+3. Preview the draft and select **Publish**. Use **Copy link** to share the confirmed public URL. A visitor opening a draft-only handle sees a 404.
+4. Later edits stay in your draft until the next publication. **Unpublish** takes the public site offline. Business inquiries appear in **Inquiry inbox**.
 
-## Learn More
+## Pilot and verification
 
-To learn more about Next.js, take a look at the following resources:
+Creator portfolios are free during the pilot. Instagram Auto DM and new payment transactions are paused. Existing payment records remain available to authorized accounts.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Run `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` to check the application. The SQL fixtures in `supabase/tests/` verify workspace isolation and the publication lifecycle inside transactions that roll back. Database changes are forward migrations in `supabase/migrations/`. Check the linked project’s migration history before applying any migration manually.

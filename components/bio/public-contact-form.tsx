@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Send, CheckCircle2, AlertCircle, Loader2, Mail } from "lucide-react";
 
 export interface PublicContactFormProps {
@@ -27,6 +27,7 @@ export function PublicContactForm({
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
   const fieldStyle = {
     borderColor: `color-mix(in srgb, ${inkColor} 20%, transparent)`,
     backgroundColor: surfaceColor,
@@ -35,17 +36,20 @@ export function PublicContactForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!senderName.trim() || !senderEmail.trim() || !message.trim()) return;
+    if (loading || !senderName.trim() || !senderEmail.trim() || !message.trim()) return;
 
     setLoading(true);
     setError(null);
 
     try {
+      const key = JSON.stringify([handle, senderName.trim(), senderEmail.trim(), budgetRange, message.trim()]);
+      if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
       const res = await fetch("/api/bio/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           handle,
+          requestId: attempt.current.id,
           senderName: senderName.trim(),
           senderEmail: senderEmail.trim(),
           budgetRange,
@@ -59,6 +63,7 @@ export function PublicContactForm({
         throw new Error(body?.error?.message || "Failed to deliver inquiry");
       }
 
+      attempt.current = null;
       setSubmitted(true);
       setSenderName("");
       setSenderEmail("");
@@ -79,7 +84,7 @@ export function PublicContactForm({
         </div>
         <h4 className="font-bold text-sm">Message Delivered</h4>
         <p className="mx-auto max-w-sm text-sm leading-6 opacity-80">
-          Your inquiry has been sent directly to @{handle}&apos;s verified inbox.
+          Your inquiry has been sent directly to @{handle}&apos;s inbox.
         </p>
         <button
           type="button"

@@ -1,3 +1,5 @@
+import { readBoundedText } from "@/lib/server/http/bounded-body";
+import { createAdminClient } from "@/lib/supabase/admin";
 import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { getServerEnv } from "@/lib/server/config/env";
@@ -14,10 +16,7 @@ export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
-    const raw = await request.text();
-    if (raw.length > 4_096) {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Request is too large." } }, { status: 413 });
-    }
+    const raw = await readBoundedText(request, 4_096);
 
     let body: Record<string, unknown>;
     try {
@@ -45,7 +44,12 @@ export async function POST(request: NextRequest) {
 
     const allowedFormats = "jpg,jpeg,png,webp,avif";
     const folder = `biolio/workspaces/${access.workspaceId}/${purpose}`;
-    const publicId = `asset_${crypto.randomUUID().replace(/-/g, "")}`;
+    const { data: ticket, error } = await createAdminClient().rpc("reserve_media_upload", {
+      p_workspace: access.workspaceId, p_actor: access.userId, p_purpose: purpose,
+    });
+    if (error) return NextResponse.json({ error: { message: "Upload reservations are unavailable." } }, { status: 503 });
+    if (!ticket) return NextResponse.json({ error: { message: "Hourly upload limit reached. Try again later." } }, { status: 429 });
+    const publicId = "asset_" + ticket.replaceAll("-", "");
     const timestamp = Math.floor(Date.now() / 1000);
     const signedParams = [
       `allowed_formats=${allowedFormats}`,
@@ -53,6 +57,7 @@ export async function POST(request: NextRequest) {
       "overwrite=false",
       `public_id=${publicId}`,
       `timestamp=${timestamp}`,
+      "type=authenticated",
     ].join("&");
     const signature = crypto.createHash("sha1")
       .update(`${signedParams}${env.CLOUDINARY_API_SECRET}`)
@@ -62,6 +67,7 @@ export async function POST(request: NextRequest) {
       ok: true,
       timestamp,
       signature,
+      deliveryType: "authenticated",
       apiKey: env.CLOUDINARY_API_KEY,
       cloudName: env.CLOUDINARY_CLOUD_NAME,
       folder,

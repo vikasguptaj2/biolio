@@ -23,12 +23,12 @@ const dmSans = DM_Sans({
 export const metadata: Metadata = {
   title: "Biolio — Your whole world. One little link.",
   description:
-    "The unified bio website builder and Instagram DM automation platform for modern creators and brands.",
-  metadataBase: new URL("https://biolio.site"),
+    "Create a portfolio, publish your projects and journal, and receive inquiries through one shareable link.",
+
   openGraph: {
-    title: "Biolio — Editorial Bio Pages & Instagram DM Automation",
+    title: "Biolio — Creator portfolios",
     description:
-      "Craft bespoke bio websites with editorial elegance and run instant, keyword-triggered Instagram DM automations.",
+      "Build a portfolio for your work, videos, and writing.",
     siteName: "Biolio",
   },
 };

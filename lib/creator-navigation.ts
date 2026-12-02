@@ -15,35 +15,16 @@ export function sanitizeNextPath(rawNext: string | null): string {
     return "/dashboard";
   }
 
-  let decoded = trimmed;
   try {
-    decoded = decodeURIComponent(trimmed);
-  } catch {
-    return "/dashboard";
-  }
-
-  if (
-    decoded.startsWith("//") ||
-    decoded.startsWith("/\\") ||
-    decoded.includes("://")
-  ) {
-    return "/dashboard";
-  }
-
-  const allowedPrefixes = [
-    "/dashboard",
-    "/onboarding",
-    "/auth/reset-password",
-    "/reset-password",
-  ];
-  const isAllowed = allowedPrefixes.some(
-    (prefix) =>
-      trimmed === prefix ||
-      trimmed.startsWith(`${prefix}/`) ||
-      trimmed.startsWith(`${prefix}?`)
-  );
-
-  return isAllowed ? trimmed : "/dashboard";
+    const decoded = decodeURIComponent(trimmed);
+    const path = decoded.split(/[?#]/, 1)[0];
+    if (/[\\\\\x00-\x1f\x7f]/.test(decoded) || decoded.includes("://") || path.startsWith("//") || path.split("/").some(part => part === "." || part === "..")) return "/dashboard";
+    const url = new URL(trimmed, "https://biolio.site");
+    if (url.origin !== "https://biolio.site") return "/dashboard";
+    const allowed = url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/") ||
+      ["/onboarding", "/auth/reset-password", "/reset-password"].includes(url.pathname);
+    return allowed ? url.pathname + url.search : "/dashboard";
+  } catch { return "/dashboard"; }
 }
 
 export function creatorDestination(safeNext: string, hasWorkspace: boolean): string {

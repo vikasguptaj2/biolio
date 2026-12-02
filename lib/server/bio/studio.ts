@@ -1,8 +1,11 @@
+import { readBoundedText } from "@/lib/server/http/bounded-body";
 import { NextRequest, NextResponse } from "next/server";
+import { articleImageIds } from "@/lib/blog-media";
 import { BIO_TEMPLATES, DEFAULT_BIO_TEMPLATE_ID, resolveBioTemplate } from "@/lib/design-tokens";
 import { calculateReadingTimeMinutes, extractPlainTextFromTiptapJson, renderTiptapJsonToHtml, validateTiptapJson } from "@/lib/server/blog/tiptap-server";
 import { markdownToSafeHtml } from "@/lib/server/sanitize/html";
 import { normalizePublicHttpsUrl, parsePublicVideoLink } from "@/lib/video-links";
+import { getPublishedBio, publicSiteOrigin } from "@/lib/server/bio/public";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { handleRouteError, requireWorkspaceAccess, RouteAccessError, verifySameOrigin } from "@/lib/server/http/guard";
 
@@ -56,6 +59,14 @@ function normalizeLinkUrl(input: unknown): string | null {
   return normalizePublicHttpsUrl(raw);
 }
 
+function portfolioVisibility(item: JsonRecord): JsonRecord {
+  if (!has(item, "status") || (item.id && item.status === "soft_hidden")) return {};
+  if (item.status === "published" || item.status === "draft" || item.status === "archived") {
+    return { status: item.status };
+  }
+  throw new RouteAccessError(422, "INVALID_VISIBILITY", "Choose a valid visibility for this portfolio item.");
+}
+
 function normalizeHandleId(value: unknown): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value !== "string" || !UUID.test(value)) {
@@ -82,7 +93,7 @@ async function ensureProfile(db: ReturnType<typeof createAdminClient>, access: A
   return racedProfile;
 }
 
-export async function getBioStudio() {
+export async function getBioStudio(request?: NextRequest) {
   try {
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -108,15 +119,31 @@ export async function getBioStudio() {
     const assetUrl = (id: unknown, purpose: "avatar" | "cover") =>
       mediaResult.data?.find((asset: { id: string; purpose: string }) => asset.id === id && asset.purpose === purpose)?.secure_url || null;
 
+    const publicBio = profile.is_published && profile.current_published_version_id ? await getPublishedBio(profile.handle) : null;
+    const publicUrl = publicBio?.status === "ok" && publicBio.workspace_id === access.workspaceId
+      ? new URL("/" + profile.handle, publicSiteOrigin(request?.nextUrl.origin)).href : null;
+    const contentMediaIds = [...new Set([
+      ...(collaborationsResult.data || []).map((row: { logo_media_id?: string }) => row.logo_media_id),
+      ...(postsResult.data || []).map((row: { cover_media_id?: string }) => row.cover_media_id),
+    ].filter((id): id is string => typeof id === "string" && UUID.test(id)))];
+    const { data: contentAssets, error: contentError } = contentMediaIds.length
+      ? await db.from("media_assets").select("id,secure_url").eq("workspace_id", access.workspaceId)
+        .eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", contentMediaIds)
+      : { data: [], error: null };
+    if (contentError) throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "The image library is temporarily unavailable.");
+    const contentUrls = new Map((contentAssets || []).map((asset: { id: string; secure_url: string }) => [asset.id, asset.secure_url]));
+
     return NextResponse.json({
       ok: true,
       workspace: { id: access.workspaceId, name: access.workspaceName, slug: access.workspaceSlug, role: access.role },
       entitlements: access.entitlements,
+      publicUrl,
+      liveBlogSlugs: publicBio?.snapshot?.blog_posts?.map(row => row.slug) || [],
       profile: { ...profile, template_id: resolveBioTemplate(profile.template_id).id, avatar_url: assetUrl(profile.avatar_media_id, "avatar"), cover_url: assetUrl(profile.cover_media_id, "cover") },
       links: linksResult.data || [],
       gallery: galleryResult.data || [],
-      collaborations: collaborationsResult.data || [],
-      blogPosts: postsResult.data || [],
+      collaborations: (collaborationsResult.data || []).map((row: JsonRecord) => ({ ...row, logo_url: contentUrls.get(row.logo_media_id) || null })),
+      blogPosts: (postsResult.data || []).map((row: JsonRecord) => ({ ...row, cover_url: contentUrls.get(row.cover_media_id) || null })),
       inquiries: inquiriesResult.data || [],
       versions: versionsResult.data || [],
     }, { headers: { "Cache-Control": "no-store" } });
@@ -174,6 +201,7 @@ function normalizeGallery(value: unknown, verifiedAssets: Map<string, { secure_u
       title: stringValue(item.title, 120, "Selected Work") || "Selected Work",
       caption: stringValue(item.caption, 500) || null,
       category: stringValue(item.category, 80, "All work") || "All work",
+      ...portfolioVisibility(item),
       media_type: mediaType,
       external_url: externalUrl,
       media_asset_id: mediaAssetId,
@@ -188,12 +216,15 @@ function normalizeCollaborations(value: unknown): JsonRecord[] {
   return value.map((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RouteAccessError(422, "VALIDATION_ERROR", "A collaboration entry is invalid.");
     const item = raw as JsonRecord;
+    const logoMediaId = normalizeHandleId(item.logo_media_id);
     const caseStudyInput = stringValue(item.case_study_url, 2_048);
     const caseStudyUrl = caseStudyInput ? normalizePublicHttpsUrl(caseStudyInput) : null;
     if (caseStudyInput && !caseStudyUrl) throw new RouteAccessError(422, "INVALID_CASE_STUDY_URL", "Collaboration links must use a valid HTTPS address.");
     const id = normalizeHandleId(item.id);
     return {
       ...(id ? { id } : {}),
+      ...(has(item, "logo_media_id") ? { logo_media_id: logoMediaId || null } : {}),
+      ...portfolioVisibility(item),
       brand_name: stringValue(item.brand_name, 100, "Brand Partner") || "Brand Partner",
       category: stringValue(item.category, 60, "Campaign") || "Campaign",
       collab_year: stringValue(item.collab_year, 10) || new Date().getFullYear().toString(),
@@ -246,7 +277,7 @@ function normalizeBlogPosts(value: unknown): JsonRecord[] {
       published_at: typeof item.published_at === "string" ? item.published_at : null,
       seo_title: stringValue(item.seo_title, 120) || null,
       seo_description: stringValue(item.seo_description, 300) || null,
-      ...(coverMediaId ? { cover_media_id: coverMediaId } : {}),
+      ...(has(item, "cover_media_id") ? { cover_media_id: coverMediaId || null } : {}),
     };
   });
 }
@@ -255,8 +286,7 @@ export async function saveBioStudio(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
-    const raw = await request.text();
-    if (new TextEncoder().encode(raw).byteLength > 1_000_000) throw new RouteAccessError(413, "REQUEST_TOO_LARGE", "Studio update is too large.");
+    const raw = await readBoundedText(request, 1_000_000);
     const body = parseBody(raw);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const db = createAdminClient() as any;
@@ -266,6 +296,7 @@ export async function saveBioStudio(request: NextRequest) {
       throw new RouteAccessError(422, "DRAFT_VERSION_REQUIRED", "Reload your website editor before saving these changes.");
     }
 
+    if (body.publish === true) throw new RouteAccessError(422, "EXPLICIT_PUBLICATION_REQUIRED", "Save your draft, then use Publish to put it online.");
     const profileFields: JsonRecord = {};
     if (has(body, "displayName")) profileFields.display_name = stringValue(body.displayName, 80) || access.workspaceName;
     if (has(body, "tagline")) profileFields.tagline = nullableString(body, "tagline", 120);
@@ -304,12 +335,11 @@ export async function saveBioStudio(request: NextRequest) {
     }
     if (has(body, "avatarMediaId")) profileFields.avatar_media_id = avatarId;
     if (has(body, "coverMediaId")) profileFields.cover_media_id = coverId;
-    const themeInput = body.themeConfig && typeof body.themeConfig === "object" && !Array.isArray(body.themeConfig) ? body.themeConfig as JsonRecord : {};
-    const nextTheme: JsonRecord = { ...((profile.theme_config as JsonRecord) || {}), ...themeInput };
+    const nextTheme: JsonRecord = { ...((profile.theme_config as JsonRecord) || {}) };
     if (has(body, "avatarMediaId")) nextTheme.avatar_url = avatarId ? profileAssetMap.get(avatarId)?.secure_url : null;
     if (has(body, "coverMediaId")) nextTheme.cover_url = coverId ? profileAssetMap.get(coverId)?.secure_url : null;
     if (has(body, "showBiolioBranding")) nextTheme.show_biolio_branding = access.entitlements.canRemoveBiolioBranding ? Boolean(body.showBiolioBranding) : true;
-    if (Object.keys(themeInput).length || has(body, "avatarMediaId") || has(body, "coverMediaId") || has(body, "showBiolioBranding")) profileFields.theme_config = nextTheme;
+    if (has(body, "avatarMediaId") || has(body, "coverMediaId") || has(body, "showBiolioBranding")) profileFields.theme_config = nextTheme;
 
     const providedLinks = has(body, "links") ? normalizeLinks(body.links) : null;
     let normalizedGallery: JsonRecord[] | null = null;
@@ -328,6 +358,25 @@ export async function saveBioStudio(request: NextRequest) {
     if (has(body, "blogPosts")) {
       if (!access.entitlements.canUseBlogPublishing) throw new RouteAccessError(402, "MODULE_LOCKED", "Blog publishing is not included in your current plan.");
       normalizedPosts = normalizeBlogPosts(body.blogPosts);
+      const inlineIds = [...new Set(normalizedPosts.flatMap(row => articleImageIds(row.content_json)))];
+      if (inlineIds.length) {
+        const { data, error } = await db.from("media_assets").select("id").eq("workspace_id", access.workspaceId)
+          .eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", inlineIds);
+        if (error) throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "Article images could not be verified.");
+        if (data?.length !== inlineIds.length) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Article images must belong to your workspace.");
+      }
+    }
+
+    for (const [rows, field, purpose] of [
+      [normalizedPosts, "cover_media_id", "blog_cover"],
+      [providedCollaborations, "logo_media_id", "collab_logo"],
+    ] as const) {
+      const ids = [...new Set((rows || []).map(row => row[field]).filter((id): id is string => typeof id === "string"))];
+      if (!ids.length) continue;
+      const { data, error } = await db.from("media_assets").select("id").eq("workspace_id", access.workspaceId)
+        .eq("resource_type", "image").eq("purpose", purpose).in("lifecycle_state", ["finalized", "published"]).in("id", ids);
+      if (error) throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "The image library is temporarily unavailable.");
+      if (data?.length !== ids.length) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Select a matching image from your workspace.");
     }
 
     const limits = [
@@ -363,7 +412,7 @@ export async function saveBioStudio(request: NextRequest) {
       p_gallery: normalizedGallery,
       p_collaborations: providedCollaborations,
       p_blog_posts: normalizedPosts,
-      p_publish: body.publish !== false,
+      p_publish: false,
     });
     if (saveError || !result) {
       console.error("Bio studio persistence failed", saveError?.message || "No result returned");
@@ -371,37 +420,11 @@ export async function saveBioStudio(request: NextRequest) {
     }
     if (result.ok === false) throw new RouteAccessError(409, String(result.code || "SAVE_CONFLICT"), String(result.message || "Your website changed in another session. Reload before saving."));
 
-    const [savedLinks, savedGallery, savedCollaborations, savedPosts] = await Promise.all([
-      providedLinks !== null
-        ? db.from("bio_links").select("id, position").eq("workspace_id", access.workspaceId).eq("bio_profile_id", profile.id).order("position", { ascending: true })
-        : Promise.resolve({ data: null, error: null }),
-      normalizedGallery !== null
-        ? db.from("bio_gallery_items").select("id, position").eq("workspace_id", access.workspaceId).eq("bio_profile_id", profile.id).order("position", { ascending: true })
-        : Promise.resolve({ data: null, error: null }),
-      providedCollaborations !== null
-        ? db.from("bio_collaborations").select("id, position").eq("workspace_id", access.workspaceId).eq("bio_profile_id", profile.id).order("position", { ascending: true })
-        : Promise.resolve({ data: null, error: null }),
-      normalizedPosts !== null
-        ? db.from("bio_blog_posts").select("id, slug").eq("workspace_id", access.workspaceId).eq("bio_profile_id", profile.id).order("slug", { ascending: true })
-        : Promise.resolve({ data: null, error: null }),
-    ]);
-    const savedIds: JsonRecord = {};
-    if (providedLinks !== null) savedIds.links = (savedLinks.data || []).map((item: { id: string; position: number }) => ({ id: item.id, position: item.position }));
-    if (normalizedGallery !== null) savedIds.gallery = (savedGallery.data || []).map((item: { id: string; position: number }) => ({ id: item.id, position: item.position }));
-    if (providedCollaborations !== null) savedIds.collaborations = (savedCollaborations.data || []).map((item: { id: string; position: number }) => ({ id: item.id, position: item.position }));
-    if (normalizedPosts !== null) savedIds.blogPosts = (savedPosts.data || []).map((item: { id: string; slug: string }) => ({ id: item.id, slug: String(item.slug) }));
-    if ([savedLinks, savedGallery, savedCollaborations, savedPosts].some((query) => query.error)) {
-      console.error("Bio studio saved, but stable references could not be refreshed.");
-      throw new RouteAccessError(503, "SAVE_RELOAD_REQUIRED", "Your changes were saved. Reload the website editor to continue safely.");
-    }
-
     return NextResponse.json({
       ok: true,
       saved: true,
       draft_version: result.draft_version,
-      savedIds,
-      published: result.published?.ok ? result.published : null,
-      publishError: result.published?.ok === false ? result.published : null,
+      savedIds: result.savedIds,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return handleRouteError(error);

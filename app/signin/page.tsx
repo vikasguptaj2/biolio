@@ -2,12 +2,15 @@
 
 import { useState, Suspense } from "react";
 import Link from "next/link";
-import { useSearchParams, useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { AlertCircle, Lock, Mail, Loader2, Sparkles, ShieldCheck } from "lucide-react";
-import { sanitizeNextPath, creatorDestination } from "@/lib/creator-navigation";
+import { sanitizeNextPath } from "@/lib/creator-navigation";
+import { continuationPath } from "@/lib/creator-auth-flow";
 import { createClient } from "@/lib/supabase/client";
 
 const ERROR_MESSAGES: Record<string, string> = {
+  auth_link_failed: "This sign-in link has expired or was opened in a different browser. Request a new link or sign in again.",
+  recovery_expired: "Your password reset link has expired. Request a new one to continue.",
   oauth_failed:
     "Google authentication could not be completed. Please try again.",
   suspended:
@@ -17,7 +20,6 @@ const ERROR_MESSAGES: Record<string, string> = {
 };
 
 function SignInScreen() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const nextParam =
     searchParams?.get("next") || searchParams?.get("redirectTo") || "/dashboard";
@@ -85,33 +87,10 @@ function SignInScreen() {
       }
 
       if (data?.user) {
-        // Defensively ensure user_profiles row exists
-        await supabase.from("user_profiles").upsert(
-          {
-            id: data.user.id,
-            email: data.user.email || email.trim(),
-            full_name:
-              data.user.user_metadata?.full_name ||
-              email.split("@")[0] ||
-              "Creator",
-            account_status: "active",
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-
-        // Check if user has an active workspace membership
-        const { data: memberships } = await supabase
-          .from("workspace_members")
-          .select("workspace_id")
-          .eq("user_id", data.user.id)
-          .eq("status", "active")
-          .limit(1);
-
-        const safeNext = sanitizeNextPath(nextParam);
-
-        router.push(creatorDestination(safeNext, Boolean(memberships?.length)));
-        router.refresh();
+        window.location.replace(continuationPath(sanitizeNextPath(nextParam)));
+      } else {
+        setEmailLoading(false);
+        setErrorMsg("Your sign-in could not be confirmed. Please try again.");
       }
     } catch (err: unknown) {
       setErrorMsg(
@@ -140,7 +119,7 @@ function SignInScreen() {
           Sign in to Biolio
         </h1>
         <p className="mt-2 text-xs text-[#7c727e]">
-          Access your Biolio Link-in-Bio studio and Instagram DM automation.
+          Manage your portfolio, articles and visitor inquiries.
         </p>
       </div>
 

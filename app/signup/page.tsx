@@ -4,6 +4,7 @@ import { useState, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { resolveBioTemplate } from "@/lib/design-tokens";
+import { continuationPath } from "@/lib/creator-auth-flow";
 import { createClient } from "@/lib/supabase/client";
 import {
   Sparkles,
@@ -109,18 +110,7 @@ function SignUpScreen() {
 
       // If session is immediately returned (e.g. email confirmations disabled)
       if (data?.session && data.user) {
-        await supabase.from("user_profiles").upsert(
-          {
-            id: data.user.id,
-            email: data.user.email || email.trim(),
-            full_name: fullName.trim() || email.split("@")[0] || "Creator",
-            account_status: "active",
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-
-        window.location.href = onboardingPath;
+        window.location.replace(continuationPath(onboardingPath));
       } else {
         // Confirmation email sent
         setSuccessMsg(

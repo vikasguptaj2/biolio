@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import {
   requireWorkspaceAccess,
@@ -18,6 +19,7 @@ import { getServerEnv } from "@/lib/server/config/env";
  * 4. Redirects to Meta's official Instagram Login dialog.
  */
 export async function GET(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
     const ctx = await requireWorkspaceAccess({
       minRole: "admin",

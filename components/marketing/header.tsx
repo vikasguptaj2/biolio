@@ -29,12 +29,6 @@ export function MarketingHeader() {
             Bio Builder
           </Link>
           <Link
-            href="/automation"
-            className="text-xs font-bold uppercase tracking-wider text-[#7c727e] hover:text-[#f36b3f] transition-colors"
-          >
-            Instagram Automation
-          </Link>
-          <Link
             href="/templates"
             className="text-xs font-bold uppercase tracking-wider text-[#7c727e] hover:text-[#f36b3f] transition-colors"
           >
@@ -44,7 +38,7 @@ export function MarketingHeader() {
             href="/pricing"
             className="text-xs font-bold uppercase tracking-wider text-[#7c727e] hover:text-[#f36b3f] transition-colors"
           >
-            Pricing
+            Free pilot
           </Link>
         </nav>
 
@@ -87,13 +81,6 @@ export function MarketingHeader() {
               Bio Builder
             </Link>
             <Link
-              href="/automation"
-              onClick={() => setMobileMenuOpen(false)}
-              className="text-sm font-bold text-[#211b29] hover:text-[#f36b3f]"
-            >
-              Instagram Automation
-            </Link>
-            <Link
               href="/templates"
               onClick={() => setMobileMenuOpen(false)}
               className="text-sm font-bold text-[#211b29] hover:text-[#f36b3f]"
@@ -105,7 +92,7 @@ export function MarketingHeader() {
               onClick={() => setMobileMenuOpen(false)}
               className="text-sm font-bold text-[#211b29] hover:text-[#f36b3f]"
             >
-              Pricing
+              Free pilot
             </Link>
             <div className="pt-4 border-t border-[#e5dcd1] flex flex-col gap-3">
               <Link

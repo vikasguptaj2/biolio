@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
@@ -54,6 +55,7 @@ function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
  * Refreshes long-lived tokens expiring within 10 days to maintain continuous automation.
  */
 export async function GET(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const env = getServerEnv();
 
   if (!verifyCronAuth(request, env.CRON_SECRET)) {

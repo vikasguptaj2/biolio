@@ -18,6 +18,9 @@ const contentSecurityPolicy = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
+  // Portfolio images are served through their permission-checked route on every request.
+  // Only the public template artwork belongs in the shared image optimizer cache.
+  images: { localPatterns: [{ pathname: "/templates/*.webp", search: "" }] },
   cacheComponents: true,
   partialPrefetching: true,
   experimental: {
@@ -26,7 +29,7 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: process.cwd(),
     rules: {
-      "*.css": {
+      "globals.css": {
         loaders: ["@tailwindcss/turbopack"],
         as: "*.css",
       },

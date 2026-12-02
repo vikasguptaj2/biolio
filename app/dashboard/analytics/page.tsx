@@ -1,6 +1,5 @@
 import Link from "next/link";
 import {
-  BarChart3,
   TrendingUp,
   MousePointerClick,
   Eye,
@@ -12,6 +11,7 @@ import {
   Monitor,
   Globe2,
 } from "lucide-react";
+import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
 import { getSessionContext, createClient } from "@/lib/supabase/server";
 
 type DayMetric = {
@@ -103,8 +103,8 @@ export default async function AnalyticsDashboardPage({
   const supabase = await createClient();
   const now = new Date();
   const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days + 1));
-  const [{ data: profile }, { data: links }, { data: summaryData, error: summaryError }] = await Promise.all([
-    supabase.from("bio_profiles").select("id, handle, display_name").eq("workspace_id", workspace.id).maybeSingle(),
+  const [{ liveHandle }, { data: links, error: linksError }, { data: summaryData, error: summaryError }] = await Promise.all([
+    getDashboardPortfolio(workspace.id),
     supabase.from("bio_links").select("id, title, url, position, is_visible").eq("workspace_id", workspace.id).order("position", { ascending: true }),
     supabase.rpc("get_bio_analytics", { p_workspace_id: workspace.id, p_from: from.toISOString(), p_to: now.toISOString() }),
   ]);
@@ -130,21 +130,18 @@ export default async function AnalyticsDashboardPage({
     <div className="p-6 lg:p-10 max-w-7xl mx-auto space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-[#e5dcd1] bg-[#fffdf8] px-3 py-1 text-xs font-bold text-[#c45a3a] mb-2 shadow-xs">
-            <BarChart3 className="h-3.5 w-3.5 text-[#f36b3f]" /> LIVE DATABASE ANALYTICS
-          </div>
           <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-[#211b29]">Analytics &amp; audience insights</h1>
-          <p className="text-xs text-[#7c727e] max-w-xl mt-1">Aggregated by Supabase for your workspace. Visitor counts are privacy-preserving visitor-days.</p>
+          <p className="text-xs text-[#7c727e] max-w-xl mt-1">Visits and interactions recorded during the selected period.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {([ ["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"] ] as const).map(([value, label]) => (
             <Link key={value} href={`/dashboard/analytics?range=${value}`} aria-current={params.range === value || (!params.range && value === "30d") ? "page" : undefined} className={`rounded-lg border px-3 py-2 text-xs font-bold ${days === Number.parseInt(value) ? "border-[#211b29] bg-[#211b29] text-white" : "border-[#e5dcd1] bg-white text-[#695f6c] hover:border-[#f36b3f]"}`}>{label}</Link>
           ))}
-          {profile?.handle && <Link href={`/${profile.handle}`} target="_blank" className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5dcd1] bg-white px-3.5 py-2 text-xs font-bold text-[#211b29] hover:border-[#f36b3f]"><span>biolio.site/{profile.handle}</span><ExternalLink className="h-3.5 w-3.5 text-[#f36b3f]" /></Link>}
+          {liveHandle && <Link href={"/" + liveHandle} target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5dcd1] bg-white px-3.5 py-2 text-xs font-bold text-[#211b29] hover:border-[#f36b3f]"><span>Visit /{liveHandle}</span><ExternalLink className="h-3.5 w-3.5 text-[#f36b3f]" /></Link>}
         </div>
       </div>
 
-      {summaryError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">Analytics could not be loaded. Refresh the page or contact support if this continues.</div>}
+      {summaryError || !summaryData ? <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">Analytics could not be loaded. Refresh the page or contact support if this continues. <a href={"/dashboard/analytics?range=" + days + "d"} className="font-bold underline">Retry</a></div> : <>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         {[
@@ -163,7 +160,7 @@ export default async function AnalyticsDashboardPage({
 
       <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-5 sm:p-7 shadow-xs">
         <div className="mb-5"><h2 className="font-editorial text-xl font-bold text-[#211b29]">Audience activity</h2><p className="text-[11px] text-[#7c727e] mt-1">Daily totals for the selected window</p></div>
-        {summaryError ? <div className="py-12 text-center text-sm text-[#7c727e]">Chart unavailable until analytics data loads.</div> : <PerformanceChart series={series} days={days} />}
+        <PerformanceChart series={series} days={days} />
       </section>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -173,8 +170,8 @@ export default async function AnalyticsDashboardPage({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs">
-          <div className="flex items-center justify-between mb-4"><h2 className="font-editorial text-lg font-bold text-[#211b29]">Link performance</h2><span className="text-xs text-[#7c727e]">{links?.length || 0} links</span></div>
-          <div className="divide-y divide-[#eee6dc]">{links?.length ? links.map((link) => {
+          <div className="flex items-center justify-between mb-4"><h2 className="font-editorial text-lg font-bold text-[#211b29]">Link performance</h2><span className="text-xs text-[#7c727e]">{linksError ? "Unavailable" : (links?.length || 0) + " links"}</span></div>
+          <div className="divide-y divide-[#eee6dc]">{linksError ? <p className="py-6 text-sm">Link statistics could not be loaded.</p> : links?.length ? links.map((link) => {
             const count = linkClicks.get(link.id) || 0;
             const share = totalClicks ? Math.round(count / totalClicks * 100) : 0;
             return <div key={link.id} className="py-3 flex items-center justify-between gap-4"><div className="min-w-0"><div className="text-xs font-bold text-[#211b29] truncate">{link.title}{!link.is_visible && <span className="ml-2 rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600">Hidden</span>}</div><div className="text-[11px] text-[#7c727e] truncate font-mono mt-0.5">{link.url}</div></div><div className="shrink-0 text-right"><div className="text-xs font-bold text-[#211b29]">{count.toLocaleString()} clicks</div><div className="text-[10px] text-[#277a67] font-semibold">{share}% of clicks</div></div></div>;
@@ -182,10 +179,11 @@ export default async function AnalyticsDashboardPage({
         </section>
 
         <div className="space-y-6">
-          <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs"><h2 className="font-editorial text-lg font-bold text-[#211b29] mb-1">Visitor devices</h2><p className="text-[10px] text-[#7c727e] mb-4">Daily unique profile visitors by device</p>{deviceTotal ? <div className="space-y-4">{([["Mobile", deviceCounts.mobile, Smartphone, "bg-[#f36b3f]"], ["Desktop", deviceCounts.desktop, Monitor, "bg-[#8068b0]"], ["Tablet", deviceCounts.tablet, Globe2, "bg-[#277a67]"]] as const).map(([label, count, Icon, color]) => <div key={label}><div className="flex justify-between text-xs font-semibold text-[#211b29] mb-1"><span className="flex items-center gap-1.5"><Icon className="h-3.5 w-3.5" />{label}</span><span>{devicePercent(count)}% ({count})</span></div><div className="h-2 w-full rounded-full bg-[#f4efe7] overflow-hidden"><div className={`h-full ${color} rounded-full`} style={{ width: `${devicePercent(count)}%` }} /></div></div>)}</div> : <p className="text-xs text-[#7c727e]">Device data will appear after your first tracked visit.</p>}</section>
+          <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs"><h2 className="font-editorial text-lg font-bold text-[#211b29] mb-1">Visitor devices</h2><p className="text-[10px] text-[#7c727e] mb-4">Recorded events by device</p>{deviceTotal ? <div className="space-y-4">{([["Mobile", deviceCounts.mobile, Smartphone, "bg-[#f36b3f]"], ["Desktop", deviceCounts.desktop, Monitor, "bg-[#8068b0]"], ["Tablet", deviceCounts.tablet, Globe2, "bg-[#277a67]"]] as const).map(([label, count, Icon, color]) => <div key={label}><div className="flex justify-between text-xs font-semibold text-[#211b29] mb-1"><span className="flex items-center gap-1.5"><Icon className="h-3.5 w-3.5" />{label}</span><span>{devicePercent(count)}% ({count})</span></div><div className="h-2 w-full rounded-full bg-[#f4efe7] overflow-hidden"><div className={`h-full ${color} rounded-full`} style={{ width: `${devicePercent(count)}%` }} /></div></div>)}</div> : <p className="text-xs text-[#7c727e]">Device data will appear after your first tracked visit.</p>}</section>
           <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs"><h2 className="font-editorial text-lg font-bold text-[#211b29] mb-4">Top referrers</h2>{topReferrers.length ? <div className="divide-y divide-[#eee6dc]">{topReferrers.map((entry) => <div key={entry.host} className="py-2.5 flex justify-between gap-3 text-xs"><span className="truncate text-[#211b29]">{entry.host || "direct"}</span><span className="shrink-0 font-bold text-[#7c727e]">{safeCount(entry.count).toLocaleString()}</span></div>)}</div> : <p className="text-xs text-[#7c727e]">Referrers will appear when visitors arrive from external sites.</p>}</section>
         </div>
       </div>
+      </>}
       <p className="text-[10px] text-[#8c828b]">Visitor-days are daily distinct pseudonymous identifiers. The same person visiting on different days may count more than once.</p>
     </div>
   );

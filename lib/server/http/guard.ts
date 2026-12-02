@@ -1,5 +1,6 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
+import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -71,17 +72,9 @@ export function verifySameOrigin(request: NextRequest): void {
 
   if (origin) {
     try {
-      const originHost = new URL(origin).host;
-      const reqHost = request.headers.get("host") || request.nextUrl.host;
-      if (originHost && reqHost && originHost !== reqHost) {
-        throw new RouteAccessError(
-          403,
-          "CSRF_REJECTED",
-          "Origin header mismatch."
-        );
-      }
-    } catch (e) {
-      if (e instanceof RouteAccessError) throw e;
+      if (new URL(origin).origin !== request.nextUrl.origin) throw new Error("Origin mismatch");
+    } catch {
+      throw new RouteAccessError(403, "CSRF_REJECTED", "Request origin could not be verified.");
     }
   }
 }
@@ -96,12 +89,19 @@ export async function requireWorkspaceAccess(options?: {
     error: authErr,
   } = await supabase.auth.getUser();
 
+  if (authTemporarilyUnavailable(authErr)) {
+    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Sign-in could not be verified. Please try again.");
+  }
   if (authErr || !user) {
     throw new RouteAccessError(
       401,
       "UNAUTHENTICATED",
       "Creator session required. Please sign in."
     );
+  }
+
+  if (!user.email_confirmed_at) {
+    throw new RouteAccessError(403, "EMAIL_UNVERIFIED", "Confirm your account email to access this workspace.");
   }
 
   const adminDb = createAdminClient();
@@ -279,6 +279,10 @@ export async function requireSuperAdmin(options?: {
     );
   }
 
+  if (session.requiresMfa && !session.mfaVerifiedAt) {
+    throw new RouteAccessError(428, "ADMIN_MFA_REQUIRED", "Verify an authenticator to continue.");
+  }
+
   if (
     options?.requireStepUp &&
     Date.now() - session.stepUpAt > ADMIN_STEP_UP_TTL_MS
@@ -322,8 +326,7 @@ export function handleRouteError(err: unknown): NextResponse {
       { status: err.status, headers: { "Cache-Control": "no-store" } }
     );
   }
-  const message =
-    err instanceof Error ? err.message : "Unexpected server error.";
+  const message = "The server could not complete this request. Please try again.";
   return NextResponse.json(
     { error: { code: "INTERNAL_ERROR", message } },
     { status: 500, headers: { "Cache-Control": "no-store" } }

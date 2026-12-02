@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -78,6 +79,7 @@ export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({ minRole: "admin", module: "bio" });
+    if (CREATOR_PILOT.salesPaused) return pausedFeature("sales");
     const body = await readRequestBody(request);
     if (!body) return jsonError("VALIDATION_ERROR", "Invalid or oversized request body.", 400);
 

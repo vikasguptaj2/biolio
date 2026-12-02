@@ -35,35 +35,13 @@ export async function POST(request: NextRequest) {
 
     const pub = createPublicClient();
 
-    const { data: reserved, error: reservedError } = await pub
-      .from("reserved_handles")
-      .select("handle")
-      .eq("handle", rawHandle)
-      .maybeSingle();
-    if (reservedError) {
+    const { data, error } = await pub.rpc("check_creator_handle", { p_handle: rawHandle });
+    if (error || !["available", "reserved", "taken", "invalid"].includes(data || "")) {
       return NextResponse.json({ status: "unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
-
-    if (reserved) {
-      return NextResponse.json({ status: "reserved" });
-    }
-
-    const { data: existing, error: existingError } = await pub
-      .from("bio_profiles")
-      .select("handle")
-      .eq("handle", rawHandle)
-      .maybeSingle();
-    if (existingError) {
-      return NextResponse.json({ status: "unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
-    }
-
-    if (existing) {
-      return NextResponse.json({ status: "taken" });
-    }
-
-    return NextResponse.json({ status: "available" });
+    return NextResponse.json({ status: data }, { headers: { "Cache-Control": "no-store" } });
   } catch {
-    return NextResponse.json({ status: "invalid" }, { status: 500 });
+    return NextResponse.json({ status: "unavailable" }, { status: 503 });
   }
 }
 

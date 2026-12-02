@@ -1,3 +1,4 @@
+import { readBoundedText } from "@/lib/server/http/bounded-body";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -5,36 +6,10 @@ import { getServerEnv } from "@/lib/server/config/env";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 import { handleRouteError, RouteAccessError, verifySameOrigin } from "@/lib/server/http/guard";
 
-interface PublicBioResult {
-  status: string;
-  contact_enabled?: boolean;
-  workspace_id?: string;
-  bio_profile_id?: string;
-  snapshot?: {
-    profile?: {
-      contact_form_enabled?: boolean;
-      sections_visibility?: Record<string, unknown>;
-    };
-  };
-}
-
-/**
- * HARDENED CONTACT FORM SUBMISSION (`POST /api/bio/contact`)
- * Closes Audit Finding: B-18, F-13 (03_BIO_COLLABORATIONS_CONTACT.md §7, DATABASE.md §8)
- *
- * Rules:
- * 1. Server-side handle verification (client never passes workspace_id or bio_profile_id).
- * 2. Honeypot field (`website_url` / `hp_field`) rejection.
- * 3. Hashed IP rate limiting (5 submissions per 15 min per IP hash).
- * 4. Input sanitization (max 2000 chars, min 5 chars, sender email format check).
- */
 export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
-    const rawBody = await request.text();
-    if (rawBody.length > 12_288) {
-      return NextResponse.json({ error: { code: "REQUEST_TOO_LARGE", message: "Inquiry is too large." } }, { status: 413 });
-    }
+    const rawBody = await readBoundedText(request, 12_288);
     let body: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(rawBody || "{}");
@@ -89,41 +64,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const requestId = body.requestId || crypto.randomUUID();
+    if (typeof requestId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestId)) throw new RouteAccessError(422, "INVALID_INQUIRY", "This inquiry has an invalid request ID.");
     const adminDb = createAdminClient();
-
-    // 2. Resolve published, unlocked profile from handle server-side
-    const { data: pubBio } = await (
-      adminDb.rpc as unknown as (
-        fn: string,
-        args: Record<string, unknown>
-      ) => Promise<{ data: PublicBioResult | null }>
-    )("public_get_bio", {
-      p_handle: handle,
-    });
-
-    const publishedProfile = pubBio?.snapshot?.profile;
-    const contactIsEnabled =
-      pubBio?.contact_enabled !== false &&
-      publishedProfile?.contact_form_enabled !== false &&
-      publishedProfile?.sections_visibility?.contact !== false;
-
-    if (
-      !pubBio ||
-      pubBio.status !== "ok" ||
-      !contactIsEnabled ||
-      !pubBio.workspace_id ||
-      !pubBio.bio_profile_id
-    ) {
-      return NextResponse.json(
-        {
-          error: {
-            code: "NOT_FOUND",
-            message: "This profile is not accepting inquiries.",
-          },
-        },
-        { status: 404 }
-      );
-    }
 
     const env = getServerEnv();
     if (env.VISITOR_HASH_SALT.length < 32) {
@@ -136,74 +79,21 @@ export async function POST(request: NextRequest) {
       .update(clientIp)
       .digest("hex");
 
-    // 3. Enforce rate limiting: max 5 submissions per 15 minutes per IP hash (F-13)
-    const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-    const { count: recentCount, error: rateLimitError } = await (
-      adminDb.from("bio_contact_submissions" as never) as unknown as {
-        select: (cols: string, opt: { count: string; head: boolean }) => {
-          eq: (col: string, val: string) => {
-          gt: (col2: string, val2: string) => Promise<{
-            count: number | null;
-            error: { message: string } | null;
-          }>;
-          };
-        };
-      }
-    )
-      .select("*", { count: "exact", head: true })
-      .eq("rate_limit_key_hmac", ipHash)
-      .gt("created_at", fifteenMinutesAgo);
-
-    if (rateLimitError) {
-      return NextResponse.json(
-        { error: { code: "RATE_LIMIT_UNAVAILABLE", message: "Inquiry protection is temporarily unavailable." } },
-        { status: 503, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    if ((recentCount ?? 0) >= 5) {
-      return NextResponse.json(
-        {
-          error: {
-            code: "RATE_LIMITED",
-            message: "Too many contact submissions. Please wait 15 minutes before sending another inquiry.",
-          },
-        },
-        { status: 429, headers: { "Retry-After": "900" } }
-      );
-    }
-
-    const { error: insertError } = await (
-      adminDb.from("bio_contact_submissions" as never) as unknown as {
-        insert: (row: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
-      }
-    ).insert({
-      workspace_id: pubBio.workspace_id,
-      bio_profile_id: pubBio.bio_profile_id,
-      sender_name: senderName,
-      sender_email: senderEmail,
-      sender_company: company,
-      budget_range: budgetRange,
-      message,
-      rate_limit_key_hmac: ipHash,
-      status: "new",
+    const { data, error } = await adminDb.rpc("submit_bio_inquiry" as never, {
+      p_handle: handle, p_request_id: requestId, p_ip_hash: ipHash, p_name: senderName,
+      p_email: senderEmail, p_company: company, p_budget: budgetRange, p_message: message,
+    } as never);
+    const result = data as { code: string; receipt: string; new: boolean; workspace_id: string; bio_profile_id: string } | null;
+    if (error || !result) throw new RouteAccessError(503, "SUBMISSION_FAILED", "Delivery could not be confirmed. Retry to check the same inquiry.");
+    if (result.code === "RATE_LIMITED") return NextResponse.json({ error: { code: result.code, message: "Please wait 15 minutes before sending another inquiry." } }, { status: 429, headers: { "Retry-After": "900", "Cache-Control": "no-store" } });
+    if (result.code === "NOT_FOUND") throw new RouteAccessError(404, result.code, "This profile is not accepting inquiries.");
+    if (result.code === "CONFLICT") throw new RouteAccessError(409, result.code, "This inquiry was already submitted with different details.");
+    if (result.code !== "DELIVERED") throw new RouteAccessError(422, "INVALID_INQUIRY", "Please review the contact details and message.");
+    if (result.new) await recordAnalyticsEvent({
+      workspaceId: result.workspace_id, bioProfileId: result.bio_profile_id,
+      eventType: "bio.contact_submit", headers: request.headers,
     });
-    if (insertError) {
-      return NextResponse.json(
-        { error: { code: "SUBMISSION_FAILED", message: "Your inquiry could not be saved. Please try again." } },
-        { status: 503, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    // Record bio.contact_submit analytics event (F-10)
-    await recordAnalyticsEvent({
-      workspaceId: pubBio.workspace_id,
-      bioProfileId: pubBio.bio_profile_id,
-      eventType: "bio.contact_submit",
-      headers: request.headers,
-    });
-
-    return NextResponse.json({ ok: true, submitted: true });
+    return NextResponse.json({ ok: true, submitted: true, receipt: result.receipt }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof RouteAccessError) return handleRouteError(error);
     return NextResponse.json(

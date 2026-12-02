@@ -1,3 +1,4 @@
+import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import {
   requireWorkspaceAccess,
@@ -23,6 +24,7 @@ interface ConnRow {
  * 6. Records audit entry in public.admin_audit_logs.
  */
 export async function POST(request: NextRequest) {
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({

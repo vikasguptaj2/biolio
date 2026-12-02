@@ -1,0 +1,211 @@
+"use client";
+
+import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  ArrowRight,
+  AlertCircle,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import { resolveBioTemplate } from "@/lib/design-tokens";
+import { TemplatePicker } from "@/components/bio/template-picker";
+
+export function OnboardingForm({ name, preferredHandle }: { name: string; preferredHandle: string }) {
+  const searchParams = useSearchParams();
+
+  const [step, setStep] = useState(1);
+  const [handle, setHandle] = useState(searchParams?.get("handle") || preferredHandle);
+  const [displayName, setDisplayName] = useState(searchParams?.get("name") || name);
+  const [creatorRole, setCreatorRole] = useState("Creator / Influencer");
+  const [selectedTemplate, setSelectedTemplate] = useState(
+    () => resolveBioTemplate(searchParams?.get("template")).id
+  );
+
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleCompleteOnboarding = async () => {
+    setErrorMsg(null);
+    setLoading(true);
+
+    try {
+      const cleanHandle = handle.trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{2,29}$/.test(cleanHandle)) {
+        throw new Error("Use 3–30 letters, numbers, underscores or hyphens. Start with a letter or number.");
+      }
+      if (!displayName.trim()) {
+        throw new Error("Please enter your display name.");
+      }
+
+      const supabase = createClient();
+
+      interface ProvisionResponse {
+        ok: boolean;
+        workspace_id?: string;
+        bio_profile_id?: string;
+        handle?: string;
+        message?: string;
+      }
+
+      // Call our atomic PostgreSQL RPC to claim handle and provision workspace
+      const { data, error } = await supabase.rpc(
+        "provision_bio_workspace",
+        {
+          p_handle: cleanHandle,
+          p_display_name: displayName.trim(),
+          p_creator_role: creatorRole,
+          p_template_id: selectedTemplate,
+        }
+      );
+
+      if (error) throw error;
+
+      const result = data as unknown as (ProvisionResponse & { status?: string });
+      if (!result?.ok && result?.status !== "provisioned") {
+        throw new Error(result?.message || "Failed to provision workspace.");
+      }
+
+      window.location.replace("/auth/continue?next=%2Fdashboard%2Fbio");
+    } catch (err: unknown) {
+      setErrorMsg((err as Error).message || "Failed to complete onboarding.");
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col justify-center py-12 px-6 sm:px-12 bg-[#f4efe7] text-[#211b29]">
+      <div className="sm:mx-auto sm:w-full sm:max-w-xl text-center mb-8">
+        <div className="inline-flex items-center gap-2 rounded-full border border-[#e5dcd1] bg-[#fffdf8] px-3.5 py-1 text-xs font-bold text-[#c45a3a] mb-4">
+          Step {step} of 2
+        </div>
+        <h2 className="font-editorial text-3xl sm:text-4xl font-bold tracking-tight text-[#211b29]">
+          {step === 1 && "Confirm your handle & brand identity"}
+          {step === 2 && "Choose a portfolio template"}
+        </h2>
+      </div>
+
+      <div className="sm:mx-auto sm:w-full sm:max-w-xl">
+        <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-8 shadow-md">
+          {errorMsg && (
+            <div className="mb-6 rounded-lg bg-[#fce8df] p-3 text-xs text-[#c45a3a] flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* STEP 1: Handle & Name */}
+          {step === 1 && (
+            <div className="space-y-5">
+              <div>
+                <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+                  Public Handle
+                </label>
+                <div className="flex items-center rounded-lg border border-[#e5dcd1] bg-[#f4efe7] px-3 py-2.5">
+                  <span className="text-xs font-semibold text-[#a99ca7]">
+                    /
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={30}
+                    required
+                    placeholder="yourhandle"
+                    value={handle}
+                    onChange={(e) => setHandle(e.target.value)}
+                    className="w-full bg-transparent text-xs font-bold text-[#211b29] focus:outline-none"
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#7c727e]">
+                  This becomes your public address when you publish your portfolio.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+                  Display / Brand Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={100}
+                  placeholder="Elena Vance"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="w-full rounded-lg border border-[#e5dcd1] bg-[#f4efe7] px-3.5 py-2.5 text-xs text-[#211b29] focus:outline-none focus:border-[#f36b3f]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+                  Creator Role
+                </label>
+                <select
+                  value={creatorRole}
+                  onChange={(e) => setCreatorRole(e.target.value)}
+                  className="w-full rounded-lg border border-[#e5dcd1] bg-[#f4efe7] px-3.5 py-2.5 text-xs text-[#211b29] focus:outline-none focus:border-[#f36b3f]"
+                >
+                  <option value="Creator / Influencer">Creator / Influencer</option>
+                  <option value="Fashion / Model / Stylist">Fashion / Model / Stylist</option>
+                  <option value="Photographer / Artist">Photographer / Artist</option>
+                  <option value="Writer / Journalist">Writer / Journalist</option>
+                  <option value="Culinary / Hospitality">Culinary / Hospitality</option>
+                  <option value="Brand / E-commerce">Brand / E-commerce</option>
+                  <option value="Agency / Management">Agency / Management</option>
+                </select>
+              </div>
+
+              <div className="pt-4 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!handle.trim() || !displayName.trim()) {
+                      setErrorMsg("Please fill in both your handle and brand name.");
+                      return;
+                    }
+                    setErrorMsg(null);
+                    setStep(2);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#3a3040] transition-colors"
+                >
+                  Choose a template
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-5">
+              <p className="text-sm text-[#6b606e]">Choose a design for your first draft. You can switch it anytime in your studio.</p>
+              <TemplatePicker value={selectedTemplate} onChange={setSelectedTemplate} />
+
+              <div className="pt-6 border-t border-[#eee6dc] flex justify-between items-center">
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="text-xs font-bold text-[#7c727e] hover:text-[#211b29]"
+                >
+                  &larr; Back
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleCompleteOnboarding}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#f36b3f] px-6 py-3 text-xs font-bold text-white shadow-md hover:bg-[#ee7048] disabled:opacity-50 transition-all"
+                >
+                  {loading ? (
+                    "Creating your portfolio…"
+                  ) : (
+                    <>
+                      Create private portfolio
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

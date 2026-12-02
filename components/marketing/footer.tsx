@@ -16,11 +16,8 @@ export function MarketingFooter() {
               </span>
             </Link>
             <p className="text-xs text-[#b9aebb] leading-relaxed mb-6">
-              Your whole world. One little link. The unified bio website builder and Instagram DM automation system for creators and ambitious brands.
+              A portfolio for your work, your journal and the people who want to work with you.
             </p>
-            <div className="text-[11px] text-[#7c727e]">
-              Atelier Edition v6.0 &bull; biolio.site
-            </div>
           </div>
 
           {/* Col 2: Products */}
@@ -35,18 +32,13 @@ export function MarketingFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="/automation" className="hover:text-[#ff946f] transition-colors">
-                  Instagram DM Automation
-                </Link>
-              </li>
-              <li>
                 <Link href="/templates" className="hover:text-[#ff946f] transition-colors">
                   Portfolio templates
                 </Link>
               </li>
               <li>
                 <Link href="/pricing" className="hover:text-[#ff946f] transition-colors">
-                  Modular Plans &amp; Pricing
+                  Free portfolio pilot
                 </Link>
               </li>
               <li>
@@ -70,7 +62,7 @@ export function MarketingFooter() {
               </li>
               <li>
                 <Link href="/signup" className="hover:text-[#ff946f] transition-colors">
-                  Claim Reserved Handle
+                  Choose your handle
                 </Link>
               </li>
               <li>
@@ -102,18 +94,14 @@ export function MarketingFooter() {
               Security & Reliability
             </h4>
             <p className="text-xs text-[#b9aebb] leading-relaxed mb-4">
-              Zero LLM hallucinations for keyword execution. HMAC SHA256 verified Meta webhooks with durable queue retries and tenant isolation.
+              Your portfolio is private until you publish. Visitors can explore your public work and contact you without signing in.
             </p>
-            <div className="inline-flex items-center gap-2 rounded-full bg-[#3a3040] px-3 py-1 text-[10px] font-semibold text-[#6ac2a2]">
-              <span className="h-2 w-2 rounded-full bg-[#277a67] animate-pulse" />
-              Meta Graph API v21.0 Certified
-            </div>
           </div>
         </div>
 
         {/* Bottom bar */}
         <div className="pt-8 border-t border-[#342b3d] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#7c727e]">
-          <div>&copy; 2026 Biolio Technologies Inc. All rights reserved.</div>
+          <div>&copy; 2026 Biolio. All rights reserved.</div>
           <div className="flex gap-6">
             <Link href="/privacy" className="hover:text-[#b9aebb]">
               Privacy Policy

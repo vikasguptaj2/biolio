@@ -1,4 +1,6 @@
 import "server-only";
+import { articleImageSource } from "@/lib/blog-media";
+import { parsePublicVideoLink } from "@/lib/video-links";
 import { generateHTML } from "@tiptap/html";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
@@ -72,6 +74,7 @@ export function validateTiptapJson(doc: unknown): { valid: boolean; error?: stri
   let nodeCount = 0;
 
   function traverse(node: TiptapNode, depth: number): string | null {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return "Invalid document node.";
     if (depth > 10) {
       return "Document nesting exceeds maximum depth limit of 10.";
     }
@@ -88,6 +91,7 @@ export function validateTiptapJson(doc: unknown): { valid: boolean; error?: stri
     // Check marks
     if (Array.isArray(node.marks)) {
       for (const mark of node.marks) {
+        if (!mark || typeof mark !== "object") return "Invalid text formatting.";
         if (!ALLOWED_TIPTAP_MARKS.has(mark.type)) {
           return `Unsupported mark type: '${mark.type}'.`;
         }
@@ -104,22 +108,12 @@ export function validateTiptapJson(doc: unknown): { valid: boolean; error?: stri
       }
     }
 
-    // Check node attributes for image and youtube
-    if (node.type === "image" && node.attrs?.src) {
-      const src = String(node.attrs.src).trim().toLowerCase();
-      if (!src.startsWith("https://") && !src.startsWith("http://")) {
-        return "Image URL must use http or https.";
-      }
+    if (node.type === "image" && !articleImageSource(node.attrs?.src)) {
+      return "Choose an uploaded image from your media library.";
     }
-
-    if (node.type === "youtube" && node.attrs?.src) {
-      const src = String(node.attrs.src).trim().toLowerCase();
-      if (
-        !src.includes("youtube.com") &&
-        !src.includes("youtu.be")
-      ) {
-        return "YouTube embed URL must originate from youtube.com or youtu.be.";
-      }
+    if (node.type === "youtube") {
+      const video = parsePublicVideoLink(node.attrs?.src);
+      if (!video?.embedUrl || video.hostLabel !== "YouTube") return "Enter a valid YouTube video link.";
     }
 
     if (Array.isArray(node.content)) {

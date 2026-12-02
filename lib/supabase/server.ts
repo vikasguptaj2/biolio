@@ -1,12 +1,16 @@
 import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { cache } from "react";
+import { connection } from "next/server";
+import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
 import { cookies } from "next/headers";
 import type { Database } from "@/src/types/database.types";
 
 export type TypedSupabaseClient = SupabaseClient<Database>;
 
 export async function createClient(): Promise<TypedSupabaseClient> {
+  await connection();
   const cookieStore = await cookies();
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -61,7 +65,7 @@ export interface SessionMembershipRow {
  * Returns current authenticated user, verified account status, and authoritative workspace context.
  * Resolves active membership first, then falls back to owned workspace, ensuring single source of truth (Closes F-12, B-19).
  */
-export async function getSessionContext() {
+export const getSessionContext = cache(async function getSessionContext() {
   const supabase = await createClient();
   const {
     data: { user },
@@ -76,7 +80,7 @@ export async function getSessionContext() {
       membership: null,
       entitlements: null,
       isSuspended: false,
-      isAccessUnavailable: false,
+      isAccessUnavailable: authTemporarilyUnavailable(authError),
     };
   }
 
@@ -236,4 +240,4 @@ export async function getSessionContext() {
     isSuspended,
     isAccessUnavailable: false,
   };
-}
+});

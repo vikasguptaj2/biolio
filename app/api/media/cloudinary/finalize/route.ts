@@ -1,3 +1,4 @@
+import { readBoundedText } from "@/lib/server/http/bounded-body";
 import { NextResponse, type NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getServerEnv } from "@/lib/server/config/env";
@@ -28,10 +29,7 @@ export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
-    const raw = await request.text();
-    if (raw.length > 8_192) {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Request is too large." } }, { status: 413 });
-    }
+    const raw = await readBoundedText(request, 8_192);
 
     let body: Record<string, unknown>;
     try {
@@ -47,11 +45,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Cloudinary is not configured on this server." } }, { status: 503 });
     }
 
+    const altText = typeof body.altText === "string" ? body.altText.trim() : "";
+    if (altText.length > 400) return NextResponse.json({error:{message:"Image description must be 400 characters or fewer."}},{status:422});
     const rawPurpose = typeof body.purpose === "string" ? body.purpose.trim().toLowerCase() : "gallery";
     const purpose = rawPurpose === "blog" ? "blog_cover" : rawPurpose === "collaboration" ? "collab_logo" : rawPurpose;
     const resourceType = body.resourceType === "video" ? "video" : "image";
     const publicId = typeof body.cloudinaryPublicId === "string" ? body.cloudinaryPublicId.trim() : "";
-    const bioProfileId = typeof body.bioProfileId === "string" ? body.bioProfileId.trim() : "";
     const assetSuffix = publicId.split("/").filter(Boolean).at(-1) || "";
 
     if (!PURPOSES.has(purpose) || resourceType !== "image") {
@@ -60,31 +59,24 @@ export async function POST(request: NextRequest) {
     if (!/^asset_[a-f0-9]{32}$/i.test(assetSuffix) || publicId.includes("..")) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Invalid Cloudinary asset reference." } }, { status: 422 });
     }
-    if (bioProfileId && !/^[0-9a-f-]{36}$/i.test(bioProfileId)) {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Invalid profile reference." } }, { status: 422 });
-    }
-    if (bioProfileId && !["avatar", "cover"].includes(purpose)) {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Only profile and cover uploads can be attached directly to a profile." } }, { status: 422 });
-    }
-
-    // media_assets intentionally has no client INSERT policy. This service-role write
-    // happens only after the signed-in user's workspace role and asset are verified.
     const supabase = createAdminClient();
-    if (bioProfileId) {
-      const { data: profile, error: profileError } = await supabase
-        .from("bio_profiles")
-        .select("id")
-        .eq("id", bioProfileId)
-        .eq("workspace_id", access.workspaceId)
-        .maybeSingle();
-      if (profileError || !profile) {
-        return NextResponse.json({ error: { code: "NOT_FOUND", message: "Bio profile not found in this workspace." } }, { status: 404 });
-      }
-    }
-
+    const hex = assetSuffix.slice(6);
+    const id = [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join("-");
     const expectedFolder = `biolio/workspaces/${access.workspaceId}/${purpose}`;
+    if (publicId !== expectedFolder + "/" + assetSuffix) return NextResponse.json({ error: { message: "Invalid workspace upload." } }, { status: 422 });
+    const columns = "id, alt_text, secure_url, purpose, resource_type, format, bytes, width, height" as const;
+    const findSaved = () => supabase.from("media_assets").select(columns).eq("workspace_id", access.workspaceId)
+      .eq("uploaded_by", access.userId).eq("cloudinary_public_id", publicId).eq("id", id).in("lifecycle_state", ["finalized", "published"]).maybeSingle();
+    const success = (mediaAsset: unknown) => NextResponse.json({ ok: true, mediaAsset }, { headers: { "Cache-Control": "no-store" } });
+    const existing = await findSaved();
+    if (existing.error) return NextResponse.json({ error: { message: "Media library unavailable." } }, { status: 503 });
+    if (existing.data) return success(existing.data);
+    const ticket = await supabase.from("media_upload_intents").select("id").eq("id", id)
+      .eq("workspace_id", access.workspaceId).eq("actor_id", access.userId).eq("purpose", purpose)
+      .gte("created_at", new Date(Date.now() - 86400000).toISOString()).maybeSingle();
+    if (ticket.error || !ticket.data) return NextResponse.json({ error: { message: "Could not verify this upload reservation." } }, { status: ticket.error ? 503 : 404 });
     const encodedPublicId = publicId.split("/").map((part) => encodeURIComponent(part)).join("/");
-    const metadataUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(env.CLOUDINARY_CLOUD_NAME)}/resources/${resourceType}/upload/${encodedPublicId}`;
+    const metadataUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(env.CLOUDINARY_CLOUD_NAME)}/resources/${resourceType}/authenticated/${encodedPublicId}`;
     let resource: CloudinaryResource;
     try {
       const response = await fetch(metadataUrl, {
@@ -115,12 +107,12 @@ export async function POST(request: NextRequest) {
     try { parsedUrl = new URL(secureUrl); } catch { parsedUrl = null; }
 
     if (
-      resource.resource_type !== resourceType || resource.type !== "upload" ||
-      !inExpectedFolder || resource.public_id !== publicId && !resource.public_id?.endsWith(`/${assetSuffix}`) ||
+      resource.resource_type !== resourceType || resource.type !== "authenticated" ||
+      !inExpectedFolder || resource.public_id !== publicId ||
       !allowedFormats.has(format) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_BYTES ||
       !resource.asset_id || !parsedUrl || parsedUrl.protocol !== "https:" ||
       parsedUrl.hostname !== "res.cloudinary.com" ||
-      !parsedUrl.pathname.startsWith(`/${env.CLOUDINARY_CLOUD_NAME}/${resourceType}/upload/`)
+      !parsedUrl.pathname.startsWith(`/${env.CLOUDINARY_CLOUD_NAME}/${resourceType}/authenticated/`)
     ) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Cloudinary asset metadata does not match this workspace upload." } }, { status: 422 });
     }
@@ -130,52 +122,31 @@ export async function POST(request: NextRequest) {
     const { data: inserted, error: insertError } = await supabase
       .from("media_assets")
       .insert({
+        id,
         workspace_id: access.workspaceId,
         uploaded_by: access.userId,
+        alt_text: altText,
         purpose,
         cloudinary_asset_id: resource.asset_id,
         cloudinary_public_id: resource.public_id || publicId,
         resource_type: resourceType,
-        delivery_type: "upload",
+        delivery_type: "authenticated",
         format,
         bytes,
         width,
         height,
-        secure_url: secureUrl,
+        secure_url: "/api/media/assets/" + id,
         lifecycle_state: "finalized",
       })
-      .select("id, secure_url, purpose, resource_type, format, bytes, width, height")
+      .select(columns)
       .single();
 
-    if (insertError || !inserted) {
-      return NextResponse.json({ error: { code: "CONFLICT", message: "This media asset is already registered or could not be saved." } }, { status: 409 });
+    if (insertError?.code === "23505") {
+      const retry = await findSaved();
+      if (retry.data) return success(retry.data);
     }
-
-    if (bioProfileId) {
-      const column = purpose === "avatar" ? "avatar_media_id" : "cover_media_id";
-      const profileUpdate = supabase.from("bio_profiles" as never) as unknown as {
-        update: (values: Record<string, unknown>) => {
-          eq: (field: string, value: string) => {
-            eq: (field2: string, value2: string) => {
-              select: (columns: string) => {
-                maybeSingle: () => Promise<{ data: { id: string } | null; error: unknown }>;
-              };
-            };
-          };
-        };
-      };
-      const { data: updatedProfile, error: updateError } = await profileUpdate
-        .update({ [column]: inserted.id })
-        .eq("id", bioProfileId)
-        .eq("workspace_id", access.workspaceId)
-        .select("id")
-        .maybeSingle();
-      if (updateError || !updatedProfile) {
-        return NextResponse.json({ error: { code: "UPDATE_FAILED", message: "The image was saved, but could not be attached to the profile." } }, { status: 500 });
-      }
-    }
-
-    return NextResponse.json({ ok: true, mediaAsset: inserted }, { headers: { "Cache-Control": "no-store" } });
+    if (insertError || !inserted) return NextResponse.json({ error: { message: "The verified image could not be saved. Retry the upload verification." } }, { status: 503 });
+    return success(inserted);
   } catch (error) {
     return handleRouteError(error);
   }

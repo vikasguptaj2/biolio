@@ -2106,8 +2106,15 @@ export type Database = {
           },
         ]
       }
+      media_upload_intents: {
+        Row: { id: string; workspace_id: string; actor_id: string; purpose: string; created_at: string }
+        Insert: { id?: string; workspace_id: string; actor_id: string; purpose: string; created_at?: string }
+        Update: { purpose?: string }
+        Relationships: []
+      }
       media_assets: {
         Row: {
+          alt_text: string
           bytes: number
           cloudinary_asset_id: string | null
           cloudinary_public_id: string
@@ -2126,6 +2133,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          alt_text?: string
           bytes: number
           cloudinary_asset_id?: string | null
           cloudinary_public_id: string
@@ -2144,6 +2152,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          alt_text?: string
           bytes?: number
           cloudinary_asset_id?: string | null
           cloudinary_public_id?: string
@@ -3234,6 +3243,8 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      check_creator_handle: { Args: { p_handle: string }; Returns: string }
+
       can_edit_workspace: { Args: { p_workspace_id: string }; Returns: boolean }
       confirm_coupon_redemption: {
         Args: { p_redemption_id: string; p_subscription_id: string }
@@ -3331,6 +3342,7 @@ export type Database = {
         }
         Returns: Json
       }
+      reserve_media_upload: { Args: { p_workspace: string; p_actor: string; p_purpose: string }; Returns: string | null }
       public_get_bio: { Args: { p_handle: string }; Returns: Json }
       publish_bio_snapshot: {
         Args: { p_expected_draft_version: number; p_workspace_id: string }
