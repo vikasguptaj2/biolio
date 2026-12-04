@@ -14,3 +14,23 @@ test("development uses the current loopback port and previews use their own doma
   const env = { NODE_ENV: "production", VERCEL_ENV: "preview", VERCEL_URL: "preview.example", NEXT_PUBLIC_APP_URL: "https://portfolio.example" };
   assert.equal(publicSiteOrigin("http://localhost:3000", env), "https://preview.example");
 });
+
+test("canonical production origin resolves https://biolio.site while keeping local development functional", () => {
+  const prodEnv = {
+    NODE_ENV: "production",
+    VERCEL_ENV: "production",
+    VERCEL_URL: "biolio-internal-hash.vercel.app",
+    NEXT_PUBLIC_SITE_URL: "https://biolio.site/",
+    NEXT_PUBLIC_APP_URL: "https://biolio.site/",
+  };
+  assert.equal(publicSiteOrigin("http://localhost:3000", prodEnv), "https://biolio.site");
+  assert.equal(publicSiteOrigin("https://biolio-internal-hash.vercel.app", prodEnv), "https://biolio.site");
+
+  const localDevEnv = {
+    NODE_ENV: "development",
+    NEXT_PUBLIC_SITE_URL: "http://localhost:3000",
+    NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+  };
+  assert.equal(publicSiteOrigin("http://127.0.0.1:3000", localDevEnv), "http://127.0.0.1:3000");
+  assert.equal(publicSiteOrigin(undefined, localDevEnv), "http://localhost:3000");
+});

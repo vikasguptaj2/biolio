@@ -114,13 +114,29 @@ test("P0/P1/P2/P3 admin, billing, security, media, and accessibility fixes", () 
   const vercelJson = JSON.parse(readRel("vercel.json"));
   const crons = Array.isArray(vercelJson.crons) ? vercelJson.crons : [];
   assert.ok(
-    crons.some((c) => c.path === "/api/jobs/reconcile" && c.schedule === "*/15 * * * *"),
-    "vercel.json must schedule /api/jobs/reconcile every 15 minutes",
+    crons.some((c) => c.path === "/api/jobs/reconcile" && c.schedule === "0 2 * * *"),
+    "vercel.json must schedule /api/jobs/reconcile daily at 02:00 UTC",
   );
   assert.ok(
     crons.some((c) => c.path === "/api/jobs/purge" && c.schedule === "0 3 * * *"),
     "vercel.json must schedule /api/jobs/purge daily at 03:00 UTC",
   );
+  assert.equal(
+    crons.some((c) => c.path === "/api/jobs/drain" || c.path === "/api/jobs/refresh-tokens"),
+    false,
+    "vercel.json must not schedule paused Instagram automation cron workers",
+  );
+  for (const jobPath of [
+    "app/api/jobs/reconcile/route.ts",
+    "app/api/jobs/purge/route.ts",
+    "app/api/jobs/drain/route.ts",
+    "app/api/jobs/refresh-tokens/route.ts",
+  ]) {
+    const jobSrc = readRel(jobPath);
+    assert.match(jobSrc, /if\s*\(\s*!envSecret\s*\)\s*return\s+false/, `${jobPath} must fail closed when CRON_SECRET is missing`);
+    assert.match(jobSrc, /env\.CRON_SECRET/, `${jobPath} must validate requests against CRON_SECRET`);
+    assert.match(jobSrc, /status:\s*401/, `${jobPath} must reject unauthorized requests with 401`);
+  }
 
   const mediaAssetRoute = readRel("app/api/media/assets/[id]/route.ts");
   assert.match(mediaAssetRoute, /select\(["'][^"']*moderation_state[^"']*["']\)/);
@@ -226,10 +242,20 @@ test("TypeScript typecheck parity, canonical types, and verified unsafe-cast cle
 });
 
 test("Phase 01 reconciliation migration and env template invariants", () => {
+  const gitignore = readRel(".gitignore");
+  assert.match(gitignore, /^\.env\*\r?$/m, ".gitignore must ignore .env* secrets");
+  assert.match(gitignore, /^!\.env\.example\r?$/m, ".gitignore must explicitly track .env.example for CI");
+
   const envExample = readRel(".env.example");
+  assert.match(envExample, /\bNEXT_PUBLIC_SUPABASE_URL=/);
+  assert.match(envExample, /\bNEXT_PUBLIC_SITE_URL=/);
+  assert.match(envExample, /\bNEXT_PUBLIC_APP_URL=/);
   assert.match(envExample, /\bADMIN_EMAIL=/);
   assert.match(envExample, /\bADMIN_PASSWORD_HASH=/);
   assert.doesNotMatch(envExample, /\bADMIN_SUPER_PASSWORD\b/);
+  assert.doesNotMatch(envExample, /ainjrwbmsndsypbblqqo/, ".env.example must not hardcode a real project ref");
+  assert.doesNotMatch(envExample, /eyJhbGci/, ".env.example must not contain real JWT tokens");
+  assert.doesNotMatch(envExample, /admin@gmail\.com/i, ".env.example must use a placeholder admin email");
 
   const migration = readRel("supabase/migrations/20261203153000_phase01_reconcile_and_hardening.sql");
   for (const requiredFragment of [
