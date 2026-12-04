@@ -1,32 +1,34 @@
-# 22 — Production Migration & Cutover Runbook (`S02`, `S26`)
+# 22 — Production Migration & Cutover Runbook (`S02`, `S26`, Task 04)
 
 > [!CAUTION]
-> **Hard Safety Boundary:** Do **NOT** execute any step below against live Supabase project `ainjrwbmsndsypbblqqo` without explicit founder approval, a verified pre-change database backup, and clean local `supabase db reset` + SQL fixture replay first.
+> **Hard Safety Boundary:** Do **NOT** run destructive commands, unapproved DDL, or blind migration pushes against live Supabase project `ainjrwbmsndsypbblqqo`. Both `20261203153000` and `20261204150000` already have their SQL effects live out-of-band without `schema_migrations` entries — repair history first before pushing **`20261204180000_phase01_closure_hardening.sql`**.
 
 ---
 
 ## 1. Current Migration Inventory & Remote State
 
-- **Local Migrations Pending Clean Reconciliation + Forward Push:**
-  - `20261203153000_phase01_reconcile_and_hardening.sql`: Read-only verification on `ainjrwbmsndsypbblqqo` (`2026-12-04 14:18:36 UTC`) showed its SQL effects (`admin_sessions.last_seen_at`, `6` `feature_flags`, `free_default`, `upsert/get/delete_instagram_credentials`, `20` indexes, `deny_all_client_access` policies) are **already present live without a `supabase_migrations.schema_migrations` row** (`32` entries ending at `20261129151620`). Keep this file byte-identical and repair its `schema_migrations` status after confirming diff parity.
-  - `20261204150000_phase01_final_hardening.sql`: **New unapplied forward migration** closing remaining S08 (`admin_manage_role` `mfa_enforced = false`), S11 (`bio_links_url_check` `tel:` parity), S16 (`workspace_entitlements` column defaults), S18 (IG v0 `TO authenticated` + `WITH CHECK`, revoking `anon` `bio_profiles`/`bio_blog_posts` column grants, scoping `authenticated` `INSERT` columns on workflow tables, locking `gen_opaque_token` from `PUBLIC`/`anon`), and S19 (`39` `idx_fk_*` active FK indexes).
+- **Live `supabase_migrations.schema_migrations`:** `32` rows ending at `20261129151620`.
+- **Repo `supabase/migrations/`:** `42` files:
+  - `20261203153000_phase01_reconcile_and_hardening.sql`: **SQL effects live out-of-band; missing `schema_migrations` row.** Keep byte-identical; mark `applied` via `supabase migration repair`.
+  - `20261204150000_phase01_final_hardening.sql`: **SQL effects live out-of-band; missing `schema_migrations` row.** Keep byte-identical; mark `applied` via `supabase migration repair`.
+  - `20261204180000_phase01_closure_hardening.sql`: **Unapplied forward closure migration** (Task 02 `is_module_unlocked` `SECURITY INVOKER` fix, Task 03 single-admin partial unique index/check/`admin_bootstrap_super_admin` lock/`admin_manage_role` assign block/`bootstrap_first_super_admin` revoke, Task 07 `feature.instagram_automation_enabled` flag, clamped `project_workspace_entitlements`, `billing_plans` IG/bundle off-sale, `apply_workspace_plan_entitlements` drop, `expire_due_bio_subscriptions` hardening).
 
 ---
 
-## 2. Local Verification First (Docker Desktop + Supabase CLI)
+## 2. Isolated Local Verification First (Docker Desktop + Supabase CLI)
 
-1. Start **Docker Desktop** and confirm `docker info` succeeds.
-2. Verify full clean replay from `000` through `20261204150000` locally:
+1. Start **Docker Desktop** and verify `docker info` succeeds.
+2. Execute a clean isolated reset and all 3 transactional SQL verification suites (`BEGIN ... ROLLBACK` inside `psql` with `ON_ERROR_STOP=1`):
    ```powershell
    Set-Location "C:\Users\vikas\AI-Product-OS\Projects\Biolio\web"
    supabase start
    supabase db reset
+   # Resolve local DB URL cleanly via supabase status -o env, then run all 3 suites:
+   # psql "$localDbUrl" -v ON_ERROR_STOP=1 -f supabase/tests/phase01_reconcile_checks.sql
+   # psql "$localDbUrl" -v ON_ERROR_STOP=1 -f supabase/tests/portfolio_publication.sql
+   # psql "$localDbUrl" -v ON_ERROR_STOP=1 -f supabase/tests/phase4_rls_isolation.sql
    ```
-3. Execute transactional SQL verification fixtures (`BEGIN ... ROLLBACK`) against the local database (`psql "$localDbUrl" -v ON_ERROR_STOP=1 -f ...`):
-   - `supabase/tests/phase01_reconcile_checks.sql`
-   - `supabase/tests/portfolio_publication.sql`
-   - `supabase/tests/phase4_rls_isolation.sql` (requires two seeded workspaces)
-4. Stop local stack cleanly (`supabase stop`) only after zero SQL errors.
+3. Stop local stack (`supabase stop`) after zero SQL errors.
 
 ---
 
@@ -34,82 +36,57 @@
 
 ### Step A — Mandatory Pre-Change Backup
 ```powershell
-pg_dump "$env:SUPABASE_DB_URL" --format=custom --no-owner --no-privileges -f "biolio_pre_phase01_$(Get-Date -Format 'yyyyMMdd_HHmmss').dump"
+pg_dump "$env:SUPABASE_DB_URL" --format=custom --no-owner --no-privileges -f "biolio_pre_closure_$(Get-Date -Format 'yyyyMMdd_HHmmss').dump"
 ```
-Confirm dump file is non-empty and verify Supabase Dashboard Backups ([21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md)).
+Verify non-empty dump and confirm automated backups/PITR in [21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md).
 
-### Step B — Reconcile Migration History (Read Status First)
+### Step B — Inspect & Repair Migration History (Never Blindly Re-Run Applied DDL)
 ```powershell
 supabase link --project-ref ainjrwbmsndsypbblqqo
 supabase migration list
 ```
-After confirming `supabase migration list` side-by-side against live database objects:
-1. Repair historical out-of-band entries (`008`–`016`, `031` if missing) plus `20261123182511` / `20261123182252` only as indicated by `supabase migration list`.
-2. Mark `20261203153000` as applied ONLY after verifying live schema parity:
+After verifying `supabase migration list` side-by-side against live database objects:
+1. Reconcile any unrecorded legacy local entries shown (`008`–`016` range + `20261123182511`/`20261123182252`) strictly per CLI output.
+2. Mark both out-of-band Phase 01 migrations as applied ONLY after verifying live schema parity:
    ```powershell
    supabase migration repair --status applied 20261203153000
+   supabase migration repair --status applied 20261204150000
    ```
-3. Inspect dry-run plan before pushing `20261204150000`:
+3. Confirm **`20261204180000_phase01_closure_hardening.sql`** is the **only** pending migration:
    ```powershell
    supabase db push --dry-run
    ```
 
-### Step C — Push Forward Final Hardening Migration (`20261204150000`)
+### Step C — Push Closure Migration (`20261204180000`)
 ```powershell
 supabase db push
 ```
 
 ### Step D — Post-Cutover Read-Only & Transactional Smoke Verification
-1. Run `supabase/tests/phase01_reconcile_checks.sql` (`BEGIN; ... ROLLBACK;`).
-2. Verify live projection rows & tightening:
+1. Run `supabase/tests/phase01_reconcile_checks.sql`, `supabase/tests/portfolio_publication.sql`, and `supabase/tests/phase4_rls_isolation.sql` (synthetic rollback-only) against staging/approved target.
+2. Verify closure invariants:
    ```sql
-   SELECT id, name, currency, is_active_for_sale FROM public.billing_plans WHERE id IN ('free', 'free_default');
-   SELECT workspace_id, bio_state, ig_state FROM public.workspace_entitlements;
-   SELECT key, is_enabled FROM public.feature_flags ORDER BY key;
-   SELECT column_default FROM information_schema.columns
-   WHERE table_schema='public' AND table_name='workspace_entitlements'
-     AND column_name IN ('ig_state','automation_monthly_action_quota');
-   SELECT count(*) AS remaining_anon_col_grants FROM information_schema.role_column_grants
-   WHERE table_schema='public' AND grantee='anon' AND table_name IN ('bio_profiles','bio_blog_posts');
+   SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure('public.is_module_unlocked(uuid,text)'); -- expect false
+   SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uidx_admin_user_roles_single_active';
+   SELECT key, is_enabled FROM public.feature_flags WHERE key = 'feature.instagram_automation_enabled'; -- expect false
+   SELECT id, module, is_active_for_sale FROM public.billing_plans WHERE module IN ('instagram_automation', 'bundle') OR id IN ('free', 'free_default');
+   SELECT workspace_id, bio_state, ig_state, automation_monthly_action_quota FROM public.workspace_entitlements;
    ```
-3. Bootstrap single `super_admin` if not yet provisioned (replacing `<SINGLE_ADMIN_AUTH_USER_UUID>` with private admin `auth.users.id` holding ZERO workspaces):
+3. Bootstrap single `super_admin` if not yet provisioned (dedicated admin-only `auth.users.id` holding ZERO workspaces):
    ```sql
    SELECT public.admin_bootstrap_super_admin('<SINGLE_ADMIN_AUTH_USER_UUID>'::uuid);
    ```
-4. Deploy verified Next.js build and smoke test `/api/health` (`200`), `/nonexistent-biolio-test-404` (`404`), and published creator handles.
 
 ---
 
-## 4. Compensating Rollback Strategy (`20261203153000` & `20261204150000`)
+## 4. Compensating Rollback Strategy (`20261203153000`, `20261204150000`, `20261204180000`)
 
-1. **Full Recovery:** Restore the Step A `pg_dump` snapshot or roll back the Next.js deployment independently if app-only.
-2. **Compensating SQL for `20261204150000` (if targeted schema reversal is required without data loss):**
+1. **Full Recovery:** Restore the Step A `pg_dump` snapshot or roll back app deployment independently if app-only.
+2. **Targeted Compensating SQL for `20261204180000` (if schema reversal without data loss is required):**
    ```sql
    BEGIN;
-   DROP INDEX IF EXISTS
-     public.idx_fk_bio_links_profile_workspace, public.idx_fk_bio_gallery_profile_workspace,
-     public.idx_fk_bio_blog_posts_profile_workspace, public.idx_fk_bio_collaborations_profile_workspace,
-     public.idx_fk_bio_contact_submissions_profile_workspace, public.idx_fk_bio_published_versions_profile_workspace,
-     public.idx_fk_bio_published_versions_published_by, public.idx_fk_analytics_daily_agg_bio_profile,
-     public.idx_fk_analytics_events_automation_rule, public.idx_fk_handle_history_workspace,
-     public.idx_fk_media_upload_intents_actor, public.idx_fk_admin_role_permissions_perm,
-     public.idx_fk_admin_sessions_role, public.idx_fk_admin_user_roles_assigned_by,
-     public.idx_fk_admin_user_roles_role, public.idx_fk_data_requests_approved_by,
-     public.idx_fk_data_requests_user_id, public.idx_fk_data_requests_workspace_id,
-     public.idx_fk_moderation_appeals_resolved_by, public.idx_fk_moderation_appeals_submitted_by,
-     public.idx_fk_moderation_appeals_workspace, public.idx_fk_moderation_cases_reviewed_by,
-     public.idx_fk_support_messages_sender, public.idx_fk_support_tickets_assigned_admin,
-     public.idx_fk_support_tickets_requester, public.idx_fk_security_events_actor_user,
-     public.idx_fk_feature_flags_updated_by, public.idx_fk_platform_settings_updated_by,
-     public.idx_fk_promotions_created_by, public.idx_fk_provider_events_workspace,
-     public.idx_fk_refund_events_initiated_by, public.idx_fk_subscriptions_plan,
-     public.idx_fk_coupon_code_batches_created_by, public.idx_fk_coupon_code_batches_last_exported_by,
-     public.idx_fk_coupon_code_batches_promotion, public.idx_fk_coupon_codes_assigned_workspace,
-     public.idx_fk_coupon_codes_batch, public.idx_fk_coupon_redemptions_plan,
-     public.idx_fk_coupon_redemptions_redeemed_by;
-   ALTER TABLE public.bio_links DROP CONSTRAINT IF EXISTS bio_links_url_check,
-     ADD CONSTRAINT bio_links_url_check CHECK (url ~* '^(https://|mailto:)');
-   GRANT EXECUTE ON FUNCTION public.gen_opaque_token(integer) TO anon;
+   DROP INDEX IF EXISTS public.uidx_admin_user_roles_single_active;
+   ALTER TABLE public.admin_user_roles DROP CONSTRAINT IF EXISTS admin_user_roles_single_super_admin_only;
    COMMIT;
    ```
-   *(Restore prior function definitions, `workspace_entitlements` defaults, `20261203153000` `20` indexes / `8` `deny_all_client_access` policies / `upsert,get,delete_instagram_credentials`, and `GRANT` statements from the Step A dump if rolling back further.)*
+   *(Restore prior function bodies of `is_module_unlocked`, `admin_bootstrap_super_admin`, `admin_manage_role`, `project_workspace_entitlements`, `expire_due_bio_subscriptions`, plus prior `20261204150000` / `20261203153000` indexes/constraints/grants from the Step A `pg_dump`.)*

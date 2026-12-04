@@ -15,9 +15,11 @@ Biolio pairs PostgreSQL object/column `GRANT` restrictions with strict RLS polic
 
 ---
 
-## 2. Phase 01 RLS & Privilege Hardening (`20261203153000` & `20261204150000`)
+## 2. Phase 01 RLS & Privilege Hardening (`20261203153000`, `20261204150000`, `20261204180000`)
 
-1. **Consolidated Multiple Permissive Policies (`20261203153000`):**
+1. **Module Entitlement Predicate Hardening (`20261204180000`):**
+   - Converted `public.is_module_unlocked(uuid, text)` from `SECURITY DEFINER` to `SECURITY INVOKER` so caller privileges (`authenticated` vs `service_role`) cannot be bypassed via function-owner `current_user = 'postgres'`, while still enforcing `is_active_workspace_member(p_workspace_id)` + RLS and reducing `authenticated` `SECURITY DEFINER` advisor exposure by `1`.
+2. **Consolidated Multiple Permissive Policies (`20261203153000`):**
    - Dropped duplicate `"Users can read own profile"` and `"Users can update own non-privileged profile"` on `public.user_profiles`; consolidated into `"users_read_own_or_admin_profile"` (`(SELECT auth.uid())`) and unified update policy.
    - Consolidated `public.reserved_handles` policies (`public_read_reserved_handles` `SELECT` for `anon, authenticated`; `admin_insert/update/delete_reserved_handles` for `authenticated`).
 2. **Legacy v0 Instagram Policies Scoped `TO authenticated` + `WITH CHECK` (`20261203153000` & `20261204150000`):**
@@ -33,8 +35,9 @@ Biolio pairs PostgreSQL object/column `GRANT` restrictions with strict RLS polic
      - `public.media_upload_intents`
      - `private_integrations.instagram_credentials`
      - `private_integrations.job_queue`
-4. **Token Generator Privilege Hardening (`20261204150000`):**
+4. **Token Generator & Legacy Helper Privilege Hardening (`20261204150000` & `20261204180000`):**
    - Revoked `PUBLIC` and `anon` `EXECUTE` on `public.gen_opaque_token(integer)`, keeping `authenticated` and `service_role` only.
+   - Revoked `service_role` and client `EXECUTE` on legacy `private_integrations.bootstrap_first_super_admin(uuid, text)` and dropped unrevoked `008` helper `public.apply_workspace_plan_entitlements(uuid, text, text, text)`.
 
 ---
 

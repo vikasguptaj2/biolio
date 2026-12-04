@@ -1,5 +1,6 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { CREATOR_PILOT } from "@/lib/creator-pilot";
 import {
   evaluateWorkspaceEntitlements,
   type EvaluatedWorkspaceEntitlements,
@@ -77,13 +78,13 @@ export async function requireEntitlement(
 
   if (
     module === "instagram_automation" &&
-    evaluated.isAutomationProductLocked
+    (CREATOR_PILOT.automationPaused || evaluated.isAutomationProductLocked)
   ) {
     throw new EntitlementError(
       403,
       "MODULE_LOCKED",
       evaluated.automationLockReason ||
-        "Instagram Automation is locked on your current standalone subscription.",
+        "Instagram Automation is paused.",
       { module: "instagram_automation", activePlanId: evaluated.activePlanId }
     );
   }

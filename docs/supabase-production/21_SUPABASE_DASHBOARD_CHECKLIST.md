@@ -1,51 +1,55 @@
-# 21 — Supabase & Vercel Dashboard Verification Checklist (`S25`, `P2-10`)
+# 21 — Hosted Supabase & Vercel Dashboard Checklist (`S25`, `P2-10`, Task 10)
 
-Items in this checklist exist outside SQL schema/code inspection and require manual verification in the Supabase & Vercel Dashboards before production launch. Local CLI baseline configuration is synced in [`supabase/config.toml`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/config.toml).
+> [!IMPORTANT]
+> **`supabase/config.toml` Does NOT Configure Hosted Supabase:** [`supabase/config.toml`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/config.toml) governs only the **local** CLI stack (`supabase start`). Every Authentication, URL, OAuth, SMTP, Rate-Limit, Data API, Storage, Backup/PITR, and Edge Function setting on hosted project **`ainjrwbmsndsypbblqqo`** MUST be verified or applied directly in the hosted Supabase Dashboard before production launch.
 
 ---
 
-## 1. Supabase Authentication & Security Settings
+## 1. Hosted Supabase Authentication, OAuth & Security Settings
 
 - [ ] **Enable Leaked Password Protection (HIBP):**
   - *Location:* Supabase Dashboard -> **Authentication -> Sign In / Security**
-  - *Reason:* Live advisor `auth_leaked_password_protection` (`WARN`) reported HIBP breach-check protection disabled.
-- [ ] **Verify Site URL & Redirect URL Allowlist (matches `supabase/config.toml`):**
+  - *Action:* Enable HIBP breached-password protection to clear Advisor `auth_leaked_password_protection` (`WARN`).
+- [ ] **Configure Site URL & Redirect URL Allowlist (parity with `config.toml`):**
   - *Location:* Supabase Dashboard -> **Authentication -> URL Configuration**
-  - *Required Production Site URL:* `https://biolio.site` (local dev uses `http://localhost:3000`)
-  - *Required Redirect URLs:*
+  - *Production Site URL:* `https://biolio.site`
+  - *Required Production Redirect URLs:*
     - `https://biolio.site/auth/callback`
     - `https://biolio.site/auth/continue`
     - `https://biolio.site/auth/reset-password`
     - `https://biolio.site/reset-password`
-    - *(Dev/Staging only: matching `/auth/callback`, `/auth/continue`, `/auth/reset-password`, `/reset-password` under `http://localhost:3000` and `http://127.0.0.1:3000`)*
-- [ ] **Verify Token, Signup & Email Confirmation Settings (`config.toml` parity):**
-  - *Location:* Supabase Dashboard -> **Authentication -> Sessions & Email**
-  - *Expected Posture:* JWT expiry `3600`s, refresh token rotation enabled (`reuse_interval = 10`), `enable_signup = true`, `minimum_password_length >= 8`, email confirmations enabled (`enable_confirmations = true`, `double_confirm_changes = true`).
-- [ ] **Verify PostgREST API Exposed Schemas:**
+  - *Local/Staging Only:* Retain matching `/auth/callback`, `/auth/continue`, `/auth/reset-password`, `/reset-password` under `http://localhost:3000` and `http://127.0.0.1:3000` only for dev/staging environments (remove localhost URLs from dedicated prod instances if separated).
+- [ ] **Confirm Session, JWT & Email Sign-In Controls:**
+  - *Location:* Supabase Dashboard -> **Authentication -> Sessions & Providers -> Email**
+  - *Required Settings:* `jwt_expiry = 3600` (`1h`), `enable_refresh_token_rotation = true`, `refresh_token_reuse_interval = 10`s, `enable_signup = true`, `minimum_password_length >= 8`, `enable_confirmations = true`, `double_confirm_changes = true`, anonymous sign-ins **disabled**.
+- [ ] **Verify Google OAuth Provider (if enabled for `/signin` / `/signup`):**
+  - *Location:* Supabase Dashboard -> **Authentication -> Sign In / Providers -> Google**
+  - *Action:* Confirm Client ID/Secret and authorized Google Cloud OAuth callback `https://ainjrwbmsndsypbblqqo.supabase.co/auth/v1/callback`.
+- [ ] **Configure Production Custom SMTP & Auth Rate Limits:**
+  - *Location:* Supabase Dashboard -> **Project Settings -> Authentication -> SMTP Settings** and **Authentication -> Rate Limits**
+  - *Reason:* Default built-in Supabase email throughput is capped and unsuitable for production signup/recovery reliability.
+
+---
+
+## 2. Hosted PostgREST Data API, Storage & Backups
+
+- [ ] **Lock Data API Exposed Schemas & Row Cap:**
   - *Location:* Supabase Dashboard -> **Project Settings -> Data API / API Settings**
-  - *Expected Posture:* Exposed schema strictly `public` (`private_integrations` MUST NOT be exposed).
-- [ ] **Configure Custom SMTP Provider:**
-  - *Location:* Supabase Dashboard -> **Project Settings -> Authentication -> SMTP Settings**
-  - *Reason:* Default Supabase built-in email limits are insufficient for production signup/recovery delivery.
-- [ ] **Review Auth Rate Limits:**
-  - *Location:* Supabase Dashboard -> **Authentication -> Rate Limits**
-
----
-
-## 2. Database Backups & Edge Functions
-
-- [ ] **Confirm Automated Backup Retention & PITR Status:**
+  - *Required Posture:* Exposed schemas strictly `public` (`private_integrations` MUST stay unexposed); `max_rows = 1000`.
+- [ ] **Confirm Supabase Storage Posture:**
+  - *Location:* Supabase Dashboard -> **Storage**
+  - *Expected Posture:* Unused / disabled in app (`Cloudinary` handles image storage; `storage.enabled = false` in local `config.toml`).
+- [ ] **Verify Automated Backup Retention & PITR:**
   - *Location:* Supabase Dashboard -> **Project Settings -> Database -> Backups**
-  - *Action:* Confirm daily backups and/or Point-in-Time Recovery match launch SLA; capture pre-cutover `pg_dump` before touching migrations.
-- [ ] **Inspect Legacy Edge Function `creator-api` (`5e3d3816-4a6f-456c-982a-435f1c71c6d0`):**
-  - *Location:* Supabase Dashboard -> **Edge Functions -> creator-api**
-  - *Reason:* Currently `ACTIVE` with `verify_jwt: false`. Export `creator_pages`/`page_tabs`/`page_blocks` and obtain explicit founder sign-off to disable/delete once zero legacy traffic is confirmed.
+  - *Action:* Confirm daily backups and/or Point-in-Time Recovery (PITR) status against SLA, and verify a fresh local `pg_dump` before any migration cutover.
 
 ---
 
-## 3. Vercel / Runtime Environment Settings
+## 3. Legacy Edge Function `creator-api` & Vercel Runtime Settings
 
-- [ ] Configure production secrets matching [07_ENVIRONMENT_CONFIGURATION.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/07_ENVIRONMENT_CONFIGURATION.md) (including `>= 32`-char `VISITOR_HASH_SALT` and `CRON_SECRET`).
-- [ ] Set `NEXT_PUBLIC_SITE_URL="https://biolio.site"` and `NEXT_PUBLIC_BASE_DOMAIN="biolio.site"`.
-- [ ] Populate `ADMIN_EMAIL`, a fresh scrypt `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET`, `ADMIN_SESSION_EPOCH="1"`, and static operator IPs in `ADMIN_IP_ALLOWLIST`.
-- [ ] Confirm `vercel.json` crons (`/api/jobs/reconcile` `*/15 * * * *`, `/api/jobs/purge` `0 3 * * *`) are enabled and sending `CRON_SECRET`.
+- [ ] **Review Legacy Edge Function `creator-api` (`5e3d3816-4a6f-456c-982a-435f1c71c6d0`):**
+  - *Location:* Supabase Dashboard -> **Edge Functions -> `creator-api`**
+  - *Action:* Check 30-day invocations; export `creator_pages`/`page_tabs`/`page_blocks` backup; once zero legacy dependency is confirmed and founder sign-off is given, delete/disable `creator-api` (`verify_jwt: false` service-role bypass risk).
+- [ ] **Vercel Production Environment & Cron Schedule:**
+  - Set secrets per [07_ENVIRONMENT_CONFIGURATION.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/07_ENVIRONMENT_CONFIGURATION.md) (`NEXT_PUBLIC_SITE_URL="https://biolio.site"`, `NEXT_PUBLIC_APP_URL="https://biolio.site"`, `NEXT_PUBLIC_BASE_DOMAIN="biolio.site"`, `VISITOR_HASH_SALT`, `CRON_SECRET`, `ADMIN_EMAIL`, rotated scrypt `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET`, `ADMIN_SESSION_EPOCH="1"`, static `ADMIN_IP_ALLOWLIST`).
+  - Confirm `vercel.json` crons (`/api/jobs/reconcile` `*/15 * * * *`, `/api/jobs/purge` `0 3 * * *`) are active and authenticated via `CRON_SECRET`.

@@ -8,6 +8,7 @@ import { markdownToSafeHtml, sanitizeHtml } from "../lib/server/sanitize/html.ts
 import { evaluateWorkspaceEntitlements } from "../lib/entitlements.ts";
 import { CREATOR_PILOT, pausedFeature } from "../lib/creator-pilot.ts";
 import { normalizePublicHttpsUrl, parsePublicVideoLink } from "../lib/video-links.ts";
+import { AccountErasureError, executeAccountErasure, parseErasureProgress } from "../lib/server/account/erase.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -21,7 +22,9 @@ function existsRel(relPath) {
 
 const VERIFIED_TYPED_FILES = [
   "lib/admin-auth.ts",
+  "lib/server/admin/http.ts",
   "lib/server/admin/rate-limit.ts",
+  "lib/server/account/erase.ts",
   "lib/server/http/client-ip.ts",
   "lib/server/http/guard.ts",
   "lib/server/bio/public.ts",
@@ -271,6 +274,28 @@ test("Phase 01 reconciliation migration and env template invariants", () => {
       `20261204150000 final migration missing fragment: ${requiredFragment}`,
     );
   }
+
+  const closureMigration = readRel("supabase/migrations/20261204180000_phase01_closure_hardening.sql");
+  for (const requiredFragment of [
+    "SECURITY INVOKER",
+    "uidx_admin_user_roles_single_active",
+    "admin_user_roles_single_super_admin_only",
+    "pg_advisory_xact_lock",
+    "feature.instagram_automation_enabled",
+    "DROP FUNCTION IF EXISTS public.apply_workspace_plan_entitlements",
+    "is_active_for_sale = false",
+    "expire_due_bio_subscriptions",
+  ]) {
+    assert.ok(
+      closureMigration.includes(requiredFragment),
+      `20261204180000 closure migration missing fragment: ${requiredFragment}`,
+    );
+  }
+  assert.doesNotMatch(
+    closureMigration,
+    /current_user\s+IN\s*\(\s*'service_role'\s*,\s*'postgres'\s*,\s*'supabase_admin'\s*\)/,
+    "20261204180000 must not reintroduce current_user owner bypass",
+  );
 });
 
 test("Runtime S28 verification: trusted client IP parsing, HTML XSS sanitization, video embeds, and pilot entitlements", async () => {
@@ -363,10 +388,14 @@ test("Hardened purge cron, workspace ambiguity guard, contact flag check, and pr
 
   const adminHttpSrc = readRel("lib/server/admin/http.ts");
   assert.match(adminHttpSrc, /error instanceof RouteAccessError/);
+  assert.doesNotMatch(adminHttpSrc, /\(pgCode && statusOverrides\?\.\[pgCode\]\)/);
 
   const deleteSrc = readRel("app/api/account/delete/route.ts");
   assert.match(deleteSrc, /from\(["']bio_profiles["']\)/);
   assert.match(deleteSrc, /updateUserById/);
+  assert.match(deleteSrc, /status:\s*"revoked"/);
+  assert.doesNotMatch(deleteSrc, /status:\s*"disconnected"/);
+  assert.match(deleteSrc, /executeAccountErasure/);
 
   const termsSrc = readRel("app/terms/page.tsx");
   assert.doesNotMatch(termsSrc, /renew automatically/i);
@@ -374,4 +403,157 @@ test("Hardened purge cron, workspace ambiguity guard, contact flag check, and pr
   const refundsSrc = readRel("app/refunds/page.tsx");
   assert.doesNotMatch(refundsSrc, /recurring Biolio subscription/i);
   assert.doesNotMatch(refundsSrc, /Monthly Renewals/i);
+});
+
+test("Account deletion idempotency, legal-hold guard, partial-failure resume, and session sign-out", async () => {
+  const createHarness = (initialState = {}) => {
+    const store = {
+      deletionRequest: initialState.deletionRequest ?? null,
+      igConnectionId: initialState.igConnectionId ?? "conn-1",
+      auditInserts: 0,
+      credDeletes: 0,
+      connRevokes: 0,
+      rulesPaused: 0,
+      bioUnpublishes: 0,
+      workspaceCloses: 0,
+      profileAnonymizations: 0,
+      authDisables: 0,
+      signOuts: 0,
+      failStep: initialState.failStep ?? null,
+    };
+
+    const deps = {
+      async findLatestDeletionRequest() {
+        return store.deletionRequest ? { ...store.deletionRequest } : null;
+      },
+      async createProcessingDeletionRequest(entry) {
+        store.deletionRequest = {
+          id: "dr-1",
+          status: "processing",
+          completion_summary: entry.summary,
+          requester_email: entry.requesterEmail,
+        };
+        return "dr-1";
+      },
+      async updateDeletionRequestSummary(requestId, summary) {
+        if (store.deletionRequest && store.deletionRequest.id === requestId) {
+          store.deletionRequest.completion_summary = summary;
+        }
+      },
+      async markDeletionRequestCompleted(requestId, requesterEmail, summary) {
+        if (store.deletionRequest && store.deletionRequest.id === requestId) {
+          store.deletionRequest.status = "completed";
+          store.deletionRequest.requester_email = requesterEmail;
+          store.deletionRequest.completion_summary = summary;
+        }
+      },
+      async insertErasureAuditEvent() {
+        if (store.failStep === "audit") throw new Error("audit failed");
+        store.auditInserts += 1;
+      },
+      async findInstagramConnectionId() {
+        return store.igConnectionId;
+      },
+      async deleteInstagramCredentials() {
+        if (store.failStep === "ig") throw new Error("cred purge failed");
+        store.credDeletes += 1;
+      },
+      async revokeInstagramConnection() {
+        store.connRevokes += 1;
+      },
+      async disableAutomationRules() {
+        store.rulesPaused += 1;
+      },
+      async unpublishAndAnonymizeBioProfile() {
+        store.bioUnpublishes += 1;
+      },
+      async closeAndAnonymizeWorkspace() {
+        store.workspaceCloses += 1;
+      },
+      async anonymizeUserProfile() {
+        store.profileAnonymizations += 1;
+      },
+      async disableAuthIdentity() {
+        if (store.failStep === "auth") throw new Error("auth service outage");
+        store.authDisables += 1;
+      },
+      async signOutGlobal() {
+        store.signOuts += 1;
+      },
+    };
+
+    return { store, deps };
+  };
+
+  const baseInput = {
+    userId: "user-123",
+    userEmail: "creator@example.invalid",
+    workspaceId: "ws-123",
+    workspaceSlug: "creator-handle",
+    actorRole: "owner",
+    confirmSlug: "creator-handle",
+    nowIso: "2026-12-04T18:00:00.000Z",
+  };
+
+  // 1. Mismatched handle fails before mutating anything
+  {
+    const { store, deps } = createHarness();
+    await assert.rejects(
+      () => executeAccountErasure(deps, { ...baseInput, confirmSlug: "wrong" }),
+      (err) => err instanceof AccountErasureError && err.code === "CONFIRMATION_MISMATCH" && err.status === 422,
+    );
+    assert.equal(store.auditInserts, 0);
+  }
+
+  // 2. Active legal hold fails closed cleanly
+  {
+    const { store, deps } = createHarness({
+      deletionRequest: { id: "dr-hold", status: "legal_hold", completion_summary: null },
+    });
+    await assert.rejects(
+      () => executeAccountErasure(deps, baseInput),
+      (err) => err instanceof AccountErasureError && err.code === "LEGAL_HOLD" && err.status === 409,
+    );
+    assert.equal(store.bioUnpublishes, 0);
+  }
+
+  // 3. Partial failure during Auth ban stays resumable and completes without duplicate audit/DB churn
+  {
+    const { store, deps } = createHarness({ failStep: "auth" });
+    await assert.rejects(
+      () => executeAccountErasure(deps, baseInput),
+      (err) => err instanceof AccountErasureError && err.code === "ERASURE_INCOMPLETE" && err.status === 503,
+    );
+    assert.equal(store.auditInserts, 1);
+    assert.equal(store.credDeletes, 1);
+    assert.equal(store.connRevokes, 1);
+    assert.equal(store.bioUnpublishes, 1);
+    assert.equal(store.workspaceCloses, 1);
+    assert.equal(store.profileAnonymizations, 1);
+    assert.equal(store.authDisables, 0);
+    assert.equal(store.signOuts, 0);
+    assert.equal(store.deletionRequest?.status, "processing");
+    const midProgress = parseErasureProgress(store.deletionRequest?.completion_summary ?? null);
+    assert.equal(midProgress.lastFailedStep, "auth_disable");
+    assert.equal(midProgress.workspaceClosed, true);
+
+    // Retry after transient Auth recovery resumes cleanly from remaining step only
+    store.failStep = null;
+    const resumed = await executeAccountErasure(deps, baseInput);
+    assert.equal(resumed.ok, true);
+    assert.equal(resumed.status, "closed_anonymized");
+    assert.equal(resumed.alreadyCompleted, false);
+    assert.equal(store.auditInserts, 1);
+    assert.equal(store.credDeletes, 1);
+    assert.equal(store.bioUnpublishes, 1);
+    assert.equal(store.authDisables, 1);
+    assert.equal(store.signOuts, 1);
+    assert.equal(store.deletionRequest?.status, "completed");
+
+    // 4. Subsequent replay returns alreadyCompleted idempotently and clears session
+    const replay = await executeAccountErasure(deps, baseInput);
+    assert.equal(replay.alreadyCompleted, true);
+    assert.equal(store.authDisables, 1);
+    assert.equal(store.signOuts, 2);
+  }
 });

@@ -1,20 +1,27 @@
-# 00 — Supabase Production Implementation Summary (Phase 01)
+# 00 — Supabase Production Implementation Summary (Phase 01 Closure)
 
-- **Repository:** `C:\Users\vikas\AI-Product-OS\Projects\Biolio\web` (`branch: main`, base commit `7fcecbc77c20c3bb768d9b4d1be7559c8650ff2a`)
+- **Repository:** `C:\Users\vikas\AI-Product-OS\Projects\Biolio\web` (`branch: main`, verified base commit `1e837d68895e19bc1e2f58e464a79a145791d7dd` + closure changes)
 - **Target Product Scope:** **Biolio Bio** — creator portfolio website, blog, gallery/video showcase, contact inquiries, and privacy-safe analytics (`CREATOR_PILOT`: `automationPaused: true`, `salesPaused: true`).
-- **Remote Supabase Target:** `ainjrwbmsndsypbblqqo` (`linksy`, `ap-northeast-2`, PostgreSQL `17.11.0.003`). Read-only verification confirmed `20261203153000` SQL effects are live on `ainjrwbmsndsypbblqqo` (`2026-12-04 14:18:36 UTC`) without a `schema_migrations` row (`32` entries ending at `20261129151620`), while the follow-up local hardening migration `20261204150000_phase01_final_hardening.sql` awaits founder cutover approval.
+- **Remote Supabase Target:** `ainjrwbmsndsypbblqqo` (`linksy`, `ap-northeast-2`, PostgreSQL `17.11.0.003`). Live inspection confirmed SQL effects from **both** `20261203153000` and `20261204150000` are present on `ainjrwbmsndsypbblqqo` out-of-band without `schema_migrations` entries (`32` recorded rows ending `20261129151620`), while follow-up closure migration **`20261204180000_phase01_closure_hardening.sql`** is authored locally and awaits local CLI verification + founder cutover approval.
 
 ---
 
-## 1. Key Architectural Decisions
+## 1. Key Closure & Architecture Fixes
 
-1. **Single-Database PostgreSQL Source of Truth:** Retained Supabase PostgreSQL (`62` base tables + `1` view `current_public_bio_sites`) and native Next.js 16 server routes, Server Components, and parameterized RPCs. Cloudinary handles uploaded images; video embeds use validated external links (`youtube-nocookie.com`, `player.vimeo.com`, `drive.google.com`).
-2. **Idempotent Forward Reconciliation (`20261203153000` & `20261204150000`):** Preserves historical data cleanly without destructive table drops:
-   - `20261203153000_phase01_reconcile_and_hardening.sql`: reconciles `admin_sessions.last_seen_at`, `free`/`free_default` plans, `project_workspace_entitlements`, `is_module_unlocked`, `admin_get_health_snapshot`, `private_integrations` IG credential RPCs, `feature_flags`, `reserved_handles`, legacy overload drops, RLS initplan/policy consolidation, and `20` indexes.
-   - `20261204150000_phase01_final_hardening.sql`: aligns `admin_manage_role(mfa_enforced = false)`, `workspace_entitlements` column defaults (`ig_state = 'locked'`, quota `0`), `bio_links_url_check` (`tel:` parity), legacy IG `TO authenticated` + `WITH CHECK` RLS policies, tightens client `anon`/`authenticated` column grants, restricts `gen_opaque_token` from `PUBLIC`/`anon`, and adds all `39` remaining non-frozen active FK indexes.
-3. **Single Super Admin Without Mandatory TOTP MFA (`S08`):** One privately provisioned `super_admin` (`ADMIN_EMAIL` + scrypt `ADMIN_PASSWORD_HASH`) with HMAC-signed cookies, trusted proxy `resolveClientIp` (`lib/server/http/client-ip.ts`), `ADMIN_IP_ALLOWLIST`, IP/UA session binding, atomic `consume_rate_limit` + `admin_login_attempts`, scrypt-isolated password rotation (`verifyAdminReauthentication` & `/api/admin/auth`), unified `adminRpcErrorResponse`, `15m` password-only step-up, and `410 SINGLE_ADMIN_MODE`. Five retired MFA files were physically deleted from disk.
-4. **Canonical Typed Supabase Access (`S06`/`S29`):** Unified `src/types/database.types.ts` + barrel `types/database.types.ts`, removed `as never` / `createClient as any` across verified server/app files, and set `"typecheck": "next typegen && tsc --noEmit"`.
-5. **Runtime Hardening Beyond Initial Pass:** Fixed `occurred_at` purge bug in `/api/jobs/purge` (now invokes `purge_expired_analytics()` RPC and cleans `rate_limits`, `admin_sessions`, `media_upload_intents`), added `.limit(2)` `WORKSPACE_AMBIGUOUS` check (`409`), added `feature.public_contact_inquiries` enforcement in `/api/bio/contact`, switched redirect/contact analytics to Next `after()` with structured failure logging, hardened `sanitizeHtml` against unquoted/entity XSS, fixed `next start` localhost HTTP HSTS/`upgrade-insecure-requests` header emission, and aligned `/terms` + `/refunds` copy to fixed prepaid periods & free pilot.
+1. **TypeScript Build/CI Fixes (Task 01):**
+   - `app/api/account/delete/route.ts`: fixed invalid `"disconnected"` status to valid `ig_connection_status` enum `"revoked"`.
+   - `lib/server/admin/http.ts`: resolved `number | ""` inference bug in `adminRpcErrorResponse` (`const overrideStatus = pgCode ? statusOverrides?.[pgCode] : undefined`).
+2. **Module Entitlement Function Fix (`20261204180000`, Task 02):**
+   - Converted `public.is_module_unlocked(uuid, text)` from `SECURITY DEFINER` to `SECURITY INVOKER` so function-owner identity (`postgres`) can never bypass `is_active_workspace_member(p_workspace_id)`, eliminating the `authenticated` bypass bug and reducing `authenticated` `SECURITY DEFINER` advisor exposure without trusting `user_metadata`.
+3. **Single Super Admin DB Invariant (`20261204180000`, Task 03):**
+   - Added partial unique index `uidx_admin_user_roles_single_active` and `CHECK` constraint `admin_user_roles_single_super_admin_only` on `public.admin_user_roles`, added `pg_advisory_xact_lock` + second-user rejection to `admin_bootstrap_super_admin(uuid)`, disabled multi-admin assignment in `admin_manage_role`, and revoked API execution on `private_integrations.bootstrap_first_super_admin`.
+4. **Pilot Lock & Account Closure Hardening (`20261204180000` & App, Tasks 07 & 08):**
+   - Seeded `feature.instagram_automation_enabled = false`, clamped `project_workspace_entitlements` & `expire_due_bio_subscriptions` against accidental IG unlock, retired active sale on `instagram_automation`/`bundle` `billing_plans`, dropped legacy unrevoked `008` helper `apply_workspace_plan_entitlements`, and reinforced `CREATOR_PILOT.automationPaused` in `lib/server/entitlements/guard.ts`.
+   - Refactored `app/api/account/delete/route.ts` + pure workflow `lib/server/account/erase.ts` into an idempotent, resumable closure Saga tracked in `public.data_requests` (`legal_hold` check, mandatory `security_events` audit, `instagram_connections` `'revoked'`, `automation_rules` pause, `bio_profiles` unpublish/anonymization, `workspaces.status = 'closed_anonymized'`, Auth `updateUserById` ban, `supabase.auth.signOut({ scope: 'global' })`), preserving financial and audit ledgers cleanly.
+5. **Migration Reconciliation, Legacy `creator-api` & Dashboard Checklist (Tasks 04, 05, 06, 09, 10, 12):**
+   - Reconciled [04_MIGRATION_RECONCILIATION.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/04_MIGRATION_RECONCILIATION.md) & [22_PRODUCTION_MIGRATION_RUNBOOK.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md) for out-of-band `20261203153000` + `20261204150000` + pending `20261204180000`.
+   - Documented live `creator-api` Edge Function source (`verify_jwt: false`), zero Next.js callers, `7`/`21`/`37` preserved v0 rows, and approval-gated retirement plan in [05_LEGACY_RETIREMENT_PLAN.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/05_LEGACY_RETIREMENT_PLAN.md).
+   - Fixed SQL scalar bug + expanded caller/single-admin/pilot checks in [`supabase/tests/phase01_reconcile_checks.sql`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase01_reconcile_checks.sql), made [`supabase/tests/phase4_rls_isolation.sql`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase4_rls_isolation.sql) self-contained on empty local DBs, and expanded [`tests/phase01-hardening.test.mjs`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/phase01-hardening.test.mjs) with behavioral erasure failure/resume tests.
 
 ---
 
@@ -22,12 +29,11 @@
 
 | Scope Group | Summary of Work | Current Status |
 | :--- | :--- | :--- |
-| **Forward Migrations (`20261203153000` & `20261204150000`)** | `20261203153000` effects verified live on `ainjrwbmsndsypbblqqo` (needs history repair); `20261204150000_phase01_final_hardening.sql` authored locally with full S02 header | **Local complete — awaiting CLI run & approved cutover** |
-| **Canonical DB Types & Clean Build (`S06`)** | Unified `src/types/database.types.ts`, `next typegen && tsc --noEmit`, `as never` removal across verified modules | **Complete — ready for final verify run** |
-| **Single Super Admin & API Security (`S08`)** | Trusted proxy IP (`resolveClientIp`), rotation-safe scrypt auth, atomic `consume_rate_limit`, unified `{ error: { code, message } }`, safe RPC error mapping, physical MFA deletion | **Complete — ready for final verify run** |
-| **Public Routes, Purge, Inquiries, Privacy & Copy** | `proxy.ts` + `next.config.ts` loopback-safe TLS headers, `purge_expired_analytics` RPC + `rate_limits` purge, `409 WORKSPACE_AMBIGUOUS`, `feature.public_contact_inquiries` check, full DPDP closure in `/api/account/delete`, `sanitizeHtml` attribute parser, `/terms` + `/refunds` prepaid copy | **Complete — ready for final verify run** |
-| **Regression Tests & SQL Fixtures (`S28`)** | Expanded `tests/phase01-hardening.test.mjs` with direct runtime unit tests + fixed all 3 SQL bugs and added 20261204150000 checks in `supabase/tests/phase01_reconcile_checks.sql` | **Tests authored — pending user CLI execution** |
-| **Production Documentation Suite (`S30`)** | Synchronized all `25` documents (`00`–`24`) in `docs/supabase-production/` against live DB and verified code | **Synchronized (`20` & `24` reflect final verification gates)** |
+| **TypeScript CI Compilation Fix (Task 01)** | Fixed `"revoked"` enum & `adminRpcErrorResponse` narrowing | **Fixed locally — pending clean CLI run** |
+| **Closure Migration (`20261204180000`, Tasks 02/03/07)** | `is_module_unlocked` `SECURITY INVOKER`, single-admin DB invariant, pilot lock hardening | **Authored locally — pending local `db reset` & founder cutover** |
+| **DPDP Account Deletion Workflow (Task 08)** | Idempotent, resumable closure Saga (`lib/server/account/erase.ts` + `/api/account/delete`) | **Fixed locally — pending CLI verify** |
+| **Regression Tests & SQL Fixtures (Tasks 05/11)** | Fixed SQL scalar/empty-DB fixture issues; added 5-role `is_module_unlocked`, single-admin, pilot-lock, and erasure-resume tests | **Updated locally — pending user CLI execution** |
+| **Production Documentation Suite (Tasks 04/06/09/10/12)** | Synchronized docs against `ainjrwbmsndsypbblqqo`, `1e837d68`, and closure changes; explicit pending status retained | **Synchronized (`20` & `24` reflect pending execution)** |
 
 ---
 

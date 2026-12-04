@@ -1,26 +1,59 @@
--- Rollback-only tenant isolation test. Run with the Supabase SQL executor as a
--- database owner against a project with at least two creator workspaces.
--- It creates two synthetic Cloudinary metadata rows inside this transaction,
--- switches to each owner's authenticated JWT claims, then rolls everything back.
+-- Rollback-only synthetic tenant isolation test. Safe to run on an empty local
+-- reset database or seeded staging instance without relying on pre-existing users.
 BEGIN;
 
-SELECT set_config('biolio.test.owner_a', (
-  SELECT owner_id::text FROM public.workspaces GROUP BY owner_id ORDER BY owner_id LIMIT 1 OFFSET 0
-), true);
-SELECT set_config('biolio.test.owner_b', (
-  SELECT owner_id::text FROM public.workspaces GROUP BY owner_id ORDER BY owner_id LIMIT 1 OFFSET 1
-), true);
-SELECT set_config('biolio.test.run_id', gen_random_uuid()::text, true);
+SELECT set_config('biolio.test.run_id', replace(gen_random_uuid()::text, '-', ''), true);
+SELECT set_config('biolio.test.owner_a', gen_random_uuid()::text, true);
+SELECT set_config('biolio.test.owner_b', gen_random_uuid()::text, true);
+SELECT set_config('biolio.test.ws_a', gen_random_uuid()::text, true);
+SELECT set_config('biolio.test.ws_b', gen_random_uuid()::text, true);
 
 DO $setup$
 DECLARE
-  v_owner_a uuid := nullif(current_setting('biolio.test.owner_a', true), '')::uuid;
-  v_owner_b uuid := nullif(current_setting('biolio.test.owner_b', true), '')::uuid;
+  v_owner_a uuid := current_setting('biolio.test.owner_a')::uuid;
+  v_owner_b uuid := current_setting('biolio.test.owner_b')::uuid;
+  v_ws_a uuid := current_setting('biolio.test.ws_a')::uuid;
+  v_ws_b uuid := current_setting('biolio.test.ws_b')::uuid;
   v_run_id text := current_setting('biolio.test.run_id', true);
 BEGIN
   IF v_owner_a IS NULL OR v_owner_b IS NULL OR v_owner_a = v_owner_b THEN
-    RAISE EXCEPTION 'RLS test requires two distinct creator workspace owners';
+    RAISE EXCEPTION 'RLS test requires two distinct synthetic creator workspace owners';
   END IF;
+
+  INSERT INTO auth.users (
+    id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at
+  ) VALUES (
+    v_owner_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+    'phase4-owner-a-' || v_run_id || '@biolio.invalid', 'unused', now(), now(), now()
+  ), (
+    v_owner_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+    'phase4-owner-b-' || v_run_id || '@biolio.invalid', 'unused', now(), now(), now()
+  );
+
+  INSERT INTO public.user_profiles (id, email, full_name, account_status)
+  VALUES
+    (v_owner_a, 'phase4-owner-a-' || v_run_id || '@biolio.invalid', 'Phase4 Owner A', 'active'),
+    (v_owner_b, 'phase4-owner-b-' || v_run_id || '@biolio.invalid', 'Phase4 Owner B', 'active')
+  ON CONFLICT (id) DO NOTHING;
+
+  INSERT INTO public.workspaces (id, name, owner_id, slug, status)
+  VALUES
+    (v_ws_a, 'Phase4 Workspace A', v_owner_a, 'p4a-' || substr(v_run_id, 1, 16), 'active'),
+    (v_ws_b, 'Phase4 Workspace B', v_owner_b, 'p4b-' || substr(v_run_id, 1, 16), 'active');
+
+  INSERT INTO public.workspace_members (workspace_id, user_id, role, status)
+  VALUES
+    (v_ws_a, v_owner_a, 'owner', 'active'),
+    (v_ws_b, v_owner_b, 'owner', 'active')
+  ON CONFLICT DO NOTHING;
+
+  INSERT INTO public.bio_profiles (workspace_id, handle, display_name, template_id, is_published)
+  VALUES
+    (v_ws_a, 'p4a-' || substr(v_run_id, 1, 16), 'Phase4 Owner A', 'sunday-studio', false),
+    (v_ws_b, 'p4b-' || substr(v_run_id, 1, 16), 'Phase4 Owner B', 'sunday-studio', false);
+
+  PERFORM public.project_workspace_entitlements(v_ws_a);
+  PERFORM public.project_workspace_entitlements(v_ws_b);
 
   INSERT INTO public.media_assets (
     workspace_id, uploaded_by, purpose, cloudinary_asset_id, cloudinary_public_id,
@@ -142,6 +175,7 @@ END
 $setup$;
 
 SELECT set_config('request.jwt.claim.sub', current_setting('biolio.test.owner_a'), true);
+SELECT set_config('request.jwt.claim.role', 'authenticated', true);
 SELECT set_config('request.jwt.claims', jsonb_build_object(
   'sub', current_setting('biolio.test.owner_a'), 'role', 'authenticated'
 )::text, true);
@@ -212,11 +246,15 @@ BEGIN
   IF has_table_privilege(current_user, 'public.media_assets', 'INSERT') THEN
     RAISE EXCEPTION 'Authenticated clients must not insert media rows directly';
   END IF;
+  IF public.is_module_unlocked(current_setting('biolio.test.ws_b')::uuid, 'bio') IS NOT FALSE THEN
+    RAISE EXCEPTION 'Owner A must receive false from is_module_unlocked for Owner B workspace';
+  END IF;
 END
 $owner_a$;
 
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', current_setting('biolio.test.owner_b'), true);
+SELECT set_config('request.jwt.claim.role', 'authenticated', true);
 SELECT set_config('request.jwt.claims', jsonb_build_object(
   'sub', current_setting('biolio.test.owner_b'), 'role', 'authenticated'
 )::text, true);
@@ -286,6 +324,9 @@ BEGIN
   END IF;
   IF has_table_privilege(current_user, 'public.media_assets', 'INSERT') THEN
     RAISE EXCEPTION 'Authenticated clients must not insert media rows directly';
+  END IF;
+  IF public.is_module_unlocked(current_setting('biolio.test.ws_a')::uuid, 'bio') IS NOT FALSE THEN
+    RAISE EXCEPTION 'Owner B must receive false from is_module_unlocked for Owner A workspace';
   END IF;
 END
 $owner_b$;

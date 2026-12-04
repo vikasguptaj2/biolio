@@ -46,8 +46,9 @@ export function adminRpcErrorResponse(
   statusOverrides?: Partial<Record<string, number>>
 ) {
   const pgCode = error.code || "";
+  const overrideStatus = pgCode ? statusOverrides?.[pgCode] : undefined;
   const status =
-    (pgCode && statusOverrides?.[pgCode]) ??
+    overrideStatus ??
     (pgCode === "42501"
       ? 403
       : pgCode === "P0002"
