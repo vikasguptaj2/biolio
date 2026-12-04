@@ -6,12 +6,11 @@ import {
   getAdminRoleForUser,
   getVerifiedAdminSession,
   issueAdminSession,
+  resolveClientIp,
   revokeAdminSession,
   sha256Hex,
   verifyAdminCredentials,
-  verifyAdminMfaCode,
 } from "@/lib/admin-auth";
-import { getAdminMfaFactor } from "@/lib/server/admin/mfa";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
@@ -19,20 +18,6 @@ import { verifySameOrigin } from "@/lib/server/http/guard";
 interface AuthBody {
   email?: unknown;
   password?: unknown;
-  totp?: unknown;
-}
-
-function table(client: ReturnType<typeof createAdminClient>, name: string) {
-  return client.from(name as never) as unknown as {
-    select: (columns: string, options?: Record<string, unknown>) => {
-      eq: (column: string, value: unknown) => {
-        eq?: (column: string, value: unknown) => unknown;
-        gte?: (column: string, value: string) => Promise<{ count: number | null; error: unknown }>;
-        maybeSingle?: () => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
-      };
-    };
-    insert: (row: Record<string, unknown>) => Promise<{ error: unknown }>;
-  };
 }
 
 async function bodyFromRequest(request: NextRequest): Promise<AuthBody> {
@@ -60,15 +45,11 @@ async function bodyFromRequest(request: NextRequest): Promise<AuthBody> {
 
 async function findOrCreateBootstrapIdentity(email: string, password: string): Promise<string> {
   const adminDb = createAdminClient();
-  const profiles = adminDb.from("user_profiles" as never) as unknown as {
-    select: (columns: string) => {
-      eq: (column: string, value: string) => {
-        maybeSingle: () => Promise<{ data: { id: string; account_status: string } | null; error: unknown }>;
-      };
-    };
-    upsert: (row: Record<string, unknown>, options: { onConflict: string }) => Promise<{ error: unknown }>;
-  };
-  const { data: existingProfile, error: profileError } = await profiles.select("id,account_status").eq("email", email).maybeSingle();
+  const { data: existingProfile, error: profileError } = await adminDb
+    .from("user_profiles")
+    .select("id,account_status")
+    .eq("email", email)
+    .maybeSingle();
   if (profileError) throw new Error("Admin identity lookup failed.");
   if (existingProfile) {
     if (existingProfile.account_status !== "active") throw new Error("Bootstrap admin identity is inactive.");
@@ -95,24 +76,19 @@ async function findOrCreateBootstrapIdentity(email: string, password: string): P
     identity = { id: data.user.id };
   }
 
-  const { error: createProfileError } = await profiles.upsert({
-    id: identity.id,
-    email,
-    full_name: "Biolio Platform Admin",
-    account_status: "active",
-  }, { onConflict: "id" });
+  const { error: createProfileError } = await adminDb
+    .from("user_profiles")
+    .upsert(
+      {
+        id: identity.id,
+        email,
+        full_name: "Biolio Platform Admin",
+        account_status: "active",
+      },
+      { onConflict: "id" }
+    );
   if (createProfileError) throw new Error("Could not provision the bootstrap admin profile.");
   return identity.id;
-}
-
-async function recordLoginAttempt(adminDb: ReturnType<typeof createAdminClient>, values: Record<string, unknown>) {
-  const { error } = await table(adminDb, "admin_login_attempts").insert(values);
-  if (error) throw new Error("Admin login protection is temporarily unavailable.");
-}
-
-async function recordAdminAudit(adminDb: ReturnType<typeof createAdminClient>, values: Record<string, unknown>) {
-  const { error } = await table(adminDb, "admin_audit_logs").insert(values);
-  if (error) throw new Error("Admin audit storage is temporarily unavailable.");
 }
 
 export async function POST(request: NextRequest) {
@@ -122,8 +98,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: { code: "FORBIDDEN", message: "Request origin could not be verified." } }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
-  const xff = request.headers.get("x-forwarded-for") || "127.0.0.1";
-  const clientIp = xff.split(",")[0]?.trim() || "127.0.0.1";
+  const clientIp = resolveClientIp(request.headers);
   const ipHash = sha256Hex(clientIp);
   const userAgent = request.headers.get("user-agent") || "unknown";
   const env = getServerEnv();
@@ -141,24 +116,20 @@ export async function POST(request: NextRequest) {
 
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
-  const totp = typeof body.totp === "string" ? body.totp.trim() : "";
-  if (!email || email.length > 320 || password.length < 1 || password.length > 512 || totp.length > 32) {
+  if (!email || email.length > 320 || password.length < 1 || password.length > 512) {
     return NextResponse.json({ error: { code: "INVALID_CREDENTIALS", message: "Invalid email or password." } }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
   const adminDb = createAdminClient();
-  const loginAttempts = table(adminDb, "admin_login_attempts");
   const windowStart = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-  const query = loginAttempts.select("*", { count: "exact", head: true }).eq("ip_hash", ipHash);
-  if (typeof query.eq !== "function") {
-    return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin login protection is temporarily unavailable." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
-  }
-
   let failedCount = 0;
   try {
-    const failedQuery = query.eq("success", false) as { gte?: (column: string, value: string) => Promise<{ count: number | null; error: unknown }> };
-    if (typeof failedQuery.gte !== "function") throw new Error("Rate limit query is unavailable.");
-    const result = await failedQuery.gte("attempted_at", windowStart);
+    const result = await adminDb
+      .from("admin_login_attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("ip_hash", ipHash)
+      .eq("success", false)
+      .gte("attempted_at", windowStart);
     if (result.error) throw result.error;
     failedCount = result.count || 0;
   } catch {
@@ -174,8 +145,7 @@ export async function POST(request: NextRequest) {
   if (bootstrap.ok) {
     try {
       const userId = await findOrCreateBootstrapIdentity(email, password);
-      const bootstrapRpc = adminDb.rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ error: unknown }>;
-      const { error } = await bootstrapRpc("admin_bootstrap_super_admin", { p_user_id: userId });
+      const { error } = await adminDb.rpc("admin_bootstrap_super_admin", { p_user_id: userId });
       if (error) throw new Error("Bootstrap admin identity could not be authorized.");
       identity = { userId, email };
     } catch (error) {
@@ -187,27 +157,14 @@ export async function POST(request: NextRequest) {
   }
 
   const role = identity ? await getAdminRoleForUser(identity.userId) : null;
-  if (!identity || !role) {
-    try {
-      await recordLoginAttempt(adminDb, { email_hash: emailHash, ip_hash: ipHash, success: false });
-    } catch {
+  if (!identity || !role || role.roleId !== "super_admin") {
+    const { error: attemptError } = await adminDb
+      .from("admin_login_attempts")
+      .insert({ email_hash: emailHash, ip_hash: ipHash, success: false });
+    if (attemptError) {
       return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin login protection is temporarily unavailable." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
     return NextResponse.json({ error: { code: "INVALID_CREDENTIALS", message: "Invalid credentials or administrator access has not been assigned." } }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  }
-
-  let mfaVerifiedAt: number | null = null;
-  try {
-    const factor = await getAdminMfaFactor(identity.userId);
-    if (role.requiresMfa && factor?.confirmedAt) {
-      if (!totp || !(await verifyAdminMfaCode(identity.userId, totp))) {
-        await recordLoginAttempt(adminDb, { email_hash: emailHash, ip_hash: ipHash, success: false });
-        return NextResponse.json({ error: { code: "MFA_CODE_REQUIRED", message: "Enter a valid authenticator app code." } }, { status: 401, headers: { "Cache-Control": "no-store" } });
-      }
-      mfaVerifiedAt = Date.now();
-    }
-  } catch {
-    return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin MFA verification is temporarily unavailable." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 
   let issued: Awaited<ReturnType<typeof issueAdminSession>>;
@@ -218,20 +175,24 @@ export async function POST(request: NextRequest) {
       email: identity.email,
       ipAddress: clientIp,
       userAgent,
-      mfaVerifiedAt,
     });
-    await recordLoginAttempt(adminDb, { email_hash: emailHash, ip_hash: ipHash, success: true });
-    await recordAdminAudit(adminDb, {
-      actor_user_id: identity.userId,
-      actor_role: role.roleId,
-      permission_used: "admin.dashboard.read",
-      action: "ADMIN_LOGIN",
-      target_type: "admin_session",
-      target_id: issued.sessionId,
-      after_summary: { ip_hash: ipHash, role_id: role.roleId, mfa_verified: Boolean(mfaVerifiedAt) },
-      reason: "Administrator authenticated successfully.",
-      result_status: "success",
-    });
+    const [attemptRes, auditRes] = await Promise.all([
+      adminDb.from("admin_login_attempts").insert({ email_hash: emailHash, ip_hash: ipHash, success: true }),
+      adminDb.from("admin_audit_logs").insert({
+        actor_user_id: identity.userId,
+        actor_role: role.roleId,
+        permission_used: "admin.dashboard.read",
+        action: "ADMIN_LOGIN",
+        target_type: "admin_session",
+        target_id: issued.sessionId,
+        after_summary: { ip_hash: ipHash, role_id: role.roleId },
+        reason: "Administrator authenticated successfully.",
+        result_status: "success",
+      }),
+    ]);
+    if (attemptRes.error || auditRes.error) {
+      throw new Error("Admin audit persistence failed.");
+    }
   } catch {
     return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin session or audit storage is temporarily unavailable." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
@@ -240,7 +201,6 @@ export async function POST(request: NextRequest) {
     authenticated: true,
     role: role.roleId,
     roleName: role.roleName,
-    requiresMfaSetup: role.requiresMfa && !mfaVerifiedAt,
     expiresAt: issued.expiresAt,
   }, { headers: { "Cache-Control": "no-store" } });
   response.cookies.set(ADMIN_COOKIE_NAME, issued.token, {
@@ -265,7 +225,7 @@ export async function DELETE(request: NextRequest) {
   if (session) {
     try {
       await revokeAdminSession(session.sessionId);
-      await recordAdminAudit(adminDb, {
+      const { error } = await adminDb.from("admin_audit_logs").insert({
         actor_user_id: session.userId,
         actor_role: session.roleId,
         permission_used: "admin.dashboard.read",
@@ -275,6 +235,7 @@ export async function DELETE(request: NextRequest) {
         reason: "Administrator signed out and revoked the session.",
         result_status: "success",
       });
+      if (error) throw error;
     } catch {
       return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin sign-out could not be recorded." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }

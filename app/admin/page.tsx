@@ -5,17 +5,6 @@ import { requireAdminPagePermission } from "@/lib/admin-auth";
 
 export const instant = false;
 
-interface AuditLogItem {
-  id: string;
-  actor_role?: string;
-  action: string;
-  target_type?: string;
-  target_id?: string;
-  reason?: string;
-  result_status?: string;
-  created_at: string;
-}
-
 export default async function AdminOverviewPage() {
   const actor = await requireAdminPagePermission("admin.dashboard.read");
   const supabase = createAdminClient();
@@ -50,7 +39,7 @@ export default async function AdminOverviewPage() {
     { label: "Public websites", result: publishedPages, detail: "Published snapshots with normal moderation status" },
     ...(activeSubscriptions ? [{ label: "Active subscriptions", result: activeSubscriptions, detail: "Subscription records with active status" }] : []),
   ];
-  const typedAuditLogs = (auditResult?.data || []) as unknown as AuditLogItem[];
+  const typedAuditLogs = auditResult?.data || [];
 
   return (
     <div className="space-y-6">

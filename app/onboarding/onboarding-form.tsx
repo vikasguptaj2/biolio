@@ -97,7 +97,7 @@ export function OnboardingForm({ name, preferredHandle }: { name: string; prefer
           {step === 1 && (
             <div className="space-y-5">
               <div>
-                <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+                <label htmlFor="onboarding-handle" className="block text-xs font-bold text-[#211b29] mb-1.5">
                   Public Handle
                 </label>
                 <div className="flex items-center rounded-lg border border-[#e5dcd1] bg-[#f4efe7] px-3 py-2.5">
@@ -105,6 +105,8 @@ export function OnboardingForm({ name, preferredHandle }: { name: string; prefer
                     /
                   </span>
                   <input
+                    id="onboarding-handle"
+                    name="handle"
                     type="text"
                     maxLength={30}
                     required
@@ -120,10 +122,12 @@ export function OnboardingForm({ name, preferredHandle }: { name: string; prefer
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+                <label htmlFor="onboarding-display-name" className="block text-xs font-bold text-[#211b29] mb-1.5">
                   Display / Brand Name
                 </label>
                 <input
+                  id="onboarding-display-name"
+                  name="displayName"
                   type="text"
                   required
                   maxLength={100}
@@ -135,10 +139,12 @@ export function OnboardingForm({ name, preferredHandle }: { name: string; prefer
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+                <label htmlFor="onboarding-creator-role" className="block text-xs font-bold text-[#211b29] mb-1.5">
                   Creator Role
                 </label>
                 <select
+                  id="onboarding-creator-role"
+                  name="creatorRole"
                   value={creatorRole}
                   onChange={(e) => setCreatorRole(e.target.value)}
                   className="w-full rounded-lg border border-[#e5dcd1] bg-[#f4efe7] px-3.5 py-2.5 text-xs text-[#211b29] focus:outline-none focus:border-[#f36b3f]"

@@ -4,29 +4,6 @@ import { requireAdminPagePermission } from "@/lib/admin-auth";
 import { WorkspaceStatusControl } from "@/components/admin/admin-controls";
 import { ExternalLink, Globe2, UserRound, Users } from "lucide-react";
 
-interface WorkspaceRow {
-  id: string;
-  owner_id: string;
-  name: string;
-  slug: string;
-  status: string;
-  created_at: string;
-}
-
-interface ProfileRow {
-  id: string;
-  email: string;
-  full_name: string | null;
-  account_status: string;
-}
-
-interface BioRow {
-  workspace_id: string;
-  handle: string;
-  is_published: boolean;
-  moderation_state: string;
-}
-
 export const instant = false;
 
 export default async function AdminWorkspacesPage() {
@@ -37,30 +14,26 @@ export default async function AdminWorkspacesPage() {
     .select("id,owner_id,name,slug,status,created_at")
     .order("created_at", { ascending: false })
     .limit(100);
-  const workspaces = (data || []) as unknown as WorkspaceRow[];
+  const workspaces = data || [];
   const ownerIds = [...new Set(workspaces.map((workspace) => workspace.owner_id))];
   const workspaceIds = workspaces.map((workspace) => workspace.id);
 
-  let profiles: ProfileRow[] = [];
-  let bios: BioRow[] = [];
+  let profiles: Array<{ id: string; email: string; full_name: string | null; account_status: string }> = [];
+  let bios: Array<{ workspace_id: string; handle: string; is_published: boolean; moderation_state: string }> = [];
   let relatedDataError = false;
   if (ownerIds.length) {
-    const profileQuery = adminDb.from("user_profiles" as never) as unknown as {
-      select: (columns: string) => {
-        in: (column: string, ids: string[]) => Promise<{ data: ProfileRow[] | null; error: unknown }>;
-      };
-    };
-    const result = await profileQuery.select("id,email,full_name,account_status").in("id", ownerIds);
+    const result = await adminDb
+      .from("user_profiles")
+      .select("id,email,full_name,account_status")
+      .in("id", ownerIds);
     profiles = result.data || [];
     relatedDataError ||= Boolean(result.error);
   }
   if (workspaceIds.length) {
-    const bioQuery = adminDb.from("bio_profiles" as never) as unknown as {
-      select: (columns: string) => {
-        in: (column: string, ids: string[]) => Promise<{ data: BioRow[] | null; error: unknown }>;
-      };
-    };
-    const result = await bioQuery.select("workspace_id,handle,is_published,moderation_state").in("workspace_id", workspaceIds);
+    const result = await adminDb
+      .from("bio_profiles")
+      .select("workspace_id,handle,is_published,moderation_state")
+      .in("workspace_id", workspaceIds);
     bios = result.data || [];
     relatedDataError ||= Boolean(result.error);
   }

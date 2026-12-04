@@ -1,36 +1,41 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   getVerifiedAdminSession,
+  resolveClientIp,
   updateAdminSessionStepUp,
-  verifyAdminMfaCode,
   verifyAdminReauthentication,
 } from "@/lib/admin-auth";
+import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
-import { checkAdminMfaRateLimit, recordAdminMfaAttempt } from "@/lib/server/admin/rate-limit";
+import { checkAdminStepUpRateLimit, recordAdminStepUpAttempt } from "@/lib/server/admin/rate-limit";
 
 export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
+    const clientIp = resolveClientIp(request.headers);
+    const env = getServerEnv();
+    if (env.ADMIN_IP_ALLOWLIST.length > 0 && !env.ADMIN_IP_ALLOWLIST.includes(clientIp)) {
+      return NextResponse.json({ error: "Client IP not allowed." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+
     const session = await getVerifiedAdminSession();
     if (!session) return NextResponse.json({ error: "Admin authentication is required." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-    const rate = await checkAdminMfaRateLimit(request, session);
+
+    const rate = await checkAdminStepUpRateLimit(request, session);
     if (!rate.allowed) return NextResponse.json({ error: "Too many step-up attempts. Try again in 15 minutes." }, { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(rate.retryAfterSeconds) } });
+
     const raw = await request.text();
     if (raw.length > 4_096) return NextResponse.json({ error: "Request is too large." }, { status: 413 });
-    const body = JSON.parse(raw || "{}") as { password?: unknown; totp?: unknown };
+    const body = JSON.parse(raw || "{}") as { password?: unknown };
     const password = typeof body.password === "string" ? body.password : "";
-    const totp = typeof body.totp === "string" ? body.totp : "";
     if (!password || password.length > 512 || !(await verifyAdminReauthentication(session.userId, session.email, password))) {
-      await recordAdminMfaAttempt(request, session, false, "/api/admin/step-up", "admin_step_up_failed");
+      await recordAdminStepUpAttempt(request, session, false, "/api/admin/step-up", "admin_step_up_failed");
       return NextResponse.json({ error: "Password verification failed." }, { status: 401, headers: { "Cache-Control": "no-store" } });
     }
-    if (session.requiresMfa && !(await verifyAdminMfaCode(session.userId, totp))) {
-      await recordAdminMfaAttempt(request, session, false, "/api/admin/step-up", "admin_step_up_failed");
-      return NextResponse.json({ error: "Enter a valid authenticator code before continuing." }, { status: 428, headers: { "Cache-Control": "no-store" } });
-    }
+
     const verifiedAt = Date.now();
-    await updateAdminSessionStepUp(session.sessionId, verifiedAt);
+    await updateAdminSessionStepUp(session.sessionId);
     const adminDb = createAdminClient();
     const { error } = await adminDb.from("admin_audit_logs").insert({
       actor_user_id: session.userId,
@@ -43,7 +48,7 @@ export async function POST(request: NextRequest) {
       result_status: "success",
     });
     if (error) return NextResponse.json({ error: "Step-up verification could not be recorded." }, { status: 503, headers: { "Cache-Control": "no-store" } });
-    await recordAdminMfaAttempt(request, session, true, "/api/admin/step-up");
+    await recordAdminStepUpAttempt(request, session, true, "/api/admin/step-up");
     return NextResponse.json({ verified: true, expiresAt: verifiedAt + 15 * 60 * 1000 }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Could not verify administrator step-up." }, { status: 500, headers: { "Cache-Control": "no-store" } });

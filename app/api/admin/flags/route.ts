@@ -15,8 +15,7 @@ export async function POST(request: NextRequest) {
     if (!/^[a-z][a-z0-9_.-]{2,100}$/.test(key) || typeof enabled !== "boolean" || reason.length < 5 || reason.length > 500) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Flag key, state, and an operational reason are required." } }, { status: 422, headers: { "Cache-Control": "no-store" } });
     }
-    const rpc = createAdminClient().rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
-    const { data, error } = await rpc("admin_set_feature_flag", {
+    const { data, error } = await createAdminClient().rpc("admin_set_feature_flag", {
       p_actor_user_id: actor.userId,
       p_actor_role_id: actor.roleId,
       p_flag_key: key,

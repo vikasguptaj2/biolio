@@ -10,33 +10,11 @@ import {
   verifySameOrigin,
 } from "@/lib/server/http/guard";
 
-interface PlanRow {
-  id: string;
-  version: number;
-  module: string;
-  is_active_for_sale: boolean;
-  price_annual_minor: number;
-  price_monthly_minor: number;
-  currency: string;
-  effective_from: string;
-}
-
 interface CouponReserveResult {
   valid: boolean;
   redemption_id?: string;
   final_amount_minor?: number;
   message?: string;
-}
-
-interface CheckoutRow {
-  id: string;
-  workspace_id: string;
-  user_id: string;
-  amount_minor: number;
-  currency: string;
-  razorpay_order_id: string | null;
-  status: string;
-  request_fingerprint: string | null;
 }
 
 function jsonError(code: string, message: string, status: number) {
@@ -113,21 +91,9 @@ export async function POST(request: NextRequest) {
     const requestFingerprint = crypto.createHash("sha256")
       .update([planId, planVersion, billingInterval, rawCoupon].join("\u0000"))
       .digest("hex");
-    const checkouts = db.from("checkout_sessions" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string) => {
-          eq: (column2: string, value2: string) => {
-            maybeSingle: () => Promise<{ data: CheckoutRow | null; error: unknown }>;
-          };
-        };
-      };
-      insert: (row: Record<string, unknown>) => Promise<{ error: { code?: string } | null }>;
-      update: (row: Record<string, unknown>) => {
-        eq: (column: string, value: string) => Promise<{ error: unknown }>;
-      };
-    };
 
-    const { data: previous, error: previousError } = await checkouts
+    const { data: previous, error: previousError } = await db
+      .from("checkout_sessions")
       .select("id, workspace_id, user_id, amount_minor, currency, razorpay_order_id, status, request_fingerprint")
       .eq("idempotency_key", requestKey)
       .eq("workspace_id", ctx.workspaceId)
@@ -171,8 +137,8 @@ export async function POST(request: NextRequest) {
 
     // Keep one unresolved provider order per workspace so a creator cannot
     // accidentally pay for multiple plans in overlapping checkout modals.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: openCheckout, error: openCheckoutError } = await (db.from("checkout_sessions" as never) as any)
+    const { data: openCheckout, error: openCheckoutError } = await db
+      .from("checkout_sessions")
       .select("id")
       .eq("workspace_id", ctx.workspaceId)
       .eq("status", "pending")
@@ -184,16 +150,8 @@ export async function POST(request: NextRequest) {
       return jsonError("PENDING_CHECKOUT_EXISTS", "Complete or wait for the existing payment attempt before starting another checkout.", 409);
     }
 
-    const planQuery = db.from("billing_plans" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string | number) => {
-          eq: (column2: string, value2: string | number) => {
-            maybeSingle: () => Promise<{ data: PlanRow | null; error: unknown }>;
-          };
-        };
-      };
-    };
-    const { data: plan, error: planError } = await planQuery
+    const { data: plan, error: planError } = await db
+      .from("billing_plans")
       .select("id, version, module, is_active_for_sale, price_annual_minor, price_monthly_minor, currency, effective_from")
       .eq("id", planId)
       .eq("version", planVersion)
@@ -216,23 +174,21 @@ export async function POST(request: NextRequest) {
     let redemptionId: string | null = null;
 
     if (rawCoupon) {
-      const { data: reserve, error: reserveError } = await (db.rpc as unknown as (
-        name: string,
-        args: Record<string, unknown>
-      ) => Promise<{ data: CouponReserveResult | null; error: unknown }>) (
-        "reserve_coupon_for_checkout",
-        {
-          p_workspace_id: ctx.workspaceId,
-          p_user_id: ctx.userId,
-          p_user_email: ctx.userEmail,
-          p_raw_code: hashCouponCode(rawCoupon),
-          p_plan_id: plan.id,
-          p_plan_version: plan.version,
-          p_billing_interval: billingInterval,
-          p_subtotal_minor: baseMinor,
-          p_idempotency_key: requestKey,
-        }
-      );
+      const { data: reserveData, error: reserveError } = await db.rpc("reserve_coupon_for_checkout", {
+        p_workspace_id: ctx.workspaceId,
+        p_user_id: ctx.userId,
+        p_user_email: ctx.userEmail,
+        p_raw_code: hashCouponCode(rawCoupon),
+        p_plan_id: plan.id,
+        p_plan_version: plan.version,
+        p_billing_interval: billingInterval,
+        p_subtotal_minor: baseMinor,
+        p_idempotency_key: requestKey,
+      });
+      const reserve =
+        reserveData && typeof reserveData === "object" && !Array.isArray(reserveData)
+          ? (reserveData as unknown as CouponReserveResult)
+          : null;
       if (reserveError || !reserve?.valid) {
         return jsonError("COUPON_INVALID", reserve?.message || "Coupon is invalid or unavailable.", 422);
       }
@@ -242,14 +198,12 @@ export async function POST(request: NextRequest) {
 
     if (!Number.isSafeInteger(finalMinor) || finalMinor < 1 || finalMinor > baseMinor) {
       if (redemptionId) {
-        await (db.rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<unknown>)(
-          "release_coupon_reservation", { p_redemption_id: redemptionId }
-        );
+        await db.rpc("release_coupon_reservation", { p_redemption_id: redemptionId });
       }
       return jsonError("VALIDATION_ERROR", "The final checkout amount is invalid.", 422);
     }
 
-    const { error: insertError } = await checkouts.insert({
+    const { error: insertError } = await db.from("checkout_sessions").insert({
       id: checkoutSessionId,
       workspace_id: ctx.workspaceId,
       user_id: ctx.userId,
@@ -285,14 +239,9 @@ export async function POST(request: NextRequest) {
         cache: "no-store",
       });
       if (!response.ok) {
-        await checkouts.update({ status: "failed" }).eq("id", checkoutSessionId);
+        await db.from("checkout_sessions").update({ status: "failed" }).eq("id", checkoutSessionId);
         if (redemptionId) {
-          const { error: releaseError } = await (db.rpc as unknown as (
-            name: string,
-            args: Record<string, unknown>
-          ) => Promise<{ error: unknown }>) (
-            "release_coupon_reservation", { p_redemption_id: redemptionId }
-          );
+          const { error: releaseError } = await db.rpc("release_coupon_reservation", { p_redemption_id: redemptionId });
           if (releaseError) return jsonError("INTERNAL_ERROR", "Checkout failed and coupon cleanup needs reconciliation.", 500);
         }
         return jsonError("PAYMENT_PROVIDER_ERROR", "Razorpay rejected this checkout. No payment was started.", 502);
@@ -306,11 +255,9 @@ export async function POST(request: NextRequest) {
       }
       const responseOrder = result as { amount?: unknown; currency?: unknown; receipt?: unknown };
       if (responseOrder.amount !== finalMinor || responseOrder.currency !== plan.currency || responseOrder.receipt !== receipt) {
-        await checkouts.update({ status: "failed", razorpay_order_id: orderId }).eq("id", checkoutSessionId);
+        await db.from("checkout_sessions").update({ status: "failed", razorpay_order_id: orderId }).eq("id", checkoutSessionId);
         if (redemptionId) {
-          await (db.rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<unknown>)(
-            "release_coupon_reservation", { p_redemption_id: redemptionId }
-          );
+          await db.rpc("release_coupon_reservation", { p_redemption_id: redemptionId });
         }
         return jsonError("PAYMENT_PROVIDER_ERROR", "Razorpay order details did not match the approved checkout amount.", 502);
       }
@@ -328,7 +275,8 @@ export async function POST(request: NextRequest) {
       }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
 
-    const { error: orderSaveError } = await checkouts
+    const { error: orderSaveError } = await db
+      .from("checkout_sessions")
       .update({ razorpay_order_id: orderId })
       .eq("id", checkoutSessionId);
     if (orderSaveError) {

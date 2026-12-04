@@ -42,8 +42,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const db = createAdminClient() as any;
+  const db = createAdminClient();
   const nowIso = new Date().toISOString();
   const thirtyDaysAgoIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const ninetyDaysAgoIso = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
@@ -52,49 +51,33 @@ export async function GET(request: NextRequest) {
   const results: Record<string, number | string> = {};
 
   // 1. Purge Instagram webhook events where retention has expired
-  try {
-    const { count } = await db
-      .from("instagram_webhook_events")
-      .delete({ count: "exact" })
-      .lte("retention_expires_at", nowIso);
-    results.purged_webhook_events = count ?? 0;
-  } catch {
-    results.purged_webhook_events = "skipped_or_not_migrated";
-  }
+  const webhookPurge = await db
+    .from("instagram_webhook_events")
+    .delete({ count: "exact" })
+    .lte("retention_expires_at", nowIso);
+  results.purged_webhook_events = webhookPurge.error ? "skipped_or_not_migrated" : (webhookPurge.count ?? 0);
 
   // 2. Purge raw analytics events older than 90 days
-  try {
-    const { count } = await db
-      .from("analytics_events")
-      .delete({ count: "exact" })
-      .lte("occurred_at", ninetyDaysAgoIso);
-    results.purged_analytics_events = count ?? 0;
-  } catch {
-    results.purged_analytics_events = "skipped_or_not_migrated";
-  }
+  const analyticsPurge = await db
+    .from("analytics_events")
+    .delete({ count: "exact" })
+    .lte("occurred_at", ninetyDaysAgoIso);
+  results.purged_analytics_events = analyticsPurge.error ? "skipped_or_not_migrated" : (analyticsPurge.count ?? 0);
 
   // 3. Purge admin login attempts older than 30 days
-  try {
-    const { count } = await db
-      .from("admin_login_attempts" as never)
-      .delete({ count: "exact" })
-      .lte("attempted_at", thirtyDaysAgoIso);
-    results.purged_login_attempts = count ?? 0;
-  } catch {
-    results.purged_login_attempts = "skipped_or_not_migrated";
-  }
+  const loginAttemptsPurge = await db
+    .from("admin_login_attempts")
+    .delete({ count: "exact" })
+    .lte("attempted_at", thirtyDaysAgoIso);
+  results.purged_login_attempts = loginAttemptsPurge.error ? "skipped_or_not_migrated" : (loginAttemptsPurge.count ?? 0);
 
   // 4. Purge stale uncompleted checkout sessions older than 7 days
-  try {
-    const { count } = await db
-      .from("checkout_sessions")
-      .delete({ count: "exact" })
-      .eq("status", "pending")
-      .lte("created_at", sevenDaysAgoIso);
-    results.purged_stale_checkouts = count ?? 0;
-  } catch {
-    results.purged_stale_checkouts = "skipped_or_not_migrated";
-  }
+  const checkoutPurge = await db
+    .from("checkout_sessions")
+    .delete({ count: "exact" })
+    .eq("status", "pending")
+    .lte("created_at", sevenDaysAgoIso);
+  results.purged_stale_checkouts = checkoutPurge.error ? "skipped_or_not_migrated" : (checkoutPurge.count ?? 0);
 
   return NextResponse.json({
     ok: true,

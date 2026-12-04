@@ -18,18 +18,17 @@ export async function POST(request: NextRequest) {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({ minRole: "owner" });
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
 
     const [
-      { data: profile },
-      { data: bioProfile },
-      { data: links },
-      { data: gallery },
-      { data: blogPosts },
-      { data: inquiries },
-      { data: rules },
-      { data: subscriptions },
+      profileResult,
+      bioProfileResult,
+      linksResult,
+      galleryResult,
+      blogPostsResult,
+      inquiriesResult,
+      rulesResult,
+      subscriptionsResult,
     ] = await Promise.all([
       db.from("user_profiles").select("*").eq("id", ctx.userId).maybeSingle(),
       db.from("bio_profiles").select("*").eq("workspace_id", ctx.workspaceId).maybeSingle(),
@@ -38,8 +37,32 @@ export async function POST(request: NextRequest) {
       db.from("bio_blog_posts").select("*").eq("workspace_id", ctx.workspaceId),
       db.from("bio_contact_submissions").select("*").eq("workspace_id", ctx.workspaceId),
       db.from("automation_rules").select("*").eq("workspace_id", ctx.workspaceId),
-      db.from("workspace_subscriptions").select("*").eq("workspace_id", ctx.workspaceId),
+      db.from("subscriptions").select("*").eq("workspace_id", ctx.workspaceId),
     ]);
+
+    if (
+      [
+        profileResult,
+        bioProfileResult,
+        linksResult,
+        galleryResult,
+        blogPostsResult,
+        inquiriesResult,
+        rulesResult,
+        subscriptionsResult,
+      ].some((result) => result.error)
+    ) {
+      throw new Error("Could not generate DPDP data export.");
+    }
+
+    const profile = profileResult.data;
+    const bioProfile = bioProfileResult.data;
+    const links = linksResult.data;
+    const gallery = galleryResult.data;
+    const blogPosts = blogPostsResult.data;
+    const inquiries = inquiriesResult.data;
+    const rules = rulesResult.data;
+    const subscriptions = subscriptionsResult.data;
 
     const exportBundle = {
       export_version: "1.0",

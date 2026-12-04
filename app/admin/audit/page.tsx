@@ -2,10 +2,6 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdminPagePermission } from "@/lib/admin-auth";
 import { FileSearch, ShieldAlert } from "lucide-react";
 
-interface AuditRow { id: string; actor_user_id: string | null; actor_role: string | null; permission_used: string | null; action: string; target_type: string | null; target_id: string | null; reason: string | null; result_status: string | null; created_at: string }
-interface SecurityRow { id: string; event_type: string; actor_user_id: string | null; endpoint: string | null; severity: string; created_at: string }
-interface LoginRow { id: string; email_hash: string; ip_hash: string; success: boolean; attempted_at: string }
-
 export const instant = false;
 
 export default async function AdminAuditPage() {
@@ -16,9 +12,9 @@ export default async function AdminAuditPage() {
     adminDb.from("security_events").select("id,event_type,actor_user_id,endpoint,severity,created_at").order("created_at", { ascending: false }).limit(50),
     adminDb.from("admin_login_attempts").select("id,email_hash,ip_hash,success,attempted_at").order("attempted_at", { ascending: false }).limit(50),
   ]);
-  const auditRows = (auditResult.data || []) as unknown as AuditRow[];
-  const securityRows = (securityResult.data || []) as unknown as SecurityRow[];
-  const loginRows = (loginResult.data || []) as unknown as LoginRow[];
+  const auditRows = auditResult.data || [];
+  const securityRows = securityResult.data || [];
+  const loginRows = loginResult.data || [];
 
   return <div className="mx-auto max-w-7xl space-y-6">
     <header><div className="mb-2 inline-flex items-center gap-2 text-[9px] font-bold uppercase tracking-[1.8px] text-[#f36b3f]"><FileSearch className="h-3.5 w-3.5" />ADMIN GOVERNANCE</div><h1 className="font-editorial text-3xl font-semibold text-[#211b29]">Audit &amp; security history</h1><p className="mt-1 text-xs text-[#7c727e]">Recent privileged actions, security events, and administrator authentication attempts from the live database.</p></header>

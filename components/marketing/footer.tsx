@@ -75,16 +75,6 @@ export function MarketingFooter() {
                   Refund &amp; Cancellation Policy
                 </Link>
               </li>
-              <li>
-                <a
-                  href="https://ainjrwbmsndsypbblqqo.supabase.co"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:text-[#ff946f] transition-colors"
-                >
-                  PostgreSQL 17 Status
-                </a>
-              </li>
             </ul>
           </div>
 

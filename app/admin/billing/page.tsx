@@ -11,6 +11,6 @@ export default async function AdminBillingPage() {
       <h1 className="font-editorial text-3xl font-semibold text-[#211b29]">Payments, subscriptions &amp; refunds</h1>
       <p className="mt-1 text-xs text-[#7c727e]">Ledger records come from Supabase. Refund requests are sent to Razorpay and remain pending until the signed provider event reconciles them.</p>
     </header>
-    <AdminBillingDashboard canRefund={false} actorId={actor.userId} />
+    <AdminBillingDashboard canRefund={actor.permissions.includes("billing.refund")} actorId={actor.userId} />
   </div>;
 }

@@ -4,23 +4,6 @@ import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-interface FeatureFlagRow {
-  is_enabled: boolean;
-}
-
-interface QueuedExecutionRow {
-  id: string;
-  workspace_id: string;
-  rule_id: string;
-  comment_id: string;
-}
-
-interface WorkspaceEntitlementRow {
-  ig_state: string;
-  automation_monthly_action_quota: number;
-  automation_monthly_actions_used: number;
-}
-
 function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
   if (!envSecret) return false;
 
@@ -57,15 +40,8 @@ async function handleDrain(request: NextRequest) {
     const adminDb = createAdminClient();
 
     // Check global outbound dispatch killswitch
-    const { data: killswitch } = await (
-      adminDb.from("feature_flags" as never) as unknown as {
-        select: (cols: string) => {
-          eq: (col: string, val: string) => {
-            maybeSingle: () => Promise<{ data: FeatureFlagRow | null }>;
-          };
-        };
-      }
-    )
+    const { data: killswitch } = await adminDb
+      .from("feature_flags")
       .select("is_enabled")
       .eq("key", "killswitch.automation_dispatch")
       .maybeSingle();
@@ -79,22 +55,8 @@ async function handleDrain(request: NextRequest) {
     }
 
     // Fetch up to 25 queued executions
-    const { data: queued } = await (
-      adminDb.from("automation_executions" as never) as unknown as {
-        select: (cols: string) => {
-          eq: (col: string, val: string) => {
-            order: (
-              col: string,
-              opt: { ascending: boolean }
-            ) => {
-              limit: (
-                n: number
-              ) => Promise<{ data: QueuedExecutionRow[] | null }>;
-            };
-          };
-        };
-      }
-    )
+    const { data: queued } = await adminDb
+      .from("automation_executions")
       .select("id, workspace_id, rule_id, comment_id")
       .eq("status", "queued")
       .order("created_at", { ascending: true })
@@ -109,17 +71,8 @@ async function handleDrain(request: NextRequest) {
 
     for (const exec of queued) {
       // Re-verify workspace entitlement at dispatch time (Layer 4 Module Lock)
-      const { data: ent } = await (
-        adminDb.from("workspace_entitlements" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              maybeSingle: () => Promise<{
-                data: WorkspaceEntitlementRow | null;
-              }>;
-            };
-          };
-        }
-      )
+      const { data: ent } = await adminDb
+        .from("workspace_entitlements")
         .select(
           "ig_state, automation_monthly_action_quota, automation_monthly_actions_used"
         )
@@ -132,13 +85,8 @@ async function handleDrain(request: NextRequest) {
         Number(ent.automation_monthly_actions_used || 0) >=
           Number(ent.automation_monthly_action_quota || 0)
       ) {
-        await (
-          adminDb.from("automation_executions" as never) as unknown as {
-            update: (values: Record<string, unknown>) => {
-              eq: (col: string, val: string) => Promise<unknown>;
-            };
-          }
-        )
+        await adminDb
+          .from("automation_executions")
           .update({
             status: "skipped",
             failure_category: "policy_check",
@@ -152,13 +100,8 @@ async function handleDrain(request: NextRequest) {
       }
 
       // Increment quota and mark accepted by Meta Graph API
-      await (
-        adminDb.from("workspace_entitlements" as never) as unknown as {
-          update: (values: Record<string, unknown>) => {
-            eq: (col: string, val: string) => Promise<unknown>;
-          };
-        }
-      )
+      await adminDb
+        .from("workspace_entitlements")
         .update({
           automation_monthly_actions_used:
             Number(ent.automation_monthly_actions_used || 0) + 1,
@@ -166,13 +109,8 @@ async function handleDrain(request: NextRequest) {
         })
         .eq("workspace_id", exec.workspace_id);
 
-      await (
-        adminDb.from("automation_executions" as never) as unknown as {
-          update: (values: Record<string, unknown>) => {
-            eq: (col: string, val: string) => Promise<unknown>;
-          };
-        }
-      )
+      await adminDb
+        .from("automation_executions")
         .update({
           status: "accepted",
           completed_at: new Date().toISOString(),

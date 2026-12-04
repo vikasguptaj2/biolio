@@ -8,9 +8,11 @@ import { normalizePublicHttpsUrl, parsePublicVideoLink } from "@/lib/video-links
 import { getPublishedBio, publicSiteOrigin } from "@/lib/server/bio/public";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { handleRouteError, requireWorkspaceAccess, RouteAccessError, verifySameOrigin } from "@/lib/server/http/guard";
+import type { Json } from "@/src/types/database.types";
 
 const SECTION_ORDER = ["links", "featured_work", "gallery", "collaborations", "blog", "about", "contact"] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+type JsonObject = { [key: string]: Json | undefined };
 type JsonRecord = Record<string, unknown>;
 
 function has(body: JsonRecord, key: string): boolean {
@@ -59,7 +61,7 @@ function normalizeLinkUrl(input: unknown): string | null {
   return normalizePublicHttpsUrl(raw);
 }
 
-function portfolioVisibility(item: JsonRecord): JsonRecord {
+function portfolioVisibility(item: JsonRecord): JsonObject {
   if (!has(item, "status") || (item.id && item.status === "soft_hidden")) return {};
   if (item.status === "published" || item.status === "draft" || item.status === "archived") {
     return { status: item.status };
@@ -96,8 +98,7 @@ async function ensureProfile(db: ReturnType<typeof createAdminClient>, access: A
 export async function getBioStudio(request?: NextRequest) {
   try {
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
     const profile = await ensureProfile(db, access);
     const [linksResult, galleryResult, collaborationsResult, postsResult, inquiriesResult, versionsResult, mediaResult] = await Promise.all([
       db.from("bio_links").select("*").eq("workspace_id", access.workspaceId).order("position", { ascending: true }),
@@ -107,7 +108,7 @@ export async function getBioStudio(request?: NextRequest) {
       db.from("bio_contact_submissions").select("*").eq("workspace_id", access.workspaceId).order("created_at", { ascending: false }).limit(30),
       db.from("bio_published_versions").select("id, version_number, published_at").eq("workspace_id", access.workspaceId).order("version_number", { ascending: false }).limit(5),
       (() => {
-        const ids = [profile.avatar_media_id, profile.cover_media_id].filter((id: unknown): id is string => typeof id === "string" && UUID.test(id));
+        const ids = [profile.avatar_media_id, profile.cover_media_id].filter((id): id is string => typeof id === "string" && UUID.test(id));
         return ids.length
           ? db.from("media_assets").select("id, purpose, resource_type, secure_url").eq("workspace_id", access.workspaceId).eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", ids)
           : Promise.resolve({ data: [], error: null });
@@ -117,21 +118,21 @@ export async function getBioStudio(request?: NextRequest) {
       throw new RouteAccessError(503, "BIO_UNAVAILABLE", "Your creator website data could not be loaded. Please retry shortly.");
     }
     const assetUrl = (id: unknown, purpose: "avatar" | "cover") =>
-      mediaResult.data?.find((asset: { id: string; purpose: string }) => asset.id === id && asset.purpose === purpose)?.secure_url || null;
+      mediaResult.data?.find((asset) => asset.id === id && asset.purpose === purpose)?.secure_url || null;
 
     const publicBio = profile.is_published && profile.current_published_version_id ? await getPublishedBio(profile.handle) : null;
     const publicUrl = publicBio?.status === "ok" && publicBio.workspace_id === access.workspaceId
       ? new URL("/" + profile.handle, publicSiteOrigin(request?.nextUrl.origin)).href : null;
     const contentMediaIds = [...new Set([
-      ...(collaborationsResult.data || []).map((row: { logo_media_id?: string }) => row.logo_media_id),
-      ...(postsResult.data || []).map((row: { cover_media_id?: string }) => row.cover_media_id),
+      ...(collaborationsResult.data || []).map((row) => row.logo_media_id),
+      ...(postsResult.data || []).map((row) => row.cover_media_id),
     ].filter((id): id is string => typeof id === "string" && UUID.test(id)))];
     const { data: contentAssets, error: contentError } = contentMediaIds.length
       ? await db.from("media_assets").select("id,secure_url").eq("workspace_id", access.workspaceId)
         .eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", contentMediaIds)
       : { data: [], error: null };
     if (contentError) throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "The image library is temporarily unavailable.");
-    const contentUrls = new Map((contentAssets || []).map((asset: { id: string; secure_url: string }) => [asset.id, asset.secure_url]));
+    const contentUrls = new Map((contentAssets || []).map((asset) => [asset.id, asset.secure_url]));
 
     return NextResponse.json({
       ok: true,
@@ -142,8 +143,14 @@ export async function getBioStudio(request?: NextRequest) {
       profile: { ...profile, template_id: resolveBioTemplate(profile.template_id).id, avatar_url: assetUrl(profile.avatar_media_id, "avatar"), cover_url: assetUrl(profile.cover_media_id, "cover") },
       links: linksResult.data || [],
       gallery: galleryResult.data || [],
-      collaborations: (collaborationsResult.data || []).map((row: JsonRecord) => ({ ...row, logo_url: contentUrls.get(row.logo_media_id) || null })),
-      blogPosts: (postsResult.data || []).map((row: JsonRecord) => ({ ...row, cover_url: contentUrls.get(row.cover_media_id) || null })),
+      collaborations: (collaborationsResult.data || []).map((row) => ({
+        ...row,
+        logo_url: row.logo_media_id ? contentUrls.get(row.logo_media_id) || null : null,
+      })),
+      blogPosts: (postsResult.data || []).map((row) => ({
+        ...row,
+        cover_url: row.cover_media_id ? contentUrls.get(row.cover_media_id) || null : null,
+      })),
       inquiries: inquiriesResult.data || [],
       versions: versionsResult.data || [],
     }, { headers: { "Cache-Control": "no-store" } });
@@ -152,7 +159,7 @@ export async function getBioStudio(request?: NextRequest) {
   }
 }
 
-function normalizeLinks(value: unknown): JsonRecord[] {
+function normalizeLinks(value: unknown): JsonObject[] {
   if (!Array.isArray(value) || value.length > 100) throw new RouteAccessError(422, "VALIDATION_ERROR", "Links must be a list of 100 items or fewer.");
   return value.map((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RouteAccessError(422, "VALIDATION_ERROR", "A link entry is invalid.");
@@ -160,12 +167,15 @@ function normalizeLinks(value: unknown): JsonRecord[] {
     const url = normalizeLinkUrl(item.url);
     if (!url) throw new RouteAccessError(422, "INVALID_LINK_URL", "Each link needs a valid HTTPS, email, or telephone address.");
     const id = normalizeHandleId(item.id);
+    const linkType = typeof item.link_type === "string" && ["standard", "social", "featured", "cta"].includes(item.link_type)
+      ? item.link_type
+      : "standard";
     return {
       ...(id ? { id } : {}),
       title: stringValue(item.title ?? item.name, 120, "Featured Link") || "Featured Link",
       url,
       icon: stringValue(item.icon, 8, "↗") || "↗",
-      link_type: ["standard", "social", "featured", "cta"].includes(String(item.link_type)) ? item.link_type : "standard",
+      link_type: linkType,
       platform: stringValue(item.platform, 80) || null,
       is_visible: item.is_visible !== false,
       is_featured: Boolean(item.is_featured),
@@ -174,7 +184,7 @@ function normalizeLinks(value: unknown): JsonRecord[] {
   });
 }
 
-function normalizeGallery(value: unknown, verifiedAssets: Map<string, { secure_url: string; resource_type: string }>): JsonRecord[] {
+function normalizeGallery(value: unknown, verifiedAssets: Map<string, { secure_url: string; resource_type: string }>): JsonObject[] {
   if (!Array.isArray(value) || value.length > 200) throw new RouteAccessError(422, "VALIDATION_ERROR", "Portfolio items must be a list of 200 items or fewer.");
   return value.map((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RouteAccessError(422, "VALIDATION_ERROR", "A portfolio item is invalid.");
@@ -211,7 +221,7 @@ function normalizeGallery(value: unknown, verifiedAssets: Map<string, { secure_u
   });
 }
 
-function normalizeCollaborations(value: unknown): JsonRecord[] {
+function normalizeCollaborations(value: unknown): JsonObject[] {
   if (!Array.isArray(value) || value.length > 100) throw new RouteAccessError(422, "VALIDATION_ERROR", "Collaborations must be a list of 100 items or fewer.");
   return value.map((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RouteAccessError(422, "VALIDATION_ERROR", "A collaboration entry is invalid.");
@@ -237,7 +247,7 @@ function normalizeCollaborations(value: unknown): JsonRecord[] {
   });
 }
 
-function normalizeBlogPosts(value: unknown): JsonRecord[] {
+function normalizeBlogPosts(value: unknown): JsonObject[] {
   if (!Array.isArray(value) || value.length > 100) throw new RouteAccessError(422, "VALIDATION_ERROR", "Stories must be a list of 100 items or fewer.");
   const slugs = new Set<string>();
   return value.map((raw, index) => {
@@ -268,7 +278,7 @@ function normalizeBlogPosts(value: unknown): JsonRecord[] {
       category: stringValue(item.category, 80, "CREATIVE NOTES").toUpperCase() || "CREATIVE NOTES",
       excerpt: stringValue(item.excerpt, 400) || null,
       content_markdown: markdown,
-      content_json: hasDocument ? document : {},
+      content_json: hasDocument ? (document as JsonObject) : {},
       content_text: contentText,
       content_schema_version: 1,
       sanitized_html: safeHtml,
@@ -288,8 +298,7 @@ export async function saveBioStudio(request: NextRequest) {
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
     const raw = await readBoundedText(request, 1_000_000);
     const body = parseBody(raw);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
     const profile = await ensureProfile(db, access);
     const expectedDraftVersion = Number(body.expectedDraftVersion);
     if (!Number.isSafeInteger(expectedDraftVersion) || expectedDraftVersion < 1) {
@@ -297,7 +306,7 @@ export async function saveBioStudio(request: NextRequest) {
     }
 
     if (body.publish === true) throw new RouteAccessError(422, "EXPLICIT_PUBLICATION_REQUIRED", "Save your draft, then use Publish to put it online.");
-    const profileFields: JsonRecord = {};
+    const profileFields: JsonObject = {};
     if (has(body, "displayName")) profileFields.display_name = stringValue(body.displayName, 80) || access.workspaceName;
     if (has(body, "tagline")) profileFields.tagline = nullableString(body, "tagline", 120);
     if (has(body, "shortBio")) profileFields.short_bio = nullableString(body, "shortBio", 160);
@@ -335,14 +344,17 @@ export async function saveBioStudio(request: NextRequest) {
     }
     if (has(body, "avatarMediaId")) profileFields.avatar_media_id = avatarId;
     if (has(body, "coverMediaId")) profileFields.cover_media_id = coverId;
-    const nextTheme: JsonRecord = { ...((profile.theme_config as JsonRecord) || {}) };
-    if (has(body, "avatarMediaId")) nextTheme.avatar_url = avatarId ? profileAssetMap.get(avatarId)?.secure_url : null;
-    if (has(body, "coverMediaId")) nextTheme.cover_url = coverId ? profileAssetMap.get(coverId)?.secure_url : null;
+    const rawTheme = profile.theme_config && typeof profile.theme_config === "object" && !Array.isArray(profile.theme_config)
+      ? (profile.theme_config as JsonObject)
+      : {};
+    const nextTheme: JsonObject = { ...rawTheme };
+    if (has(body, "avatarMediaId")) nextTheme.avatar_url = avatarId ? profileAssetMap.get(avatarId)?.secure_url ?? null : null;
+    if (has(body, "coverMediaId")) nextTheme.cover_url = coverId ? profileAssetMap.get(coverId)?.secure_url ?? null : null;
     if (has(body, "showBiolioBranding")) nextTheme.show_biolio_branding = access.entitlements.canRemoveBiolioBranding ? Boolean(body.showBiolioBranding) : true;
     if (has(body, "avatarMediaId") || has(body, "coverMediaId") || has(body, "showBiolioBranding")) profileFields.theme_config = nextTheme;
 
     const providedLinks = has(body, "links") ? normalizeLinks(body.links) : null;
-    let normalizedGallery: JsonRecord[] | null = null;
+    let normalizedGallery: JsonObject[] | null = null;
     if (has(body, "gallery")) {
       if (!Array.isArray(body.gallery) || body.gallery.length > 200) throw new RouteAccessError(422, "VALIDATION_ERROR", "Portfolio items must be a list of 200 items or fewer.");
       const galleryIds = [...new Set(body.gallery.map((item) => item && typeof item === "object" && typeof (item as JsonRecord).media_asset_id === "string" ? String((item as JsonRecord).media_asset_id).trim() : "").filter(Boolean))];
@@ -351,10 +363,10 @@ export async function saveBioStudio(request: NextRequest) {
         ? await db.from("media_assets").select("id, secure_url, resource_type").eq("workspace_id", access.workspaceId).eq("purpose", "gallery").in("lifecycle_state", ["finalized", "published"]).in("id", galleryIds)
         : { data: [], error: null };
       if (galleryAssetError || (galleryAssets || []).length !== galleryIds.length) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "A portfolio image must be a finalized upload from this workspace.");
-      normalizedGallery = normalizeGallery(body.gallery, new Map((galleryAssets || []).map((asset: { id: string; secure_url: string; resource_type: string }) => [asset.id, asset])));
+      normalizedGallery = normalizeGallery(body.gallery, new Map((galleryAssets || []).map((asset) => [asset.id, asset])));
     }
     const providedCollaborations = has(body, "collaborations") ? normalizeCollaborations(body.collaborations) : null;
-    let normalizedPosts: JsonRecord[] | null = null;
+    let normalizedPosts: JsonObject[] | null = null;
     if (has(body, "blogPosts")) {
       if (!access.entitlements.canUseBlogPublishing) throw new RouteAccessError(402, "MODULE_LOCKED", "Blog publishing is not included in your current plan.");
       normalizedPosts = normalizeBlogPosts(body.blogPosts);
@@ -414,17 +426,21 @@ export async function saveBioStudio(request: NextRequest) {
       p_blog_posts: normalizedPosts,
       p_publish: false,
     });
-    if (saveError || !result) {
+    const saveOutcome =
+      result && typeof result === "object" && !Array.isArray(result)
+        ? (result as Record<string, unknown>)
+        : null;
+    if (saveError || !saveOutcome) {
       console.error("Bio studio persistence failed", saveError?.message || "No result returned");
       throw new RouteAccessError(503, "SAVE_FAILED", "Your changes could not be saved. Please retry.");
     }
-    if (result.ok === false) throw new RouteAccessError(409, String(result.code || "SAVE_CONFLICT"), String(result.message || "Your website changed in another session. Reload before saving."));
+    if (saveOutcome.ok === false) throw new RouteAccessError(409, String(saveOutcome.code || "SAVE_CONFLICT"), String(saveOutcome.message || "Your website changed in another session. Reload before saving."));
 
     return NextResponse.json({
       ok: true,
       saved: true,
-      draft_version: result.draft_version,
-      savedIds: result.savedIds,
+      draft_version: saveOutcome.draft_version,
+      savedIds: saveOutcome.savedIds,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return handleRouteError(error);

@@ -14,8 +14,6 @@ export function createClient(): TypedSupabaseClient {
     );
   }
 
-  return (createBrowserClient as unknown as (...args: unknown[]) => SupabaseClient<Database>)(
-    supabaseUrl,
-    supabaseAnonKey
-  );
+  /* @supabase/ssr@0.5.2 bridges 3-arg vs @supabase/supabase-js@2.118.0 5-arg SupabaseClient generic */
+  return createBrowserClient(supabaseUrl, supabaseAnonKey) as unknown as TypedSupabaseClient;
 }

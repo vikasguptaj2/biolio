@@ -97,6 +97,44 @@ export type Database = {
         }
         Relationships: []
       }
+      admin_mfa_factors: {
+        Row: {
+          confirmed_at: string | null
+          created_at: string
+          secret_ciphertext: string
+          secret_iv: string
+          secret_tag: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          confirmed_at?: string | null
+          created_at?: string
+          secret_ciphertext: string
+          secret_iv: string
+          secret_tag: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          confirmed_at?: string | null
+          created_at?: string
+          secret_ciphertext?: string
+          secret_iv?: string
+          secret_tag?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "admin_mfa_factors_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "user_profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       admin_permission_definitions: {
         Row: {
           category: string
@@ -174,42 +212,69 @@ export type Database = {
       }
       admin_sessions: {
         Row: {
+          admin_user_id: string | null
           created_at: string
           email_hash: string
           epoch: number
           expires_at: string
           id: string
           ip_hash: string
+          last_seen_at: string
+          mfa_verified_at: string | null
           revoked_at: string | null
+          role_id: string | null
           step_up_at: string
           token_hash: string
           user_agent_hash: string
         }
         Insert: {
+          admin_user_id?: string | null
           created_at?: string
           email_hash: string
           epoch?: number
           expires_at: string
           id?: string
           ip_hash: string
+          last_seen_at?: string
+          mfa_verified_at?: string | null
           revoked_at?: string | null
+          role_id?: string | null
           step_up_at: string
           token_hash: string
           user_agent_hash: string
         }
         Update: {
+          admin_user_id?: string | null
           created_at?: string
           email_hash?: string
           epoch?: number
           expires_at?: string
           id?: string
           ip_hash?: string
+          last_seen_at?: string
+          mfa_verified_at?: string | null
           revoked_at?: string | null
+          role_id?: string | null
           step_up_at?: string
           token_hash?: string
           user_agent_hash?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "admin_sessions_admin_user_id_fkey"
+            columns: ["admin_user_id"]
+            isOneToOne: false
+            referencedRelation: "user_profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "admin_sessions_role_id_fkey"
+            columns: ["role_id"]
+            isOneToOne: false
+            referencedRelation: "admin_role_definitions"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       admin_user_roles: {
         Row: {
@@ -876,6 +941,7 @@ export type Database = {
           inquiry_type: string
           message: string
           rate_limit_key_hmac: string | null
+          request_id: string | null
           retention_expires_at: string
           sender_company: string | null
           sender_email: string
@@ -892,6 +958,7 @@ export type Database = {
           inquiry_type?: string
           message: string
           rate_limit_key_hmac?: string | null
+          request_id?: string | null
           retention_expires_at?: string
           sender_company?: string | null
           sender_email: string
@@ -908,6 +975,7 @@ export type Database = {
           inquiry_type?: string
           message?: string
           rate_limit_key_hmac?: string | null
+          request_id?: string | null
           retention_expires_at?: string
           sender_company?: string | null
           sender_email?: string
@@ -1069,6 +1137,7 @@ export type Database = {
           location: string | null
           moderation_state: string
           published_at: string | null
+          published_draft_version: number | null
           section_order: string[]
           sections_visibility: Json
           seo_description: string | null
@@ -1097,6 +1166,7 @@ export type Database = {
           location?: string | null
           moderation_state?: string
           published_at?: string | null
+          published_draft_version?: number | null
           section_order?: string[]
           sections_visibility?: Json
           seo_description?: string | null
@@ -1125,6 +1195,7 @@ export type Database = {
           location?: string | null
           moderation_state?: string
           published_at?: string | null
+          published_draft_version?: number | null
           section_order?: string[]
           sections_visibility?: Json
           seo_description?: string | null
@@ -1171,6 +1242,44 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "bio_published_versions"
             referencedColumns: ["id", "bio_profile_id"]
+          },
+        ]
+      }
+      bio_publication_requests: {
+        Row: {
+          action: string
+          actor_id: string
+          created_at: string
+          expected_version: number
+          request_id: string
+          result: Json
+          workspace_id: string
+        }
+        Insert: {
+          action: string
+          actor_id: string
+          created_at?: string
+          expected_version: number
+          request_id: string
+          result: Json
+          workspace_id: string
+        }
+        Update: {
+          action?: string
+          actor_id?: string
+          created_at?: string
+          expected_version?: number
+          request_id?: string
+          result?: Json
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bio_publication_requests_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
           },
         ]
       }
@@ -1275,6 +1384,7 @@ export type Database = {
           plan_version: number
           razorpay_order_id: string | null
           razorpay_payment_id: string | null
+          request_fingerprint: string | null
           status: string
           user_id: string
           workspace_id: string
@@ -1292,6 +1402,7 @@ export type Database = {
           plan_version?: number
           razorpay_order_id?: string | null
           razorpay_payment_id?: string | null
+          request_fingerprint?: string | null
           status?: string
           user_id: string
           workspace_id: string
@@ -1309,6 +1420,7 @@ export type Database = {
           plan_version?: number
           razorpay_order_id?: string | null
           razorpay_payment_id?: string | null
+          request_fingerprint?: string | null
           status?: string
           user_id?: string
           workspace_id?: string
@@ -2106,12 +2218,6 @@ export type Database = {
           },
         ]
       }
-      media_upload_intents: {
-        Row: { id: string; workspace_id: string; actor_id: string; purpose: string; created_at: string }
-        Insert: { id?: string; workspace_id: string; actor_id: string; purpose: string; created_at?: string }
-        Update: { purpose?: string }
-        Relationships: []
-      }
       media_assets: {
         Row: {
           alt_text: string
@@ -2180,6 +2286,45 @@ export type Database = {
           },
           {
             foreignKeyName: "media_assets_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      media_upload_intents: {
+        Row: {
+          actor_id: string
+          created_at: string
+          id: string
+          purpose: string
+          workspace_id: string
+        }
+        Insert: {
+          actor_id: string
+          created_at?: string
+          id?: string
+          purpose: string
+          workspace_id: string
+        }
+        Update: {
+          actor_id?: string
+          created_at?: string
+          id?: string
+          purpose?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "media_upload_intents_actor_id_fkey"
+            columns: ["actor_id"]
+            isOneToOne: false
+            referencedRelation: "user_profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "media_upload_intents_workspace_id_fkey"
             columns: ["workspace_id"]
             isOneToOne: false
             referencedRelation: "workspaces"
@@ -2392,7 +2537,7 @@ export type Database = {
           created_at?: string
           device?: string
           event_kind: string
-          id?: never
+          id: number
           page_id: string
           referrer_host?: string
           visitor_hash?: string | null
@@ -2403,7 +2548,7 @@ export type Database = {
           created_at?: string
           device?: string
           event_kind?: string
-          id?: never
+          id?: number
           page_id?: string
           referrer_host?: string
           visitor_hash?: string | null
@@ -2456,6 +2601,7 @@ export type Database = {
           provider: string
           provider_order_id: string | null
           provider_payment_id: string
+          receipt_number: string | null
           refunded_amount_minor: number
           status: string
           subscription_id: string | null
@@ -2470,6 +2616,7 @@ export type Database = {
           provider: string
           provider_order_id?: string | null
           provider_payment_id: string
+          receipt_number?: string | null
           refunded_amount_minor?: number
           status: string
           subscription_id?: string | null
@@ -2484,6 +2631,7 @@ export type Database = {
           provider?: string
           provider_order_id?: string | null
           provider_payment_id?: string
+          receipt_number?: string | null
           refunded_amount_minor?: number
           status?: string
           subscription_id?: string | null
@@ -3240,12 +3388,175 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      current_public_bio_sites: {
+        Row: {
+          bio_profile_id: string | null
+          handle: string | null
+          published_at: string | null
+          snapshot_payload: Json | null
+          version_id: string | null
+          version_number: number | null
+          workspace_id: string | null
+        }
+        Relationships: []
+      }
     }
     Functions: {
-      check_creator_handle: { Args: { p_handle: string }; Returns: string }
-
-      can_edit_workspace: { Args: { p_workspace_id: string }; Returns: boolean }
+      admin_bind_refund_provider_id: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_provider_refund_id: string
+          p_refund_event_id: string
+        }
+        Returns: Json
+      }
+      admin_bootstrap_super_admin: {
+        Args: { p_user_id: string }
+        Returns: Json
+      }
+      admin_create_coupon_campaign: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_code_hash: string
+          p_code_preview: string
+          p_description: string
+          p_discount_type: string
+          p_discount_value: number
+          p_expires_at: string
+          p_max_redemptions: number
+          p_name: string
+          p_reason: string
+          p_scope_type: string
+        }
+        Returns: Json
+      }
+      admin_fail_refund_reservation: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_reason: string
+          p_refund_event_id: string
+        }
+        Returns: Json
+      }
+      admin_get_health_snapshot: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+        }
+        Returns: Json
+      }
+      admin_manage_role: {
+        Args: {
+          p_action: string
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_reason: string
+          p_target_role_id: string
+          p_target_user_id: string
+        }
+        Returns: Json
+      }
+      admin_moderate_bio_profile: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_moderation_state: string
+          p_profile_id: string
+          p_reason: string
+        }
+        Returns: Json
+      }
+      admin_reserve_refund: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_amount_minor: number
+          p_idempotency_key: string
+          p_payment_id: string
+          p_reason: string
+        }
+        Returns: Json
+      }
+      admin_set_feature_flag: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_flag_key: string
+          p_is_enabled: boolean
+          p_reason: string
+        }
+        Returns: Json
+      }
+      admin_set_platform_setting: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_key: string
+          p_reason: string
+          p_value: Json
+        }
+        Returns: Json
+      }
+      admin_set_promotion_status: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_is_active: boolean
+          p_promotion_id: string
+          p_reason: string
+        }
+        Returns: Json
+      }
+      admin_set_user_status: {
+        Args: {
+          p_account_status: string
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_reason: string
+          p_target_user_id: string
+        }
+        Returns: Json
+      }
+      admin_set_workspace_status: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_reason: string
+          p_status: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      can_edit_workspace: {
+        Args: { p_workspace_id: string }
+        Returns: boolean
+      }
+      cancel_bio_prepaid_period: {
+        Args: {
+          p_actor_role: string
+          p_actor_user_id: string
+          p_subscription_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      change_bio_publication: {
+        Args: {
+          p_action: string
+          p_actor_id: string
+          p_expected_version: number
+          p_request_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      check_creator_handle: {
+        Args: { p_handle: string }
+        Returns: string
+      }
       confirm_coupon_redemption: {
         Args: { p_redemption_id: string; p_subscription_id: string }
         Returns: boolean
@@ -3272,10 +3583,29 @@ export type Database = {
         Args: { p_page_id: string; p_range_days?: number }
         Returns: Json
       }
-      gen_opaque_token: { Args: { p_num_bytes?: number }; Returns: string }
+      delete_instagram_credentials: {
+        Args: { p_connection_id: string }
+        Returns: undefined
+      }
+      expire_due_bio_subscriptions: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      expire_stale_checkout: {
+        Args: { p_checkout_session_id: string; p_expired_before: string }
+        Returns: Json
+      }
+      gen_opaque_token: {
+        Args: { p_num_bytes?: number }
+        Returns: string
+      }
       get_bio_analytics: {
         Args: { p_from: string; p_to: string; p_workspace_id: string }
         Returns: Json
+      }
+      get_instagram_credentials: {
+        Args: { p_connection_id: string }
+        Returns: string | null
       }
       has_admin_permission: {
         Args: { p_permission_id: string }
@@ -3307,6 +3637,7 @@ export type Database = {
           p_amount_minor: number
           p_checkout_session_id: string
           p_currency: string
+          p_order_id: string
           p_payment_id: string
           p_provider_event_row_id: string
         }
@@ -3317,6 +3648,8 @@ export type Database = {
           p_payment_id: string
           p_provider_event_row_id: string
           p_refund_amount_minor: number
+          p_refund_id: string
+          p_refund_status: string
         }
         Returns: Json
       }
@@ -3342,13 +3675,39 @@ export type Database = {
         }
         Returns: Json
       }
-      reserve_media_upload: { Args: { p_workspace: string; p_actor: string; p_purpose: string }; Returns: string | null }
-      public_get_bio: { Args: { p_handle: string }; Returns: Json }
+      public_bio_link: {
+        Args: { p_token: string }
+        Returns: Json
+      }
+      public_get_bio: {
+        Args: { p_handle: string }
+        Returns: Json
+      }
+      public_list_bio_handles: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          blog_slugs: string[]
+          handle: string
+          last_modified: string
+        }[]
+      }
+      public_list_bio_pages: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          blog_slugs: string[]
+          handle: string
+          last_modified: string
+          project_ids: string[]
+        }[]
+      }
       publish_bio_snapshot: {
         Args: { p_expected_draft_version: number; p_workspace_id: string }
         Returns: Json
       }
-      purge_expired_analytics: { Args: never; Returns: number }
+      purge_expired_analytics: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       record_link_click: {
         Args: {
           p_device_class?: string
@@ -3358,47 +3717,94 @@ export type Database = {
         }
         Returns: undefined
       }
+      record_razorpay_payment_failure: {
+        Args: {
+          p_amount_minor: number
+          p_currency: string
+          p_order_id: string
+          p_payment_id: string
+          p_provider_event_row_id: string
+        }
+        Returns: Json
+      }
       release_coupon_reservation: {
         Args: { p_redemption_id: string }
         Returns: boolean
       }
-      reserve_coupon_for_checkout:
-        | {
-            Args: {
-              p_billing_interval: Database["public"]["Enums"]["billing_interval"]
-              p_currency: string
-              p_idempotency_key: string
-              p_plan_id: string
-              p_plan_version: number
-              p_raw_code: string
-              p_subtotal_minor: number
-              p_user_email: string
-              p_user_id: string
-              p_workspace_id: string
-            }
-            Returns: Json
-          }
-        | {
-            Args: {
-              p_billing_interval: Database["public"]["Enums"]["billing_interval"]
-              p_currency?: string
-              p_idempotency_key: string
-              p_plan_id: string
-              p_plan_version: number
-              p_raw_code: string
-              p_subtotal_minor: number
-              p_user_email: string
-              p_user_id: string
-              p_workspace_id: string
-            }
-            Returns: Json
-          }
+      reserve_coupon_for_checkout: {
+        Args: {
+          p_billing_interval: Database["public"]["Enums"]["billing_interval"]
+          p_currency?: string
+          p_idempotency_key: string
+          p_plan_id: string
+          p_plan_version: number
+          p_raw_code: string
+          p_subtotal_minor: number
+          p_user_email: string
+          p_user_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      reserve_media_upload: {
+        Args: { p_actor: string; p_purpose: string; p_workspace: string }
+        Returns: string | null
+      }
+      save_bio_studio: {
+        Args: {
+          p_actor_id: string
+          p_blog_posts: Json
+          p_collaborations: Json
+          p_expected_draft_version: number
+          p_gallery: Json
+          p_links: Json
+          p_profile: Json
+          p_publish?: boolean
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      save_bio_studio_v1: {
+        Args: {
+          p_actor_id: string
+          p_blog_posts: Json
+          p_collaborations: Json
+          p_expected_draft_version: number
+          p_gallery: Json
+          p_links: Json
+          p_profile: Json
+          p_publish?: boolean
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       save_creator_page: {
         Args: {
           p_blocks: Json
           p_page_id: string
           p_profile: Json
           p_tabs: Json
+        }
+        Returns: undefined
+      }
+      submit_bio_inquiry: {
+        Args: {
+          p_budget: string
+          p_company: string
+          p_email: string
+          p_handle: string
+          p_ip_hash: string
+          p_message: string
+          p_name: string
+          p_request_id: string
+        }
+        Returns: Json
+      }
+      upsert_instagram_credentials: {
+        Args: {
+          p_connection_id: string
+          p_encrypted_access_token: string
+          p_key_version?: number
         }
         Returns: undefined
       }

@@ -20,10 +20,13 @@ export async function POST(request: NextRequest) {
         input.expectedDraftVersion < 1 || typeof input.requestId !== "string" || !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(input.requestId)) {
       throw new RouteAccessError(422, "INVALID_PUBLICATION", "Reload your draft and try publishing again.");
     }
-    const { data, error } = await createAdminClient().rpc("change_bio_publication" as never, {
-      p_workspace_id: access.workspaceId, p_actor_id: access.userId, p_expected_version: input.expectedDraftVersion,
-      p_action: input.action, p_request_id: input.requestId,
-    } as never);
+    const { data, error } = await createAdminClient().rpc("change_bio_publication", {
+      p_workspace_id: access.workspaceId,
+      p_actor_id: access.userId,
+      p_expected_version: input.expectedDraftVersion,
+      p_action: input.action,
+      p_request_id: input.requestId,
+    });
     if (error || !data) throw new RouteAccessError(error?.code === "42501" ? 403 : 503, "PUBLICATION_FAILED", "Publication could not be confirmed. Retry the same action.");
     const result = data as PublicationResult;
     if (!result.ok) {

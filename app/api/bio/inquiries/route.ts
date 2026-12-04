@@ -21,8 +21,7 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status") || "all";
     const search = (searchParams.get("q") || "").trim().toLowerCase();
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
 
     let query = db
       .from("bio_contact_submissions")
@@ -31,7 +30,7 @@ export async function GET(request: NextRequest) {
       .order("created_at", { ascending: false });
 
     if (status !== "all" && VALID_STATUSES.includes(status as InquiryStatus)) {
-      query = query.eq("status", status);
+      query = query.eq("status", status as InquiryStatus);
     }
 
     const { data: rawInquiries, error } = await query.limit(100);
@@ -40,14 +39,7 @@ export async function GET(request: NextRequest) {
       throw new RouteAccessError(500, "INTERNAL_ERROR", error.message);
     }
 
-    interface InquiryRow {
-      sender_name: string;
-      sender_email: string;
-      message: string;
-      sender_company?: string;
-    }
-
-    let inquiries = (rawInquiries || []) as InquiryRow[];
+    let inquiries = rawInquiries || [];
 
     if (search) {
       inquiries = inquiries.filter(
@@ -88,8 +80,7 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
 
     const { data: updated, error } = await db
       .from("bio_contact_submissions")

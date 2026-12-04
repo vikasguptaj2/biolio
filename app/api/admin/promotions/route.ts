@@ -21,17 +21,16 @@ export async function POST(request: NextRequest) {
       || (discountType !== "percentage" && discountType !== "fixed_amount")
       || !Number.isSafeInteger(discountValue) || discountValue < 1
       || (discountType === "percentage" && discountValue > 100)
-      || (discountType === "fixed_amount" && discountValue > 50_000_000)
+      || (discountType === "fixed_amount" && discountValue > 20_000_000)
       || !Number.isSafeInteger(maxRedemptions) || maxRedemptions < 1 || maxRedemptions > 100_000
       || !Number.isSafeInteger(expiryDays) || expiryDays < 1 || expiryDays > 3650
       || reason.length < 5 || reason.length > 500) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Enter a valid code, discount, redemption limit, expiry, and audit reason." } }, { status: 422, headers: { "Cache-Control": "no-store" } });
     }
 
-    const rpc = createAdminClient().rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
-    const discountInMinorUnits = discountType === "percentage" ? discountValue * 100 : discountValue * 100;
+    const discountInMinorUnits = discountValue * 100;
     const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await rpc("admin_create_coupon_campaign", {
+    const { data, error } = await createAdminClient().rpc("admin_create_coupon_campaign", {
       p_actor_user_id: actor.userId,
       p_actor_role_id: actor.roleId,
       p_name: `Bio campaign ${code}`,
@@ -68,8 +67,7 @@ export async function PATCH(request: NextRequest) {
     if (!/^[0-9a-f-]{36}$/i.test(promotionId) || typeof isActive !== "boolean" || reason.length < 5 || reason.length > 500) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Choose a promotion state and give an audit reason of at least five characters." } }, { status: 422, headers: { "Cache-Control": "no-store" } });
     }
-    const rpc = createAdminClient().rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
-    const { data, error } = await rpc("admin_set_promotion_status", {
+    const { data, error } = await createAdminClient().rpc("admin_set_promotion_status", {
       p_actor_user_id: actor.userId,
       p_actor_role_id: actor.roleId,
       p_promotion_id: promotionId,

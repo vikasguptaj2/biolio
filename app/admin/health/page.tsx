@@ -28,8 +28,7 @@ function StateCounts({ title, rows, labelKey }: { title: string; rows: CountBySt
 
 export default async function AdminHealthPage() {
   const actor = await requireAdminPagePermission("system.health.read");
-  const rpc = createAdminClient().rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string } | null }>;
-  const { data, error } = await rpc("admin_get_health_snapshot", {
+  const { data, error } = await createAdminClient().rpc("admin_get_health_snapshot", {
     p_actor_user_id: actor.userId,
     p_actor_role_id: actor.roleId,
   });

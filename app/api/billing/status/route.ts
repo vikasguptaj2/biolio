@@ -2,12 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireWorkspaceAccess, handleRouteError } from "@/lib/server/http/guard";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-interface CheckoutStatus {
-  status: "pending" | "completed" | "failed" | "expired";
-  completed_at: string | null;
-  plan_id: string;
-}
-
 export async function GET(request: NextRequest) {
   try {
     const access = await requireWorkspaceAccess({ minRole: "admin", module: "bio" });
@@ -17,19 +11,9 @@ export async function GET(request: NextRequest) {
     }
 
     const db = createAdminClient();
-    const query = (db.from("checkout_sessions" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string) => {
-          eq: (column2: string, value2: string) => {
-            eq: (column3: string, value3: string) => {
-              maybeSingle: () => Promise<{ data: CheckoutStatus | null; error: unknown }>;
-            };
-          };
-        };
-      };
-    }).select("status, completed_at, plan_id");
-
-    const { data, error } = await query
+    const { data, error } = await db
+      .from("checkout_sessions")
+      .select("status, completed_at, plan_id")
       .eq("id", sessionId)
       .eq("workspace_id", access.workspaceId)
       .eq("user_id", access.userId)

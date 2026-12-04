@@ -37,23 +37,8 @@ export async function requireEntitlement(
 ): Promise<EvaluatedWorkspaceEntitlements> {
   const adminDb = createAdminClient();
 
-  const { data: ws, error: workspaceError } = await (
-    adminDb.from("workspaces" as never) as unknown as {
-      select: (cols: string) => {
-        eq: (col: string, val: string) => {
-          maybeSingle: () => Promise<{
-            data: {
-              id: string;
-              status: string;
-              intended_modules: string[];
-              workspace_entitlements: unknown;
-            } | null;
-            error: { message: string } | null;
-          }>;
-        };
-      };
-    }
-  )
+  const { data: ws, error: workspaceError } = await adminDb
+    .from("workspaces")
     .select("id, status, intended_modules, workspace_entitlements(*)")
     .eq("id", workspaceId)
     .maybeSingle();

@@ -19,10 +19,10 @@ export async function GET(_request: Request, {params}: {params:Promise<{id:strin
   if (asset.error) return failure(503);
   if (!asset.data || !Object.hasOwn(mime,asset.data.format)) return failure(404);
   const {workspace_id,format,cloudinary_public_id} = asset.data;
-  const profile = await db.from("bio_profiles").select("handle,is_published").eq("workspace_id",workspace_id).maybeSingle();
+  const profile = await db.from("bio_profiles").select("handle,is_published,moderation_state").eq("workspace_id",workspace_id).maybeSingle();
   if (profile.error) return failure(503);
   try {
-    const live = profile.data?.is_published && (await liveImageReferences(db,profile.data.handle,workspace_id)).has(asset.data.id);
+    const live = profile.data?.is_published && profile.data.moderation_state === "normal" && (await liveImageReferences(db,profile.data.handle,workspace_id)).has(asset.data.id);
     if (!live) {
       const access = await requireWorkspaceAccess({minRole:"editor",module:"bio"});
       if (access.workspaceId !== workspace_id) return failure(404);

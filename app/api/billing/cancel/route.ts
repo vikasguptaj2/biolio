@@ -11,8 +11,8 @@ export async function POST(request: NextRequest) {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({ minRole: "admin", module: "bio" });
     const db = createAdminClient();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: subscription, error: subscriptionError } = await (db.from("subscriptions" as never) as any)
+    const { data: subscription, error: subscriptionError } = await db
+      .from("subscriptions")
       .select("id")
       .eq("workspace_id", ctx.workspaceId)
       .eq("module", "bio")
@@ -35,18 +35,16 @@ export async function POST(request: NextRequest) {
         { status: 404, headers: { "Cache-Control": "no-store" } }
       );
     }
-    const { data, error } = await (db.rpc as unknown as (
-      name: string,
-      args: Record<string, unknown>
-    ) => Promise<{ data: { current_period_end?: string } | null; error: { code?: string } | null }>) (
-      "cancel_bio_prepaid_period",
-      {
-        p_workspace_id: ctx.workspaceId,
-        p_subscription_id: subscription.id,
-        p_actor_user_id: ctx.userId,
-        p_actor_role: ctx.role,
-      }
-    );
+    const { data, error } = await db.rpc("cancel_bio_prepaid_period", {
+      p_workspace_id: ctx.workspaceId,
+      p_subscription_id: subscription.id,
+      p_actor_user_id: ctx.userId,
+      p_actor_role: ctx.role,
+    });
+    const periodEnd =
+      data && typeof data === "object" && !Array.isArray(data) && typeof (data as { current_period_end?: unknown }).current_period_end === "string"
+        ? (data as { current_period_end: string }).current_period_end
+        : null;
 
     if (error?.code === "P0002") {
       return NextResponse.json(
@@ -54,7 +52,7 @@ export async function POST(request: NextRequest) {
         { status: 404, headers: { "Cache-Control": "no-store" } }
       );
     }
-    if (error || !data?.current_period_end) {
+    if (error || !periodEnd) {
       return NextResponse.json(
         { error: { code: "CANCELLATION_FAILED", message: "The plan renewal preference could not be saved." } },
         { status: 500, headers: { "Cache-Control": "no-store" } }
@@ -64,8 +62,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       status: "scheduled_for_cancellation",
-      access_until: data.current_period_end,
-      message: `Your paid access stays active until ${new Date(data.current_period_end).toLocaleDateString()}. Biolio will not automatically charge you again.`,
+      access_until: periodEnd,
+      message: `Your paid access stays active until ${new Date(periodEnd).toLocaleDateString()}. Biolio will not automatically charge you again.`,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return handleRouteError(error);

@@ -79,10 +79,16 @@ export async function POST(request: NextRequest) {
       .update(clientIp)
       .digest("hex");
 
-    const { data, error } = await adminDb.rpc("submit_bio_inquiry" as never, {
-      p_handle: handle, p_request_id: requestId, p_ip_hash: ipHash, p_name: senderName,
-      p_email: senderEmail, p_company: company, p_budget: budgetRange, p_message: message,
-    } as never);
+    const { data, error } = await adminDb.rpc("submit_bio_inquiry", {
+      p_handle: handle,
+      p_request_id: requestId,
+      p_ip_hash: ipHash,
+      p_name: senderName,
+      p_email: senderEmail,
+      p_company: company ?? "",
+      p_budget: budgetRange ?? "",
+      p_message: message,
+    });
     const result = data as { code: string; receipt: string; new: boolean; workspace_id: string; bio_profile_id: string } | null;
     if (error || !result) throw new RouteAccessError(503, "SUBMISSION_FAILED", "Delivery could not be confirmed. Retry to check the same inquiry.");
     if (result.code === "RATE_LIMITED") return NextResponse.json({ error: { code: result.code, message: "Please wait 15 minutes before sending another inquiry." } }, { status: 429, headers: { "Retry-After": "900", "Cache-Control": "no-store" } });

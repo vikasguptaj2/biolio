@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import Link from "next/link";
@@ -12,6 +11,8 @@ import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 import { LegacyMarkdownContent, TiptapContent } from "@/components/blog/tiptap-content";
 
+export const instant = false;
+
 interface PageProps {
   params: Promise<{ handle: string; slug: string }>;
 }
@@ -20,7 +21,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     const { handle, slug } = await params;
     const cleanHandle = handle.trim().toLowerCase();
     const cleanSlug = slug.trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9_-]{1,29}$/.test(cleanHandle)) return { title: "Article not found | Biolio", robots: { index: false, follow: false } };
+    if (!/^[a-z0-9][a-z0-9_-]{2,29}$/.test(cleanHandle)) return { title: "Article not found | Biolio", robots: { index: false, follow: false } };
     const publicBio = await resolvePublicBio(cleanHandle, "/blog/" + encodeURIComponent(cleanSlug));
     const snapshot = publicBio?.status === "ok" ? publicBio.snapshot : undefined;
     const post = snapshot?.blog_posts?.find((item) => item.slug.toLowerCase() === cleanSlug);
@@ -56,28 +57,11 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     };
 }
 
-export default function BlogPostPage({ params }: PageProps) {
-  return <Suspense fallback={<BlogPostSkeleton />}><BlogPostContent params={params} /></Suspense>;
-}
-
-function BlogPostSkeleton() {
-  return (
-    <main className="min-h-screen animate-pulse bg-[#fffdf8] px-6 py-12 lg:px-8" aria-busy="true">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <div className="h-4 w-28 rounded-md bg-[#e5dcd1]" />
-        <div className="h-10 w-3/4 rounded-md bg-[#e5dcd1]" />
-        <div className="h-4 w-1/2 rounded-md bg-[#e5dcd1]" />
-        <div className="space-y-3 pt-6"><div className="h-4 bg-[#e5dcd1]" /><div className="h-4 bg-[#e5dcd1]" /><div className="h-4 w-5/6 bg-[#e5dcd1]" /></div>
-      </div>
-    </main>
-  );
-}
-
-async function BlogPostContent({ params }: PageProps) {
+export default async function BlogPostPage({ params }: PageProps) {
   const { handle, slug } = await params;
   const cleanHandle = handle.trim().toLowerCase();
   const cleanSlug = slug.trim().toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_-]{1,29}$/.test(cleanHandle)) notFound();
+  if (!/^[a-z0-9][a-z0-9_-]{2,29}$/.test(cleanHandle)) notFound();
 
   const publicBio = await resolvePublicBio(cleanHandle, "/blog/" + encodeURIComponent(cleanSlug));
   const snapshot = publicBio?.status === "ok" ? publicBio.snapshot : undefined;
@@ -92,6 +76,7 @@ async function BlogPostContent({ params }: PageProps) {
     after(() => recordAnalyticsEvent({
       workspaceId,
       bioProfileId: publicBio.bio_profile_id,
+      blogPostId: post.id,
       eventType: "bio.blog_view",
       headers: headerList,
     }));

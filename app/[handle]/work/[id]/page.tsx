@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -9,6 +8,8 @@ import { publicSiteOrigin, resolvePublicBio } from "@/lib/server/bio/public";
 import { resolveBioTemplate } from "@/lib/design-tokens";
 import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
 import { parsePublicVideoLink } from "@/lib/video-links";
+
+export const instant = false;
 
 interface WorkProps { params: Promise<{ handle: string; id: string }> }
 
@@ -39,11 +40,7 @@ export async function generateMetadata({ params }: WorkProps): Promise<Metadata>
     twitter: { card: image ? "summary_large_image" : "summary", title, description, images } };
 }
 
-export default function ProjectPage({ params }: WorkProps) {
-  return <Suspense fallback={<main className="min-h-screen p-8" aria-busy="true">Loading project…</main>}><Project params={params} /></Suspense>;
-}
-
-async function Project({ params }: WorkProps) {
+export default async function ProjectPage({ params }: WorkProps) {
   const { bio, creator, name, project, image, video } = await loadProject(params);
   const { tokens, theme } = resolveBioTemplate(creator.template_id || bio.snapshot.template_id);
   return (

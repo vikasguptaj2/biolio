@@ -18,8 +18,7 @@ export async function PATCH(request: NextRequest, context: RouteContext<"/api/ad
     if (!['active', 'suspended'].includes(status) || reason.length < 5 || reason.length > 500) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Choose active or suspended and include a reason of at least five characters." } }, { status: 422, headers: { "Cache-Control": "no-store" } });
     }
-    const rpc = createAdminClient().rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
-    const { data, error } = await rpc("admin_set_workspace_status", {
+    const { data, error } = await createAdminClient().rpc("admin_set_workspace_status", {
       p_actor_user_id: actor.userId,
       p_actor_role_id: actor.roleId,
       p_workspace_id: workspaceId,

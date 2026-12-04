@@ -58,10 +58,12 @@ export function WorkspaceSettingsForm({ name, role, handle, editable }: { name: 
         {!editable && <p className="mb-4 text-sm">Workspace owners can change these settings.</p>}
         <form onSubmit={handleSave} className="space-y-5 max-w-lg">
           <div>
-            <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+            <label htmlFor="workspace-display-name" className="block text-xs font-bold text-[#211b29] mb-1.5">
               Workspace Display Name
             </label>
             <input
+              id="workspace-display-name"
+              name="workspaceName"
               type="text"
               required disabled={!editable} maxLength={100}
               value={workspaceName}
@@ -71,9 +73,9 @@ export function WorkspaceSettingsForm({ name, role, handle, editable }: { name: 
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+            <span className="block text-xs font-bold text-[#211b29] mb-1.5">
               Portfolio handle
-            </label>
+            </span>
             <div className="flex items-center rounded-lg border border-[#e5dcd1] bg-[#eae2dc] px-3.5 py-2.5 text-xs text-[#7c727e]">
               <span className="font-semibold text-[#a99ca7] mr-1">
                 /
@@ -86,10 +88,12 @@ export function WorkspaceSettingsForm({ name, role, handle, editable }: { name: 
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-[#211b29] mb-1.5">
+            <label htmlFor="workspace-creator-role" className="block text-xs font-bold text-[#211b29] mb-1.5">
               Creator Persona
             </label>
             <select
+              id="workspace-creator-role"
+              name="creatorRole"
               disabled={!editable}
               value={creatorRole}
               onChange={(e) => setCreatorRole(e.target.value)}

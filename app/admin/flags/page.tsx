@@ -17,14 +17,14 @@ export default async function AdminFlagsPage() {
   return (
     <div className="space-y-8">
       <div>
-        <div className="inline-flex items-center gap-2 rounded-full bg-[#a62639]/20 border border-[#a62639]/40 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#ff8f85] mb-3">
+        <div className="inline-flex items-center gap-2 rounded-full border border-[#f36b3f]/30 bg-[#f36b3f]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#b84a27] mb-3">
           <Flag className="h-3.5 w-3.5" />
           Platform Feature Flags
         </div>
-        <h1 className="font-display text-3xl font-extrabold text-white tracking-tight">
+        <h1 className="font-editorial text-3xl font-semibold text-[#211b29] tracking-tight">
           Feature flags
         </h1>
-        <p className="text-xs text-[#9e93a4] mt-1">
+        <p className="text-xs text-[#7c727e] mt-1">
           Changes are permission checked and audited. Instagram and automation controls remain frozen while Biolio Bio is the active product focus.
         </p>
       </div>

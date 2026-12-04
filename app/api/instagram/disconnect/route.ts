@@ -7,10 +7,6 @@ import {
 } from "@/lib/server/http/guard";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-interface ConnRow {
-  id: string;
-}
-
 /**
  * INSTAGRAM DISCONNECT HANDLER (`POST /api/instagram/disconnect`)
  * Reference: META_INTEGRATION.md §2, ROUTES_AND_ACCESS.md §4
@@ -21,7 +17,7 @@ interface ConnRow {
  * 3. Deletes private_integrations.instagram_credentials row (purges access token).
  * 4. Updates public.instagram_connections: status = 'revoked', is_paused = true.
  * 5. Pauses all active automation rules to prevent orphaned queue execution.
- * 6. Records audit entry in public.admin_audit_logs.
+ * 6. Records security event in public.security_events.
  */
 export async function POST(request: NextRequest) {
   if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
@@ -32,15 +28,14 @@ export async function POST(request: NextRequest) {
       module: "instagram_automation",
     });
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
 
     // 1. Fetch connection ID for this workspace
-    const { data: connection } = (await db
+    const { data: connection } = await db
       .from("instagram_connections")
       .select("id")
       .eq("workspace_id", ctx.workspaceId)
-      .maybeSingle()) as { data: ConnRow | null };
+      .maybeSingle();
 
     if (!connection) {
       return NextResponse.json(
@@ -50,13 +45,15 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Delete encrypted access credentials
-    await db
-      .from("private_integrations.instagram_credentials" as never)
-      .delete()
-      .eq("connection_id", connection.id);
+    const { error: credErr } = await db.rpc("delete_instagram_credentials", {
+      p_connection_id: connection.id,
+    });
+    if (credErr) {
+      throw new Error("Failed to purge Instagram credentials.");
+    }
 
     // 3. Mark connection as revoked and paused
-    await db
+    const { error: connErr } = await db
       .from("instagram_connections")
       .update({
         status: "revoked",
@@ -65,6 +62,9 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
       })
       .eq("id", connection.id);
+    if (connErr) {
+      throw new Error("Failed to revoke Instagram connection.");
+    }
 
     // 4. Pause all active rules for this workspace
     await db
@@ -75,16 +75,19 @@ export async function POST(request: NextRequest) {
       })
       .eq("workspace_id", ctx.workspaceId);
 
-    // 5. Audit log entry
+    // 5. Security event log entry
     try {
-      await db.from("admin_audit_logs").insert({
+      await db.from("security_events").insert({
+        event_type: "instagram.disconnect",
         actor_user_id: ctx.userId,
-        actor_role: ctx.role,
-        action: "instagram.disconnect",
-        target_type: "instagram_connection",
-        target_id: connection.id,
-        reason: "User requested Instagram disconnect from workspace dashboard.",
-        result_status: "success",
+        ip_hmac: "workspace_admin_action",
+        endpoint: "/api/instagram/disconnect",
+        severity: "low",
+        details: {
+          workspace_id: ctx.workspaceId,
+          connection_id: connection.id,
+          actor_role: ctx.role,
+        },
       });
     } catch {
       // Non-fatal if audit table is inaccessible

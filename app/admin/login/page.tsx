@@ -7,14 +7,12 @@ import { ShieldAlert, Lock, Loader2, AlertCircle, KeyRound } from "lucide-react"
 
 /**
  * HARDENED SUPER ADMIN LOGIN PAGE (`app/admin/login/page.tsx`)
- * Closes Audit Findings: B-02, B-10
- * Zero literal credentials or default password hints in client source code.
+ * Single-Admin Mode: authenticates the configured Super Admin with server-verified credentials.
  */
 export default function AdminLoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [totp, setTotp] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,7 +28,6 @@ export default function AdminLoginPage() {
         body: JSON.stringify({
           email: email.trim(),
           password,
-          totp,
         }),
       });
 
@@ -43,7 +40,7 @@ export default function AdminLoginPage() {
         return;
       }
 
-      router.push(data?.requiresMfaSetup ? "/admin/security/mfa" : "/admin");
+      router.push("/admin");
       router.refresh();
     } catch {
       setError("Failed to contact Super Admin authentication gate.");
@@ -63,7 +60,7 @@ export default function AdminLoginPage() {
               Biolio Admin Console
             </h1>
             <p className="text-[11px] font-bold uppercase tracking-widest text-[#ff8f85]">
-              Role-based secure access
+              Single super admin access
             </p>
           </div>
         </div>
@@ -73,11 +70,11 @@ export default function AdminLoginPage() {
             <KeyRound className="h-3.5 w-3.5" />
             Administrator sign-in
           </div>
-          Use your assigned admin identity. Passwords, active roles, and authenticator checks are verified by the server.
+          Use your privately provisioned Super Admin credentials. Network allowlists and session bindings are verified by the server.
         </div>
 
         {error && (
-          <div className="mb-6 rounded-xl border border-[#a62639] bg-[#a62639]/20 p-3.5 text-xs text-[#ff8f85] flex items-start gap-2.5">
+          <div role="alert" className="mb-6 rounded-xl border border-[#a62639] bg-[#a62639]/20 p-3.5 text-xs text-[#ff8f85] flex items-start gap-2.5">
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
@@ -85,41 +82,29 @@ export default function AdminLoginPage() {
 
         <form onSubmit={handleAdminSignIn} className="space-y-4">
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#9e93a4] mb-1.5">
+            <label htmlFor="admin-email" className="block text-xs font-bold uppercase tracking-wider text-[#9e93a4] mb-1.5">
               Authorized Operator Email
             </label>
             <input
+              id="admin-email"
+              name="email"
               type="email"
               required
               autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@gmail.com"
+              placeholder="admin@biolio.site"
               className="w-full rounded-xl border border-[#2e2638] bg-[#16121c] px-4 py-3 text-sm text-white placeholder:text-[#5e5466] focus:border-[#f36b3f] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-[#9e93a4]">
-              Authenticator code <span className="font-normal normal-case tracking-normal">(if enrolled)</span>
-            </label>
-            <input
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9 ]{6,8}"
-              maxLength={8}
-              value={totp}
-              onChange={(event) => setTotp(event.target.value)}
-              className="w-full rounded-xl border border-[#3a3042] bg-[#16121c] px-4 py-3 text-center font-mono text-sm tracking-[0.35em] text-white outline-none focus:border-[#c9b5f4]"
-              placeholder="000000"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#9e93a4] mb-1.5">
+            <label htmlFor="admin-password" className="block text-xs font-bold uppercase tracking-wider text-[#9e93a4] mb-1.5">
               Master Password
             </label>
             <input
+              id="admin-password"
+              name="password"
               type="password"
               required
               autoComplete="current-password"

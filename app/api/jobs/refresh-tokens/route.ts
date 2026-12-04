@@ -5,18 +5,6 @@ import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { decryptToken, encryptToken } from "@/lib/server/crypto/token";
 
-interface ExpiringConnectionRow {
-  id: string;
-  workspace_id: string;
-  ig_user_id: string;
-  ig_username: string;
-  token_expires_at: string;
-}
-
-interface CredentialRow {
-  encrypted_access_token: Buffer | { data: number[] } | string;
-}
-
 interface IgRefreshResponse {
   access_token?: string;
   token_type?: string;
@@ -65,17 +53,16 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const db = createAdminClient() as any;
+  const db = createAdminClient();
   const tenDaysFromNow = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
 
   // 1. Find all active connections whose tokens expire in <= 10 days
-  const { data: expiringConns, error: queryErr } = (await db
+  const { data: expiringConns, error: queryErr } = await db
     .from("instagram_connections")
     .select("id, workspace_id, ig_user_id, ig_username, token_expires_at")
     .eq("status", "connected")
     .lte("token_expires_at", tenDaysFromNow)
-    .limit(50)) as { data: ExpiringConnectionRow[] | null; error: unknown };
+    .limit(50);
 
   if (queryErr) {
     return NextResponse.json(
@@ -89,29 +76,16 @@ export async function GET(request: NextRequest) {
 
   for (const conn of expiringConns || []) {
     try {
-      // 2. Fetch encrypted token
-      const { data: credRow } = (await db
-        .from("private_integrations.instagram_credentials" as never)
-        .select("encrypted_access_token")
-        .eq("connection_id", conn.id)
-        .maybeSingle()) as { data: CredentialRow | null };
+      // 2. Fetch encrypted token via encapsulated service_role RPC
+      const { data: encodedToken, error: credErr } = await db.rpc("get_instagram_credentials", {
+        p_connection_id: conn.id,
+      });
 
-      if (!credRow?.encrypted_access_token) {
+      if (credErr || !encodedToken) {
         continue;
       }
 
-      let encryptedString = "";
-      if (typeof credRow.encrypted_access_token === "string") {
-        encryptedString = credRow.encrypted_access_token;
-      } else if (Buffer.isBuffer(credRow.encrypted_access_token)) {
-        encryptedString = credRow.encrypted_access_token.toString("utf8");
-      } else if (
-        typeof credRow.encrypted_access_token === "object" &&
-        "data" in credRow.encrypted_access_token
-      ) {
-        encryptedString = Buffer.from(credRow.encrypted_access_token.data).toString("utf8");
-      }
-
+      const encryptedString = Buffer.from(encodedToken, "base64").toString("utf8");
       const rawToken = decryptToken(encryptedString);
 
       // 3. Request fresh 60-day token from Meta Graph API
@@ -142,15 +116,14 @@ export async function GET(request: NextRequest) {
 
       // 4. Persist updated encrypted token and expiration timestamp
       const newEncryptedString = encryptToken(json.access_token);
-      const tokenBuffer = Buffer.from(newEncryptedString, "utf8");
-
-      await db
-        .from("private_integrations.instagram_credentials" as never)
-        .update({
-          encrypted_access_token: tokenBuffer,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("connection_id", conn.id);
+      const { error: upsertCredErr } = await db.rpc("upsert_instagram_credentials", {
+        p_connection_id: conn.id,
+        p_encrypted_access_token: newEncryptedString,
+        p_key_version: 1,
+      });
+      if (upsertCredErr) {
+        continue;
+      }
 
       await db
         .from("instagram_connections")

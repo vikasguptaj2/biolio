@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
 import { after } from "next/server";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
@@ -8,6 +7,8 @@ import { publicSiteOrigin, resolvePublicBio } from "@/lib/server/bio/public";
 import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 
+export const instant = false;
+
 interface PublicPageProps {
   params: Promise<{ handle: string }>;
 }
@@ -15,7 +16,7 @@ interface PublicPageProps {
 export async function generateMetadata({ params }: PublicPageProps): Promise<Metadata> {
   const { handle } = await params;
   const cleanHandle = handle.trim().toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_-]{1,29}$/.test(cleanHandle)) {
+  if (!/^[a-z0-9][a-z0-9_-]{2,29}$/.test(cleanHandle)) {
     return { title: "Creator website | Biolio", robots: { index: false, follow: false } };
   }
 
@@ -76,28 +77,9 @@ export async function generateMetadata({ params }: PublicPageProps): Promise<Met
   };
 }
 
-function CreatorBioSkeleton() {
-  return (
-    <main className="min-h-screen animate-pulse bg-[#fffdf8] px-5 py-12 text-[#211b29]" aria-busy="true">
-      <div className="mx-auto max-w-6xl space-y-16">
-        <div className="h-8 w-36 bg-[#eee6dc]" />
-        <div className="grid gap-10 md:grid-cols-2">
-          <div className="space-y-5"><div className="h-20 w-3/4 bg-[#eee6dc]" /><div className="h-5 w-2/3 bg-[#eee6dc]" /><div className="h-24 w-full bg-[#eee6dc]" /></div>
-          <div className="aspect-[4/3] bg-[#eee6dc]" />
-        </div>
-        <div className="h-72 bg-[#eee6dc]" />
-      </div>
-    </main>
-  );
-}
-
-export default function CreatorPublicBioPage({
+export default async function CreatorPublicBioPage({
   params,
 }: PublicPageProps) {
-  return <Suspense fallback={<CreatorBioSkeleton />}><CreatorBioContent params={params} /></Suspense>;
-}
-
-async function CreatorBioContent({ params }: PublicPageProps) {
   const { handle } = await params;
   const cleanHandle = handle.trim().toLowerCase();
   const bio = await resolvePublicBio(cleanHandle);

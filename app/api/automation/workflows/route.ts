@@ -60,38 +60,19 @@ export async function GET() {
 
     const [{ data: connection }, { data: rules }, { data: executions }] =
       await Promise.all([
-        (adminDb.from("instagram_connections" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              maybeSingle: () => Promise<{ data: Record<string, unknown> | null }>;
-            };
-          };
-        })
+        adminDb
+          .from("instagram_connections")
           .select("*")
           .eq("workspace_id", ctx.workspaceId)
           .maybeSingle(),
-        (adminDb.from("automation_rules" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              order: (col2: string, opt2: { ascending: boolean }) => {
-                order: (col3: string, opt3: { ascending: boolean }) => Promise<{ data: Array<Record<string, unknown>> | null }>;
-              };
-            };
-          };
-        })
+        adminDb
+          .from("automation_rules")
           .select("*")
           .eq("workspace_id", ctx.workspaceId)
           .order("priority", { ascending: true })
           .order("created_at", { ascending: false }),
-        (adminDb.from("automation_executions" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              order: (col2: string, opt2: { ascending: boolean }) => {
-                limit: (n: number) => Promise<{ data: Array<Record<string, unknown>> | null }>;
-              };
-            };
-          };
-        })
+        adminDb
+          .from("automation_executions")
           .select("*")
           .eq("workspace_id", ctx.workspaceId)
           .order("created_at", { ascending: false })
@@ -140,32 +121,16 @@ export async function POST(request: NextRequest) {
       const accountType =
         body.accountType === "BUSINESS" ? "BUSINESS" : "CREATOR";
 
-      const { data: existingConn } = await (
-        adminDb.from("instagram_connections" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              maybeSingle: () => Promise<{ data: { id: string } | null }>;
-            };
-          };
-        }
-      )
+      const { data: existingConn } = await adminDb
+        .from("instagram_connections")
         .select("*")
         .eq("workspace_id", ctx.workspaceId)
         .maybeSingle();
 
-      let conn: Record<string, unknown> | null = existingConn as unknown as Record<string, unknown> | null;
+      let conn = existingConn;
       if (existingConn) {
-        const { data: updated, error: updErr } = await (
-          adminDb.from("instagram_connections" as never) as unknown as {
-            update: (values: Record<string, unknown>) => {
-              eq: (col: string, val: string) => {
-                select: (cols: string) => {
-                  single: () => Promise<{ data: Record<string, unknown> | null; error: { message: string } | null }>;
-                };
-              };
-            };
-          }
-        )
+        const { data: updated, error: updErr } = await adminDb
+          .from("instagram_connections")
           .update({
             ig_username: igUsername,
             account_type: accountType,
@@ -180,15 +145,8 @@ export async function POST(request: NextRequest) {
         if (updErr) throw new Error(updErr.message);
         conn = updated;
       } else {
-        const { data: inserted, error: insErr } = await (
-          adminDb.from("instagram_connections" as never) as unknown as {
-            insert: (values: Record<string, unknown>) => {
-              select: (cols: string) => {
-                single: () => Promise<{ data: Record<string, unknown> | null; error: { message: string } | null }>;
-              };
-            };
-          }
-        )
+        const { data: inserted, error: insErr } = await adminDb
+          .from("instagram_connections")
           .insert({
             workspace_id: ctx.workspaceId,
             ig_user_id: `178414_${ctx.workspaceId.slice(0, 8)}_${Date.now()
@@ -219,13 +177,8 @@ export async function POST(request: NextRequest) {
 
     // Action 2: Disconnect Instagram Account
     if (action === "disconnect_account") {
-      await (
-        adminDb.from("instagram_connections" as never) as unknown as {
-          update: (values: Record<string, unknown>) => {
-            eq: (col: string, val: string) => Promise<unknown>;
-          };
-        }
-      )
+      await adminDb
+        .from("instagram_connections")
         .update({
           status: "not_connected",
           webhook_subscribed: false,
@@ -241,29 +194,15 @@ export async function POST(request: NextRequest) {
 
     // Action 3: Create Automation Rule
     // Ensure instagram_connections row exists for this workspace so composite FK holds
-    let { data: connection } = await (
-      adminDb.from("instagram_connections" as never) as unknown as {
-        select: (cols: string) => {
-          eq: (col: string, val: string) => {
-            maybeSingle: () => Promise<{ data: { id: string } | null }>;
-          };
-        };
-      }
-    )
+    let { data: connection } = await adminDb
+      .from("instagram_connections")
       .select("*")
       .eq("workspace_id", ctx.workspaceId)
       .maybeSingle();
 
     if (!connection) {
-      const { data: autoConn, error: autoConnErr } = await (
-        adminDb.from("instagram_connections" as never) as unknown as {
-          insert: (values: Record<string, unknown>) => {
-            select: (cols: string) => {
-              single: () => Promise<{ data: { id: string } | null; error: { message: string } | null }>;
-            };
-          };
-        }
-      )
+      const { data: autoConn, error: autoConnErr } = await adminDb
+        .from("instagram_connections")
         .insert({
           workspace_id: ctx.workspaceId,
           ig_user_id: `178414_${ctx.workspaceId.slice(0, 8)}_${Date.now()
@@ -283,26 +222,19 @@ export async function POST(request: NextRequest) {
         .select("*")
         .single();
 
-      if (autoConnErr) {
+      if (autoConnErr || !autoConn) {
         throw new RouteAccessError(
           422,
           "VALIDATION_ERROR",
-          autoConnErr.message
+          autoConnErr?.message || "Failed to initialize Instagram connection."
         );
       }
       connection = autoConn;
     }
 
     // Check active rule quota
-    const { count: activeRulesCount } = await (
-      adminDb.from("automation_rules" as never) as unknown as {
-        select: (cols: string, opt: { count: string; head: boolean }) => {
-          eq: (col: string, val: string) => {
-            eq: (col2: string, val2: boolean) => Promise<{ count: number | null }>;
-          };
-        };
-      }
-    )
+    const { count: activeRulesCount } = await adminDb
+      .from("automation_rules")
       .select("*", { count: "exact", head: true })
       .eq("workspace_id", ctx.workspaceId)
       .eq("is_enabled", true);
@@ -359,18 +291,11 @@ export async function POST(request: NextRequest) {
       Math.max(0, Number(body.cooldownHours ?? 6))
     );
 
-    const { data: createdRule, error: ruleErr } = await (
-      adminDb.from("automation_rules" as never) as unknown as {
-        insert: (values: Record<string, unknown>) => {
-          select: (cols: string) => {
-            single: () => Promise<{ data: Record<string, unknown> | null; error: { message: string } | null }>;
-          };
-        };
-      }
-    )
+    const { data: createdRule, error: ruleErr } = await adminDb
+      .from("automation_rules")
       .insert({
         workspace_id: ctx.workspaceId,
-        instagram_connection_id: (connection as { id: string }).id,
+        instagram_connection_id: connection.id,
         name,
         is_enabled: true,
         priority: 100,
@@ -422,19 +347,8 @@ export async function PATCH(request: NextRequest) {
     }
 
     const adminDb = createAdminClient();
-    const { data: updated, error } = await (
-      adminDb.from("automation_rules" as never) as unknown as {
-        update: (values: Record<string, unknown>) => {
-          eq: (col: string, val: string) => {
-            eq: (col2: string, val2: string) => {
-              select: (cols: string) => {
-                single: () => Promise<{ data: Record<string, unknown> | null; error: { message: string } | null }>;
-              };
-            };
-          };
-        };
-      }
-    )
+    const { data: updated, error } = await adminDb
+      .from("automation_rules")
       .update({
         is_enabled: isEnabled,
         updated_at: new Date().toISOString(),
@@ -474,15 +388,8 @@ export async function DELETE(request: NextRequest) {
     }
 
     const adminDb = createAdminClient();
-    const { error } = await (
-      adminDb.from("automation_rules" as never) as unknown as {
-        delete: () => {
-          eq: (col: string, val: string) => {
-            eq: (col2: string, val2: string) => Promise<{ error: { message: string } | null }>;
-          };
-        };
-      }
-    )
+    const { error } = await adminDb
+      .from("automation_rules")
       .delete()
       .eq("id", ruleId)
       .eq("workspace_id", ctx.workspaceId);

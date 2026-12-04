@@ -2,18 +2,7 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
-
-interface ProviderEventRow {
-  id: string;
-  processing_status: string;
-}
-
-interface CheckoutRow {
-  id: string;
-  workspace_id: string;
-  razorpay_order_id: string | null;
-  status: string;
-}
+import type { Json } from "@/src/types/database.types";
 
 function safeEqualHex(actual: string, expected: string): boolean {
   if (!/^[a-f0-9]{64}$/i.test(actual) || !/^[a-f0-9]{64}$/i.test(expected)) return false;
@@ -81,25 +70,9 @@ export async function POST(request: NextRequest) {
 
   try {
     const db = createAdminClient();
-    const events = db.from("provider_events" as never) as unknown as {
-      insert: (row: Record<string, unknown>) => {
-        select: (columns: string) => {
-          maybeSingle: () => Promise<{ data: ProviderEventRow | null; error: { code?: string } | null }>;
-        };
-      };
-      select: (columns: string) => {
-        eq: (column: string, value: string) => {
-          eq: (column2: string, value2: string) => {
-            maybeSingle: () => Promise<{ data: ProviderEventRow | null; error: unknown }>;
-          };
-        };
-      };
-      update: (row: Record<string, unknown>) => {
-        eq: (column: string, value: string) => Promise<{ error: unknown }>;
-      };
-    };
+    const events = db.from("provider_events");
 
-    let eventRow: ProviderEventRow | null = null;
+    let eventRow: { id: string; processing_status: string } | null = null;
     const inserted = await events.insert({
       provider: "razorpay",
       provider_event_id: eventId,
@@ -140,13 +113,13 @@ export async function POST(request: NextRequest) {
     const setEventStatus = async (
       status: "processed" | "ignored_out_of_order" | "failed",
       workspaceId?: string,
-      summary?: Record<string, unknown>
+      summary?: Record<string, Json>
     ) => {
-      const { error } = await events.update({
+      const { error } = await db.from("provider_events").update({
         processing_status: status,
         processed_at: new Date().toISOString(),
         ...(workspaceId ? { workspace_id: workspaceId } : {}),
-        ...(summary ? { redacted_summary: { event: eventType, ...summary } } : {}),
+        ...(summary ? { redacted_summary: { event: eventType, ...summary } as Json } : {}),
       }).eq("id", eventRow!.id);
       if (error) throw new Error("Provider event status could not be saved.");
     };
@@ -198,18 +171,13 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true, processed: false });
       }
 
-      const checkoutTable = db.from("checkout_sessions" as never) as unknown as {
-        select: (columns: string) => {
-          eq: (column: string, value: string) => {
-            maybeSingle: () => Promise<{ data: CheckoutRow | null; error: unknown }>;
-          };
-        };
-      };
-      let checkout: CheckoutRow | null = null;
-      const byOrder = await checkoutTable.select("id, workspace_id, razorpay_order_id, status")
-        .eq("razorpay_order_id", orderId).maybeSingle();
+      const byOrder = await db
+        .from("checkout_sessions")
+        .select("id, workspace_id, razorpay_order_id, status")
+        .eq("razorpay_order_id", orderId)
+        .maybeSingle();
       if (byOrder.error) throw new Error("Checkout lookup failed.");
-      checkout = byOrder.data;
+      let checkout = byOrder.data;
 
       // Order notes survive a lost create-order response. If the payment event
       // has no notes, read the order from Razorpay before resolving the session.
@@ -231,8 +199,11 @@ export async function POST(request: NextRequest) {
       const resolvedSessionId = typeof noteData.checkout_session_id === "string"
         ? noteData.checkout_session_id : noteSessionId;
       if (!checkout && /^[0-9a-f-]{36}$/i.test(resolvedSessionId)) {
-        const byId = await checkoutTable.select("id, workspace_id, razorpay_order_id, status")
-          .eq("id", resolvedSessionId).maybeSingle();
+        const byId = await db
+          .from("checkout_sessions")
+          .select("id, workspace_id, razorpay_order_id, status")
+          .eq("id", resolvedSessionId)
+          .maybeSingle();
         if (byId.error) throw new Error("Checkout lookup failed.");
         checkout = byId.data;
         if (checkout && checkout.razorpay_order_id && checkout.razorpay_order_id !== orderId) {
@@ -245,20 +216,14 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true, ignored: true });
       }
 
-      const { error: paymentError } = await (db.rpc as unknown as (
-        name: string,
-        args: Record<string, unknown>
-      ) => Promise<{ data: unknown; error: unknown }>) (
-        "process_razorpay_payment",
-        {
-          p_checkout_session_id: checkout.id,
-          p_payment_id: paymentId,
-          p_amount_minor: amount,
-          p_currency: currency,
-          p_provider_event_row_id: eventRow.id,
-          p_order_id: orderId,
-        }
-      );
+      const { error: paymentError } = await db.rpc("process_razorpay_payment", {
+        p_checkout_session_id: checkout.id,
+        p_payment_id: paymentId,
+        p_amount_minor: amount,
+        p_currency: currency,
+        p_provider_event_row_id: eventRow.id,
+        p_order_id: orderId,
+      });
       if (paymentError) {
         await setEventStatus("failed", checkout.workspace_id, { reason: "payment_projection_failed" });
         return NextResponse.json({ received: true, processed: false }, { status: 500 });
@@ -272,19 +237,13 @@ export async function POST(request: NextRequest) {
       const amount = typeof payment?.amount === "number" ? payment.amount : -1;
       const currency = typeof payment?.currency === "string" ? payment.currency : "";
       if (orderId && paymentId && amount > 0 && currency) {
-        const { error } = await (db.rpc as unknown as (
-          name: string,
-          args: Record<string, unknown>
-        ) => Promise<{ data: unknown; error: unknown }>) (
-          "record_razorpay_payment_failure",
-          {
-            p_provider_event_row_id: eventRow.id,
-            p_order_id: orderId,
-            p_payment_id: paymentId,
-            p_amount_minor: amount,
-            p_currency: currency,
-          }
-        );
+        const { error } = await db.rpc("record_razorpay_payment_failure", {
+          p_provider_event_row_id: eventRow.id,
+          p_order_id: orderId,
+          p_payment_id: paymentId,
+          p_amount_minor: amount,
+          p_currency: currency,
+        });
         if (error) throw new Error("Failed payment attempt could not be recorded.");
       } else {
         await setEventStatus("ignored_out_of_order", undefined, { reason: "failed_attempt_without_checkout_reference" });
@@ -307,19 +266,13 @@ export async function POST(request: NextRequest) {
         await setEventStatus("failed", undefined, { reason: "missing_refund_fields" });
         return NextResponse.json({ received: true, processed: false });
       }
-      const { error } = await (db.rpc as unknown as (
-        name: string,
-        args: Record<string, unknown>
-      ) => Promise<{ data: unknown; error: unknown }>) (
-        "process_razorpay_refund",
-        {
-          p_provider_event_row_id: eventRow.id,
-          p_payment_id: paymentId,
-          p_refund_id: refundId,
-          p_refund_amount_minor: amount,
-          p_refund_status: status,
-        }
-      );
+      const { error } = await db.rpc("process_razorpay_refund", {
+        p_provider_event_row_id: eventRow.id,
+        p_payment_id: paymentId,
+        p_refund_id: refundId,
+        p_refund_amount_minor: amount,
+        p_refund_status: status,
+      });
       if (error) throw new Error("Refund projection failed.");
       return NextResponse.json({ received: true });
     }

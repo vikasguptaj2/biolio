@@ -1,12 +1,11 @@
 import "server-only";
 
 import crypto from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getAdminMfaFactor, verifyTotp } from "@/lib/server/admin/mfa";
 
 export const ADMIN_COOKIE_NAME =
   process.env.NODE_ENV === "production"
@@ -26,42 +25,10 @@ export interface AdminSession {
   roleName: string;
   permissions: string[];
   highRiskPermissions: string[];
-  requiresMfa: boolean;
   issuedAt: number;
   expiresAt: number;
   stepUpAt: number;
-  mfaVerifiedAt: number | null;
   epoch: number;
-}
-
-interface AdminSessionRow {
-  id: string;
-  admin_user_id: string;
-  role_id: string;
-  email_hash: string;
-  expires_at: string;
-  last_seen_at: string;
-  step_up_at: string;
-  mfa_verified_at: string | null;
-  epoch: number;
-  revoked_at: string | null;
-}
-
-interface AdminProfileRow {
-  id: string;
-  email: string;
-  account_status: string;
-}
-
-interface AdminRoleRow {
-  id: string;
-  name: string;
-  requires_mfa: boolean;
-}
-
-interface AdminRolePermissionRow {
-  permission_id: string;
-  is_high_risk?: boolean;
 }
 
 export class AdminAuthError extends Error {
@@ -77,6 +44,12 @@ export class AdminAuthError extends Error {
 
 export function sha256Hex(input: string): string {
   return crypto.createHash("sha256").update(input, "utf8").digest("hex");
+}
+
+export function resolveClientIp(requestHeaders: { get(name: string): string | null }): string {
+  const realIp = requestHeaders.get("x-real-ip")?.trim();
+  const forwarded = requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return realIp || forwarded || "127.0.0.1";
 }
 
 export function constantTimeCompare(a: string, b: string): boolean {
@@ -165,44 +138,23 @@ function getAuthClient() {
 
 async function resolveAdminIdentity(userId: string, roleId?: string) {
   const adminDb = createAdminClient();
-  const assignmentQuery = adminDb.from("admin_user_roles" as never) as unknown as {
-    select: (columns: string) => {
-      eq: (column: string, value: unknown) => {
-        eq: (column: string, value: unknown) => {
-          is: (column: string, value: null) => {
-            limit: (count: number) => Promise<{ data: Array<{ role_id: string }> | null; error: unknown }>;
-          };
-        };
-      };
-    };
-  };
-  const assignmentBuilder = assignmentQuery.select("role_id").eq("user_id", userId).eq("is_active", true);
   // `.is()` is used for nullable revocation timestamps so revoked roles fail closed.
-  const assignmentResult = await assignmentBuilder.is("revoked_at", null).limit(2);
+  const assignmentResult = await adminDb
+    .from("admin_user_roles")
+    .select("role_id")
+    .eq("user_id", userId)
+    .eq("is_active", true)
+    .is("revoked_at", null)
+    .limit(2);
   if (assignmentResult.error || !assignmentResult.data || assignmentResult.data.length !== 1) return null;
   const activeRoleId = assignmentResult.data[0].role_id;
+  if (activeRoleId !== "super_admin") return null;
   if (roleId && activeRoleId !== roleId) return null;
 
   const [profileResult, roleResult, permissionResult] = await Promise.all([
-    (adminDb.from("user_profiles" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string) => {
-          maybeSingle: () => Promise<{ data: AdminProfileRow | null; error: unknown }>;
-        };
-      };
-    }).select("id,email,account_status").eq("id", userId).maybeSingle(),
-    (adminDb.from("admin_role_definitions" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string) => {
-          maybeSingle: () => Promise<{ data: AdminRoleRow | null; error: unknown }>;
-        };
-      };
-    }).select("id,name,requires_mfa").eq("id", activeRoleId).maybeSingle(),
-    (adminDb.from("admin_role_permissions" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string) => Promise<{ data: AdminRolePermissionRow[] | null; error: unknown }>;
-      };
-    }).select("permission_id").eq("role_id", activeRoleId),
+    adminDb.from("user_profiles").select("id,email,account_status").eq("id", userId).maybeSingle(),
+    adminDb.from("admin_role_definitions").select("id,name").eq("id", activeRoleId).maybeSingle(),
+    adminDb.from("admin_role_permissions").select("permission_id").eq("role_id", activeRoleId),
   ]);
   if (profileResult.error || roleResult.error || permissionResult.error) return null;
   const profile = profileResult.data;
@@ -210,11 +162,10 @@ async function resolveAdminIdentity(userId: string, roleId?: string) {
   if (!profile || profile.account_status !== "active" || !role || !permissionResult.data?.length) return null;
 
   const permissionIds = permissionResult.data.map((permission) => permission.permission_id);
-  const highRiskResult = await (adminDb.from("admin_permission_definitions" as never) as unknown as {
-    select: (columns: string) => {
-      in: (column: string, values: string[]) => Promise<{ data: Array<{ id: string; is_high_risk: boolean }> | null; error: unknown }>;
-    };
-  }).select("id,is_high_risk").in("id", permissionIds);
+  const highRiskResult = await adminDb
+    .from("admin_permission_definitions")
+    .select("id,is_high_risk")
+    .in("id", permissionIds);
   if (highRiskResult.error || !highRiskResult.data) return null;
 
   return {
@@ -223,8 +174,9 @@ async function resolveAdminIdentity(userId: string, roleId?: string) {
     roleId: activeRoleId,
     roleName: role.name,
     permissions: permissionIds,
-    highRiskPermissions: highRiskResult.data.filter((permission) => permission.is_high_risk).map((permission) => permission.id),
-    requiresMfa: role.requires_mfa,
+    highRiskPermissions: highRiskResult.data
+      .filter((permission) => permission.is_high_risk)
+      .map((permission) => permission.id),
   };
 }
 
@@ -234,7 +186,6 @@ export async function issueAdminSession(params: {
   email: string;
   ipAddress: string;
   userAgent: string;
-  mfaVerifiedAt?: number | null;
 }): Promise<{ token: string; sessionId: string; expiresAt: number }> {
   const env = getServerEnv();
   const secret = requireSessionSecret();
@@ -245,26 +196,22 @@ export async function issueAdminSession(params: {
   const token = crypto.randomBytes(32).toString("base64url");
   const expiresAt = now + ADMIN_ABSOLUTE_TTL_MS;
   const adminDb = createAdminClient();
-  const insert = (adminDb.from("admin_sessions" as never) as unknown as {
-    insert: (row: Record<string, unknown>) => {
-      select: (columns: string) => {
-        single: () => Promise<{ data: { id: string } | null; error: unknown }>;
-      };
-    };
-  }).insert({
-    token_hash: digestSessionToken(token, secret),
-    admin_user_id: identity.userId,
-    role_id: identity.roleId,
-    email_hash: sha256Hex(identity.email),
-    expires_at: new Date(expiresAt).toISOString(),
-    step_up_at: new Date(now).toISOString(),
-    mfa_verified_at: params.mfaVerifiedAt ? new Date(params.mfaVerifiedAt).toISOString() : null,
-    last_seen_at: new Date(now).toISOString(),
-    ip_hash: sha256Hex(params.ipAddress || "unknown"),
-    user_agent_hash: sha256Hex(params.userAgent || "unknown"),
-    epoch: env.ADMIN_SESSION_EPOCH,
-  }).select("id").single();
-  const { data, error } = await insert;
+  const { data, error } = await adminDb
+    .from("admin_sessions")
+    .insert({
+      token_hash: digestSessionToken(token, secret),
+      admin_user_id: identity.userId,
+      role_id: identity.roleId,
+      email_hash: sha256Hex(identity.email),
+      expires_at: new Date(expiresAt).toISOString(),
+      step_up_at: new Date(now).toISOString(),
+      last_seen_at: new Date(now).toISOString(),
+      ip_hash: sha256Hex(params.ipAddress || "127.0.0.1"),
+      user_agent_hash: sha256Hex(params.userAgent || "unknown"),
+      epoch: env.ADMIN_SESSION_EPOCH,
+    })
+    .select("id")
+    .single();
   if (error || !data?.id) throw new Error("Could not persist the admin session.");
   return { token, sessionId: data.id, expiresAt };
 }
@@ -278,50 +225,60 @@ export async function getVerifiedAdminSession(): Promise<AdminSession | null> {
     return null;
   }
 
-  const cookieStore = await cookies();
-  const token = cookieStore.get(ADMIN_COOKIE_NAME)?.value ||
-    (process.env.NODE_ENV !== "production" ? cookieStore.get("biolio_admin_session")?.value : "") || "";
-  if (!/^[A-Za-z0-9_-]{40,50}$/.test(token)) return null;
-
   try {
+    const [cookieStore, requestHeaders] = await Promise.all([cookies(), headers()]);
+    const clientIp = resolveClientIp(requestHeaders);
+    if (env.ADMIN_IP_ALLOWLIST.length > 0 && !env.ADMIN_IP_ALLOWLIST.includes(clientIp)) {
+      return null;
+    }
+    const userAgent = requestHeaders.get("user-agent") || "unknown";
+
+    const token =
+      cookieStore.get(ADMIN_COOKIE_NAME)?.value ||
+      (process.env.NODE_ENV !== "production" ? cookieStore.get("biolio_admin_session")?.value : "") ||
+      "";
+    if (!/^[A-Za-z0-9_-]{40,50}$/.test(token)) return null;
+
     const adminDb = createAdminClient();
-    const sessionQuery = (adminDb.from("admin_sessions" as never) as unknown as {
-      select: (columns: string) => {
-        eq: (column: string, value: string) => {
-          maybeSingle: () => Promise<{ data: AdminSessionRow | null; error: unknown }>;
-        };
-      };
-    }).select("id,admin_user_id,role_id,email_hash,expires_at,last_seen_at,step_up_at,mfa_verified_at,epoch,revoked_at");
-    const { data: row, error } = await sessionQuery.eq("token_hash", digestSessionToken(token, secret)).maybeSingle();
+    const { data: row, error } = await adminDb
+      .from("admin_sessions")
+      .select("id,admin_user_id,role_id,email_hash,ip_hash,user_agent_hash,expires_at,last_seen_at,step_up_at,epoch,revoked_at")
+      .eq("token_hash", digestSessionToken(token, secret))
+      .maybeSingle();
     if (error || !row || row.revoked_at || row.epoch !== env.ADMIN_SESSION_EPOCH) return null;
+
+    // P1-01: Enforce IP & User-Agent binding for every authenticated admin request.
+    if (
+      !constantTimeCompare(row.ip_hash, sha256Hex(clientIp)) ||
+      !constantTimeCompare(row.user_agent_hash, sha256Hex(userAgent))
+    ) {
+      return null;
+    }
 
     const now = Date.now();
     const expiresAt = new Date(row.expires_at).getTime();
     const lastSeenAt = new Date(row.last_seen_at).getTime();
     const stepUpAt = new Date(row.step_up_at).getTime();
     if (
-      !row.admin_user_id || !row.role_id ||
-      !Number.isFinite(expiresAt) || expiresAt <= now ||
-      !Number.isFinite(lastSeenAt) || now - lastSeenAt > ADMIN_IDLE_TTL_MS ||
+      !row.admin_user_id ||
+      !row.role_id ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt <= now ||
+      !Number.isFinite(lastSeenAt) ||
+      now - lastSeenAt > ADMIN_IDLE_TTL_MS ||
       !Number.isFinite(stepUpAt)
-    ) return null;
+    ) {
+      return null;
+    }
 
     const identity = await resolveAdminIdentity(row.admin_user_id, row.role_id);
     if (!identity || !constantTimeCompare(row.email_hash, sha256Hex(identity.email))) return null;
 
-    let mfaVerifiedAt = row.mfa_verified_at ? new Date(row.mfa_verified_at).getTime() : null;
-    if (mfaVerifiedAt !== null) {
-      const factor = await getAdminMfaFactor(identity.userId);
-      if (!factor?.confirmedAt || new Date(factor.confirmedAt).getTime() > mfaVerifiedAt) mfaVerifiedAt = null;
-    }
-
     if (now - lastSeenAt > 60_000) {
-      const update = (adminDb.from("admin_sessions" as never) as unknown as {
-        update: (values: Record<string, unknown>) => {
-          eq: (column: string, value: string) => Promise<{ error: unknown }>;
-        };
-      }).update({ last_seen_at: new Date(now).toISOString() });
-      const { error: updateError } = await update.eq("id", row.id);
+      const { error: updateError } = await adminDb
+        .from("admin_sessions")
+        .update({ last_seen_at: new Date(now).toISOString() })
+        .eq("id", row.id);
       if (updateError) return null;
     }
 
@@ -332,7 +289,6 @@ export async function getVerifiedAdminSession(): Promise<AdminSession | null> {
       issuedAt: lastSeenAt,
       expiresAt,
       stepUpAt,
-      mfaVerifiedAt,
       epoch: row.epoch,
     };
   } catch {
@@ -346,18 +302,12 @@ export async function requireAdminPermission(
 ): Promise<AdminSession> {
   const session = await getVerifiedAdminSession();
   if (!session) throw new AdminAuthError("Admin authentication is required.", 401, "ADMIN_UNAUTHENTICATED");
-  if (session.requiresMfa && !session.mfaVerifiedAt) {
-    throw new AdminAuthError("Verify an authenticator to access the admin console.", 428, "ADMIN_MFA_REQUIRED");
-  }
   if (!session.permissions.includes(permission)) {
     throw new AdminAuthError("Your administrator role does not allow this action.", 403, "ADMIN_PERMISSION_DENIED");
   }
   if (options.stepUp !== false && session.highRiskPermissions.includes(permission)) {
-    if (session.requiresMfa && !session.mfaVerifiedAt) {
-      throw new AdminAuthError("Set up and verify an authenticator app before this privileged action.", 428, "ADMIN_MFA_REQUIRED");
-    }
-    if (!session.mfaVerifiedAt || Date.now() - session.stepUpAt > ADMIN_STEP_UP_TTL_MS) {
-      throw new AdminAuthError("Re-verify your password and authenticator code to continue.", 428, "ADMIN_STEP_UP_REQUIRED");
+    if (Date.now() - session.stepUpAt > ADMIN_STEP_UP_TTL_MS) {
+      throw new AdminAuthError("Re-verify your password to continue.", 428, "ADMIN_STEP_UP_REQUIRED");
     }
   }
   return session;
@@ -366,7 +316,6 @@ export async function requireAdminPermission(
 export async function requireAdminPagePermission(permission: string): Promise<AdminSession> {
   const session = await getVerifiedAdminSession();
   if (!session) redirect("/admin/login");
-  if (session.requiresMfa && !session.mfaVerifiedAt) redirect("/admin/security/mfa");
   if (!session.permissions.includes(permission)) notFound();
   return session;
 }
@@ -387,29 +336,22 @@ export async function verifyAdminReauthentication(
   }
 }
 
-export async function updateAdminSessionStepUp(
-  sessionId: string,
-  mfaVerifiedAt: number
-): Promise<void> {
+export async function updateAdminSessionStepUp(sessionId: string): Promise<void> {
   const now = new Date().toISOString();
   const adminDb = createAdminClient();
-  const update = (adminDb.from("admin_sessions" as never) as unknown as {
-    update: (values: Record<string, unknown>) => {
-      eq: (column: string, value: string) => Promise<{ error: unknown }>;
-    };
-  }).update({ step_up_at: now, mfa_verified_at: new Date(mfaVerifiedAt).toISOString() });
-  const { error } = await update.eq("id", sessionId);
+  const { error } = await adminDb
+    .from("admin_sessions")
+    .update({ step_up_at: now })
+    .eq("id", sessionId);
   if (error) throw new Error("Could not update administrator step-up state.");
 }
 
 export async function revokeAdminSession(sessionId: string): Promise<void> {
   const adminDb = createAdminClient();
-  const update = (adminDb.from("admin_sessions" as never) as unknown as {
-    update: (values: Record<string, unknown>) => {
-      eq: (column: string, value: string) => Promise<{ error: unknown }>;
-    };
-  }).update({ revoked_at: new Date().toISOString() });
-  const { error } = await update.eq("id", sessionId);
+  const { error } = await adminDb
+    .from("admin_sessions")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("id", sessionId);
   if (error) throw new Error("Could not revoke administrator session.");
 }
 
@@ -422,26 +364,15 @@ export async function authenticateSupabaseAdmin(email: string, password: string)
 
 export async function getAdminRoleForUser(userId: string) {
   const adminDb = createAdminClient();
-  const query = adminDb.from("admin_user_roles" as never) as unknown as {
-    select: (columns: string) => {
-      eq: (column: string, value: unknown) => {
-        eq: (column: string, value: unknown) => {
-          is: (column: string, value: null) => {
-            limit: (count: number) => Promise<{ data: Array<{ role_id: string }> | null; error: unknown }>;
-          };
-        };
-      };
-    };
-  };
-  const { data, error } = await query.select("role_id").eq("user_id", userId).eq("is_active", true).is("revoked_at", null).limit(2);
+  const { data, error } = await adminDb
+    .from("admin_user_roles")
+    .select("role_id")
+    .eq("user_id", userId)
+    .eq("is_active", true)
+    .is("revoked_at", null)
+    .limit(2);
   if (error || !data || data.length !== 1) return null;
   return resolveAdminIdentity(userId, data[0].role_id);
-}
-
-export async function verifyAdminMfaCode(userId: string, submittedCode: string): Promise<boolean> {
-  const factor = await getAdminMfaFactor(userId);
-  if (!factor?.confirmedAt) return false;
-  return verifyTotp(factor.secret, submittedCode);
 }
 
 export function getAdminAuthClient() {

@@ -3,12 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyOAuthState, encryptToken } from "@/lib/server/crypto/token";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
-
-interface ExistingConnectionRow {
-  id: string;
-  workspace_id: string;
-  ig_user_id: string;
-}
+import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
 
 interface IgTokenResponse {
   access_token?: string;
@@ -110,9 +105,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const origin =
-      env.NEXT_PUBLIC_SITE_URL ||
-      `https://${request.headers.get("host") || "biolio.site"}`;
+    const origin = publicSiteOrigin(request.nextUrl.origin);
     const redirectUri = `${origin}/api/instagram/callback`;
 
     // 3. Exchange authorization code for short-lived access token
@@ -202,14 +195,13 @@ export async function GET(request: NextRequest) {
     }
 
     // 6. Check if this Instagram account is already attached to a different workspace
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
 
-    const { data: existingConn } = (await db
+    const { data: existingConn } = await db
       .from("instagram_connections")
       .select("id, workspace_id, ig_user_id")
       .eq("ig_user_id", igUserId)
-      .maybeSingle()) as { data: ExistingConnectionRow | null };
+      .maybeSingle();
 
     if (existingConn && existingConn.workspace_id !== workspaceId) {
       return NextResponse.redirect(
@@ -252,19 +244,16 @@ export async function GET(request: NextRequest) {
       throw new Error(connErr?.message || "Failed to persist Instagram connection.");
     }
 
-    // 8. Store encrypted token in private_integrations.instagram_credentials
+    // 8. Store encrypted token in private_integrations.instagram_credentials via RPC
     const encryptedTokenString = encryptToken(longLivedToken);
-    const tokenBuffer = Buffer.from(encryptedTokenString, "utf8");
-
-    await db.from("private_integrations.instagram_credentials" as never).upsert(
-      {
-        connection_id: connection.id,
-        encrypted_access_token: tokenBuffer,
-        key_version: 1,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "connection_id" }
-    );
+    const { error: credErr } = await db.rpc("upsert_instagram_credentials", {
+      p_connection_id: connection.id,
+      p_encrypted_access_token: encryptedTokenString,
+      p_key_version: 1,
+    });
+    if (credErr) {
+      throw new Error("Failed to store encrypted Instagram credentials.");
+    }
 
     // 9. Redirect back to automation dashboard with success parameter
     return NextResponse.redirect(

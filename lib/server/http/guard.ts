@@ -107,16 +107,8 @@ export async function requireWorkspaceAccess(options?: {
   const adminDb = createAdminClient();
 
   // Check user_profiles account_status
-  const { data: profile, error: profileError } = await (adminDb.from("user_profiles" as never) as unknown as {
-    select: (col: string) => {
-      eq: (col2: string, val: string) => {
-        maybeSingle: () => Promise<{
-          data: { account_status: string } | null;
-          error: { message: string } | null;
-        }>;
-      };
-    };
-  })
+  const { data: profile, error: profileError } = await adminDb
+    .from("user_profiles")
     .select("account_status")
     .eq("id", user.id)
     .maybeSingle();
@@ -133,20 +125,8 @@ export async function requireWorkspaceAccess(options?: {
   }
 
   // Resolve active workspace membership from session
-  const { data: memberships, error: membershipError } = await (adminDb.from("workspace_members" as never) as unknown as {
-    select: (cols: string) => {
-      eq: (col: string, val: string) => {
-        eq: (col2: string, val2: string) => {
-          order: (col3: string, opt: { ascending: boolean }) => {
-            limit: (n: number) => Promise<{
-              data: Array<{ workspace_id: string; role: string; status: string }> | null;
-              error: { message: string } | null;
-            }>;
-          };
-        };
-      };
-    };
-  })
+  const { data: memberships, error: membershipError } = await adminDb
+    .from("workspace_members")
     .select("workspace_id, role, status")
     .eq("user_id", user.id)
     .eq("status", "active")
@@ -160,18 +140,8 @@ export async function requireWorkspaceAccess(options?: {
 
   // Fallback: check if user owns a workspace directly
   if (!membership) {
-    const { data: ownedWs, error: ownershipError } = await (adminDb.from("workspaces" as never) as unknown as {
-      select: (cols: string) => {
-        eq: (col: string, val: string) => {
-          order: (col2: string, opt: { ascending: boolean }) => {
-          limit: (n: number) => Promise<{
-            data: Array<{ id: string }> | null;
-            error: { message: string } | null;
-          }>;
-          };
-        };
-      };
-    })
+    const { data: ownedWs, error: ownershipError } = await adminDb
+      .from("workspaces")
       .select("id")
       .eq("owner_id", user.id)
       .order("created_at", { ascending: true })
@@ -219,16 +189,8 @@ export async function requireWorkspaceAccess(options?: {
   }
   const validatedRole = role as WorkspaceAccessContext["role"];
 
-  const { data: ws, error: workspaceError } = await (adminDb.from("workspaces" as never) as unknown as {
-    select: (cols: string) => {
-      eq: (col: string, val: string) => {
-        maybeSingle: () => Promise<{
-          data: { id: string; name: string; slug: string; status: string } | null;
-          error: { message: string } | null;
-        }>;
-      };
-    };
-  })
+  const { data: ws, error: workspaceError } = await adminDb
+    .from("workspaces")
     .select("id, name, slug, status")
     .eq("id", membership.workspace_id)
     .maybeSingle();
@@ -277,10 +239,6 @@ export async function requireSuperAdmin(options?: {
       "UNAUTHENTICATED",
       "Valid Super Admin operator session required."
     );
-  }
-
-  if (session.requiresMfa && !session.mfaVerifiedAt) {
-    throw new RouteAccessError(428, "ADMIN_MFA_REQUIRED", "Verify an authenticator to continue.");
   }
 
   if (

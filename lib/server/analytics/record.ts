@@ -117,11 +117,7 @@ export async function recordAnalyticsEvent(options: AnalyticsRecordOptions): Pro
 
     const adminDb = createAdminClient();
 
-    await (
-      adminDb.from("analytics_events" as never) as unknown as {
-        insert: (row: Record<string, unknown>) => Promise<unknown>;
-      }
-    ).insert({
+    await adminDb.from("analytics_events").insert({
       workspace_id: options.workspaceId,
       bio_profile_id: options.bioProfileId || null,
       event_type: options.eventType,

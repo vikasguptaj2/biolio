@@ -6,57 +6,45 @@ import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
-interface QueryResult<T> { data: T[] | null; error: unknown }
-interface PaymentRow {
-  id: string; workspace_id: string; subscription_id: string | null; provider: string;
-  provider_payment_id: string; provider_order_id: string | null; currency: string;
-  amount_minor: number; refunded_amount_minor: number; status: string; created_at: string;
-}
-interface SubscriptionRow {
-  id: string; workspace_id: string; plan_id: string; module: string; status: string;
-  billing_interval: string; currency: string; base_amount_minor: number;
-  discount_amount_minor: number; final_amount_minor: number; current_period_start: string | null;
-  current_period_end: string | null; cancel_at_period_end: boolean; created_at: string;
-}
-interface RefundRow {
-  id: string; payment_id: string; workspace_id: string | null; provider: string;
-  provider_refund_id: string | null; amount_minor: number; reason: string;
-  status: string; created_at: string; confirmed_at: string | null;
-  idempotency_key?: string; initiated_by?: string | null;
-}
-
 export async function GET() {
   try {
     const actor = await requireAdminPermission("billing.read", { stepUp: false });
     const canRefund = actor.permissions.includes("billing.refund");
     const adminDb = createAdminClient();
-    const readRows = (tableName: string, columns: string, orderBy: string) => {
-      const table = adminDb.from(tableName as never) as unknown as {
-        select(columns: string): { order(column: string, options: { ascending: boolean }): { limit(count: number): Promise<QueryResult<Record<string, unknown>>> } };
-      };
-      return table.select(columns).order(orderBy, { ascending: false }).limit(100);
-    };
     const [paymentResult, subscriptionResult, refundResult] = await Promise.all([
-      readRows("payments", "id,workspace_id,subscription_id,provider,provider_payment_id,provider_order_id,currency,amount_minor,refunded_amount_minor,status,created_at", "created_at"),
-      readRows("subscriptions", "id,workspace_id,plan_id,module,status,billing_interval,currency,base_amount_minor,discount_amount_minor,final_amount_minor,current_period_start,current_period_end,cancel_at_period_end,created_at", "created_at"),
-      readRows("refund_events", `id,payment_id,workspace_id,provider,provider_refund_id,amount_minor,reason,status,created_at,confirmed_at${canRefund ? ",idempotency_key,initiated_by" : ""}`, "created_at"),
+      adminDb
+        .from("payments")
+        .select("id,workspace_id,subscription_id,provider,provider_payment_id,provider_order_id,currency,amount_minor,refunded_amount_minor,status,created_at")
+        .order("created_at", { ascending: false })
+        .limit(100),
+      adminDb
+        .from("subscriptions")
+        .select("id,workspace_id,plan_id,module,status,billing_interval,currency,base_amount_minor,discount_amount_minor,final_amount_minor,current_period_start,current_period_end,cancel_at_period_end,created_at")
+        .order("created_at", { ascending: false })
+        .limit(100),
+      canRefund
+        ? adminDb
+            .from("refund_events")
+            .select("id,payment_id,workspace_id,provider,provider_refund_id,amount_minor,reason,status,created_at,confirmed_at,idempotency_key,initiated_by")
+            .order("created_at", { ascending: false })
+            .limit(100)
+        : adminDb
+            .from("refund_events")
+            .select("id,payment_id,workspace_id,provider,provider_refund_id,amount_minor,reason,status,created_at,confirmed_at")
+            .order("created_at", { ascending: false })
+            .limit(100),
     ]);
     if (paymentResult.error || subscriptionResult.error || refundResult.error) throw new Error("Billing records are unavailable.");
     return NextResponse.json({
-      payments: paymentResult.data as unknown as PaymentRow[],
-      subscriptions: subscriptionResult.data as unknown as SubscriptionRow[],
-      refunds: refundResult.data as unknown as RefundRow[],
+      payments: paymentResult.data || [],
+      subscriptions: subscriptionResult.data || [],
+      refunds: refundResult.data || [],
       canRefund,
       actorId: actor.userId,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return adminErrorResponse(error);
   }
-}
-
-async function callRefundRpc(name: string, args: Record<string, unknown>) {
-  const rpc = createAdminClient().rpc as unknown as (functionName: string, params: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
-  return rpc(name, args);
 }
 
 export async function POST(request: NextRequest) {
@@ -89,15 +77,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Payment, refund amount, idempotency key, and audit reason are required." } }, { status: 422, headers: { "Cache-Control": "no-store" } });
   }
 
-  const args = {
+  const adminDb = createAdminClient();
+  const { data: reservationData, error: reserveError } = await adminDb.rpc("admin_reserve_refund", {
     p_actor_user_id: actor.userId,
     p_actor_role_id: actor.roleId,
     p_payment_id: paymentId,
     p_amount_minor: amountMinor,
     p_idempotency_key: idempotencyKey,
     p_reason: reason,
-  };
-  const { data: reservationData, error: reserveError } = await callRefundRpc("admin_reserve_refund", args);
+  });
   if (reserveError) {
     const status = reserveError.code === "42501" ? 403 : reserveError.code === "P0002" ? 404 : reserveError.code === "23514" ? 409 : reserveError.code === "23505" ? 409 : 422;
     return NextResponse.json({ error: { code: "REFUND_RESERVATION_REJECTED", message: reserveError.message || "Refund could not be reserved." } }, { status, headers: { "Cache-Control": "no-store" } });
@@ -145,7 +133,7 @@ export async function POST(request: NextRequest) {
   }
 
   if (!providerResponse.ok) {
-    await callRefundRpc("admin_fail_refund_reservation", {
+    await adminDb.rpc("admin_fail_refund_reservation", {
       p_actor_user_id: actor.userId,
       p_actor_role_id: actor.roleId,
       p_refund_event_id: refundEventId,
@@ -160,7 +148,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ refundEventId, status: "provider_pending", retryWithSameKey: true, message: "Razorpay accepted the request but the refund reference could not be stored yet. Retry the same request with the same key." }, { status: 202, headers: { "Cache-Control": "no-store" } });
   }
 
-  const { error: bindError } = await callRefundRpc("admin_bind_refund_provider_id", {
+  const { error: bindError } = await adminDb.rpc("admin_bind_refund_provider_id", {
     p_actor_user_id: actor.userId,
     p_actor_role_id: actor.roleId,
     p_refund_event_id: refundEventId,

@@ -35,40 +35,48 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = createAdminClient() as any;
+    const db = createAdminClient();
 
-    // 1. Audit log the deletion before anonymization
+    // 1. Audit log the deletion before anonymization in security_events (P2-06)
     try {
-      await db.from("admin_audit_logs").insert({
+      await db.from("security_events").insert({
+        event_type: "account.erasure_request",
         actor_user_id: ctx.userId,
-        actor_role: ctx.role,
-        action: "account.erasure_request",
-        target_type: "workspace",
-        target_id: ctx.workspaceId,
-        reason: "User requested permanent DPDP account erasure.",
-        result_status: "success",
+        ip_hmac: "workspace_owner_action",
+        endpoint: "/api/account/delete",
+        severity: "medium",
+        details: {
+          workspace_id: ctx.workspaceId,
+          actor_role: ctx.role,
+          reason: "User requested permanent DPDP account erasure.",
+        },
       });
     } catch {
       // Non-fatal
     }
 
-    // 2. Disconnect & purge Instagram credentials
-    const { data: conn } = await db
+    // 2. Disconnect & purge Instagram credentials via encapsulated RPC
+    const { data: conn, error: connLookupError } = await db
       .from("instagram_connections")
       .select("id")
       .eq("workspace_id", ctx.workspaceId)
       .maybeSingle();
 
+    if (connLookupError) {
+      throw new Error("Could not check workspace integrations before deletion.");
+    }
+
     if (conn?.id) {
-      await db
-        .from("private_integrations.instagram_credentials" as never)
-        .delete()
-        .eq("connection_id", conn.id);
+      const { error: credDeleteError } = await db.rpc("delete_instagram_credentials", {
+        p_connection_id: conn.id,
+      });
+      if (credDeleteError) {
+        throw new Error("Could not purge integration credentials during account deletion.");
+      }
     }
 
     // 3. Mark workspace closed & anonymized
-    await db
+    const { error: wsUpdateError } = await db
       .from("workspaces")
       .update({
         status: "closed_anonymized",
@@ -77,8 +85,12 @@ export async function POST(request: NextRequest) {
       })
       .eq("id", ctx.workspaceId);
 
+    if (wsUpdateError) {
+      throw new Error("Could not close workspace.");
+    }
+
     // 4. Update user account status
-    await db
+    const { error: profileUpdateError } = await db
       .from("user_profiles")
       .update({
         account_status: "suspended",
@@ -87,6 +99,10 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
       })
       .eq("id", ctx.userId);
+
+    if (profileUpdateError) {
+      throw new Error("Could not anonymize user profile.");
+    }
 
     return NextResponse.json({
       ok: true,

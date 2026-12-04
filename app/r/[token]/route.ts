@@ -31,7 +31,7 @@ export async function GET(
 
   try {
     const adminDb = createAdminClient();
-    const { data, error } = await adminDb.rpc("public_bio_link" as never, { p_token: cleanToken } as never);
+    const { data, error } = await adminDb.rpc("public_bio_link", { p_token: cleanToken });
     if (error) return new NextResponse("Temporarily unavailable", { status: 503, headers: { "Cache-Control": "no-store" } });
     const link = data as LinkRow | null;
     if (!link || !isSafeDestinationUrl(link.url)) return new NextResponse("Not Found", { status: 404 });

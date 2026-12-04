@@ -102,12 +102,14 @@ function ForgotPasswordScreen() {
           ) : (
             <form onSubmit={handleResetRequest} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
+                <label htmlFor="forgot-password-email" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
                   Account Email Address
                 </label>
                 <div className="relative flex items-center">
                   <Mail className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
                   <input
+                    id="forgot-password-email"
+                    name="email"
                     type="email"
                     required
                     autoComplete="email"

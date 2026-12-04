@@ -160,12 +160,14 @@ function SignInScreen() {
           {/* 2. Email & Password Form */}
           <form onSubmit={handleEmailSignIn} className="space-y-4">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
+              <label htmlFor="signin-email" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
                 Email Address
               </label>
               <div className="relative flex items-center">
                 <Mail className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
                 <input
+                  id="signin-email"
+                  name="email"
                   type="email"
                   required
                   autoComplete="email"
@@ -179,7 +181,7 @@ function SignInScreen() {
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351]">
+                <label htmlFor="signin-password" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351]">
                   Password
                 </label>
                 <Link
@@ -192,6 +194,8 @@ function SignInScreen() {
               <div className="relative flex items-center">
                 <Lock className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
                 <input
+                  id="signin-password"
+                  name="password"
                   type="password"
                   required
                   autoComplete="current-password"

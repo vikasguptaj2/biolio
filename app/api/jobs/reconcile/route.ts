@@ -3,15 +3,6 @@ import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-interface PendingSessionRow {
-  id: string;
-  workspace_id: string;
-  amount_minor: number;
-  currency: string;
-  razorpay_order_id: string | null;
-  created_at: string;
-}
-
 interface RazorpayPayment {
   id: string;
   order_id: string;
@@ -36,32 +27,27 @@ async function getOrCreateReconciliationEvent(
   paymentId: string
 ): Promise<string> {
   const eventId = `reconcile_capture_${paymentId}`;
-  const events = db.from("provider_events" as never) as unknown as {
-    insert: (row: Record<string, unknown>) => {
-      select: (columns: string) => {
-        maybeSingle: () => Promise<{ data: { id: string } | null; error: { code?: string } | null }>;
-      };
-    };
-    select: (columns: string) => {
-      eq: (column: string, value: string) => {
-        eq: (column2: string, value2: string) => {
-          maybeSingle: () => Promise<{ data: { id: string } | null; error: unknown }>;
-        };
-      };
-    };
-  };
-  const inserted = await events.insert({
-    provider: "razorpay",
-    provider_event_id: eventId,
-    event_type: "reconciliation.payment_captured",
-    signature_verified: false,
-    processing_status: "received",
-    redacted_summary: { source: "razorpay_api" },
-  }).select("id").maybeSingle();
+  const inserted = await db
+    .from("provider_events")
+    .insert({
+      provider: "razorpay",
+      provider_event_id: eventId,
+      event_type: "reconciliation.payment_captured",
+      signature_verified: false,
+      processing_status: "received",
+      redacted_summary: { source: "razorpay_api" },
+    })
+    .select("id")
+    .maybeSingle();
   if (inserted.data) return inserted.data.id;
   if (inserted.error?.code !== "23505") throw new Error("Reconciliation event could not be recorded.");
 
-  const existing = await events.select("id").eq("provider", "razorpay").eq("provider_event_id", eventId).maybeSingle();
+  const existing = await db
+    .from("provider_events")
+    .select("id")
+    .eq("provider", "razorpay")
+    .eq("provider_event_id", eventId)
+    .maybeSingle();
   if (existing.error || !existing.data) throw new Error("Reconciliation event could not be loaded.");
   return existing.data.id;
 }
@@ -76,10 +62,7 @@ export async function GET(request: NextRequest) {
   }
 
   const db = createAdminClient();
-  const expiry = await (db.rpc as unknown as (
-    name: string,
-    args?: Record<string, unknown>
-  ) => Promise<{ data: unknown; error: unknown }>) ("expire_due_bio_subscriptions", {});
+  const expiry = await db.rpc("expire_due_bio_subscriptions");
   if (expiry.error) {
     return NextResponse.json(
       { error: { code: "ENTITLEMENT_EXPIRY_FAILED", message: "Paid Bio terms could not be reconciled." } },
@@ -99,18 +82,8 @@ export async function GET(request: NextRequest) {
   const now = Date.now();
   const fifteenMinutesAgo = new Date(now - 15 * 60 * 1000).toISOString();
   const twentyFourHoursAgo = new Date(now - 24 * 60 * 60 * 1000).toISOString();
-  const checkouts = db.from("checkout_sessions" as never) as unknown as {
-    select: (columns: string) => {
-      eq: (column: string, value: string) => {
-        lte: (column2: string, value2: string) => {
-          order: (column3: string, options: { ascending: boolean }) => {
-            limit: (count: number) => Promise<{ data: PendingSessionRow[] | null; error: unknown }>;
-          };
-        };
-      };
-    };
-  };
-  const { data: pendingSessions, error: queryError } = await checkouts
+  const { data: pendingSessions, error: queryError } = await db
+    .from("checkout_sessions")
     .select("id, workspace_id, amount_minor, currency, razorpay_order_id, created_at")
     .eq("status", "pending")
     .lte("created_at", fifteenMinutesAgo)
@@ -161,20 +134,14 @@ export async function GET(request: NextRequest) {
 
         if (captured) {
           const eventRowId = await getOrCreateReconciliationEvent(db, captured.id);
-          const result = await (db.rpc as unknown as (
-            name: string,
-            args: Record<string, unknown>
-          ) => Promise<{ data: unknown; error: unknown }>) (
-            "process_razorpay_payment",
-            {
-              p_checkout_session_id: session.id,
-              p_payment_id: captured.id,
-              p_amount_minor: captured.amount,
-              p_currency: captured.currency,
-              p_provider_event_row_id: eventRowId,
-              p_order_id: captured.order_id,
-            }
-          );
+          const result = await db.rpc("process_razorpay_payment", {
+            p_checkout_session_id: session.id,
+            p_payment_id: captured.id,
+            p_amount_minor: captured.amount,
+            p_currency: captured.currency,
+            p_provider_event_row_id: eventRowId,
+            p_order_id: captured.order_id,
+          });
           if (result.error) {
             providerErrors += 1;
             continue;
@@ -193,13 +160,10 @@ export async function GET(request: NextRequest) {
     // confirms there is no captured payment. A checkout with no stored order ID
     // can still be fulfilled later by its signed webhook and order note.
     if (oldEnoughToExpire && (providerConfirmedNoCapture || !session.razorpay_order_id)) {
-      const result = await (db.rpc as unknown as (
-        name: string,
-        args: Record<string, unknown>
-      ) => Promise<{ data: unknown; error: unknown }>) (
-        "expire_stale_checkout",
-        { p_checkout_session_id: session.id, p_expired_before: twentyFourHoursAgo }
-      );
+      const result = await db.rpc("expire_stale_checkout", {
+        p_checkout_session_id: session.id,
+        p_expired_before: twentyFourHoursAgo,
+      });
       if (result.error) providerErrors += 1;
       else expiredCount += 1;
     }

@@ -10,53 +10,18 @@ function moneyMinor(amount: number, currency: string) {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: 2 }).format(amount / 100);
 }
 
-interface CampaignItem {
-  id: string;
-  name: string;
-  description?: string | null;
-  is_active: boolean;
-  scope_type: string;
-  discount_type: string;
-  discount_value: number;
-  max_redemptions_total?: number | null;
-  reserved_or_redeemed_total: number;
-  expires_at: string | null;
-  coupon_codes?: Array<{ id: string; code_masked_preview: string; is_active: boolean }>;
-}
-
-interface RedemptionItem {
-  id: string;
-  status: string;
-  subtotal_minor: number;
-  discount_minor: number;
-  discount_applied_minor?: number;
-  currency: string;
-  created_at: string;
-  confirmed_at?: string | null;
-}
-
 export default async function AdminCouponsPage() {
   await requireAdminPagePermission("promotions.manage");
   const adminDb = createAdminClient();
 
   const [{ data: campaigns, error: campaignError }, { data: redemptions, error: redemptionError }] = await Promise.all([
-    (adminDb.from("promotions" as never) as unknown as {
-      select: (q: string) => {
-        order: (col: string, opt: { ascending: boolean }) => Promise<{ data: CampaignItem[] | null; error: unknown }>;
-      };
-    })
+    adminDb
+      .from("promotions")
       .select("*, coupon_codes(id, code_masked_preview, is_active)")
       .order("created_at", { ascending: false }),
-    (adminDb.from("coupon_redemptions" as never) as unknown as {
-      select: (q: string) => {
-        order: (col: string, opt: { ascending: boolean }) => {
-          limit: (n: number) => Promise<{ data: RedemptionItem[] | null; error: unknown }>;
-        };
-      };
-    })
-      .select(
-        "id, status, subtotal_minor, discount_minor, currency, created_at, confirmed_at"
-      )
+    adminDb
+      .from("coupon_redemptions")
+      .select("id, status, subtotal_minor, discount_minor, currency, created_at, confirmed_at")
       .order("created_at", { ascending: false })
       .limit(20),
   ]);
@@ -65,14 +30,14 @@ export default async function AdminCouponsPage() {
     <div className="space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full bg-[#c9b5f4]/15 border border-[#c9b5f4]/30 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#c9b5f4] mb-3">
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#f36b3f]/30 bg-[#f36b3f]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#b84a27] mb-3">
             <TicketPercent className="h-3.5 w-3.5" />
             Two-Phase Promotional Engine
           </div>
-          <h1 className="font-display text-3xl font-extrabold text-white tracking-tight">
+          <h1 className="font-editorial text-3xl font-semibold text-[#211b29] tracking-tight">
             Bio promotions &amp; redemptions
           </h1>
-          <p className="text-xs text-[#9e93a4] mt-1">
+          <p className="text-xs text-[#7c727e] mt-1">
             Coupon codes are stored as keyed hashes. Promotion, code, usage limit, and audit event are created in one database transaction. Codes created here apply to Biolio Bio only.
           </p>
         </div>
@@ -170,7 +135,7 @@ export default async function AdminCouponsPage() {
                 <div className="text-[#e5dcd1]">
                   Saved{" "}
                   <strong className="text-[#6ac2a2]">
-                    {moneyMinor((r.discount_minor ?? r.discount_applied_minor) || 0, r.currency)}
+                    {moneyMinor(r.discount_minor || 0, r.currency)}
                   </strong>{" "}
                   on {moneyMinor(r.subtotal_minor || 0, r.currency)}
                 </div>

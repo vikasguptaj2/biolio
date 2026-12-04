@@ -173,7 +173,7 @@ function SignUpScreen() {
         {/* 1. Google 1-Click OAuth */}
         <form onSubmit={handleContinueWithGoogle} className="space-y-3">
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
+            <label htmlFor="signup-handle" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
               Desired Handle (Optional)
             </label>
             <div className="flex items-center rounded-xl border border-[#e5dcd1] bg-[#fbf8f2] px-3.5 py-2.5 focus-within:border-[#f36b3f]">
@@ -181,6 +181,8 @@ function SignUpScreen() {
                 biolio.site/
               </span>
               <input
+                id="signup-handle"
+                name="handle"
                 type="text"
                 value={handleInput}
                 onChange={(e) =>
@@ -221,12 +223,14 @@ function SignUpScreen() {
         {/* 2. Email & Password Sign Up Form */}
         <form onSubmit={handleEmailSignUp} className="space-y-3.5">
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
+            <label htmlFor="signup-full-name" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
               Full Name
             </label>
             <div className="relative flex items-center">
               <User className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
               <input
+                id="signup-full-name"
+                name="fullName"
                 type="text"
                 autoComplete="name"
                 value={fullName}
@@ -238,12 +242,14 @@ function SignUpScreen() {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
+            <label htmlFor="signup-email" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
               Email Address
             </label>
             <div className="relative flex items-center">
               <Mail className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
               <input
+                id="signup-email"
+                name="email"
                 type="email"
                 required
                 autoComplete="email"
@@ -256,12 +262,14 @@ function SignUpScreen() {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
+            <label htmlFor="signup-password" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
               Password (min. 8 characters)
             </label>
             <div className="relative flex items-center">
               <Lock className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
               <input
+                id="signup-password"
+                name="password"
                 type="password"
                 required
                 minLength={8}

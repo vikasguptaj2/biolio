@@ -255,19 +255,19 @@ export function CreateCouponCampaignModal() {
                     className="w-full rounded-xl border border-[#2e2638] bg-[#16121c] px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#c9b5f4]"
                   >
                     <option value="percentage">Percentage (%)</option>
-                    <option value="fixed_amount">Fixed Minor ($)</option>
+                    <option value="fixed_amount">Fixed Amount (₹ INR)</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-[#9e93a4] mb-1">
-                    {discountType === "percentage" ? "Discount (%)" : "Discount (₹)"}
+                    {discountType === "percentage" ? "Discount (%)" : "Discount (₹ INR)"}
                   </label>
                   <input
                     type="number"
                     required
                     min="1"
-                    max={discountType === "percentage" ? "100" : undefined}
-                    placeholder="25"
+                    max={discountType === "percentage" ? "100" : "20000000"}
+                    placeholder={discountType === "percentage" ? "25" : "200"}
                     value={discountValue}
                     onChange={(e) => setDiscountValue(e.target.value)}
                     className="w-full rounded-xl border border-[#2e2638] bg-[#16121c] px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-[#c9b5f4]"
@@ -431,10 +431,9 @@ export function FeatureFlagToggleButton({
 }
 
 /** Re-authenticates an administrator before high-risk permission use. */
-export function AdminStepUpButton({ mfaVerified }: { mfaVerified: boolean }) {
+export function AdminStepUpButton() {
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
-  const [totp, setTotp] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -448,16 +447,15 @@ export function AdminStepUpButton({ mfaVerified }: { mfaVerified: boolean }) {
       const response = await fetch("/api/admin/step-up", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password, totp }),
+        body: JSON.stringify({ password }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
         const message = body?.error?.message || body?.error || "Step-up verification failed.";
-        throw new Error(`${message}${response.status === 428 ? " Set up your authenticator from Security." : ""}`);
+        throw new Error(message);
       }
       setSuccess(true);
       setPassword("");
-      setTotp("");
       setTimeout(() => window.location.reload(), 500);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Step-up verification failed.");
@@ -469,16 +467,15 @@ export function AdminStepUpButton({ mfaVerified }: { mfaVerified: boolean }) {
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-[#e0d1f4] transition-colors hover:bg-white/10">
-        <ShieldCheck className="h-4 w-4" />{mfaVerified ? "Re-verify privileged access" : "Verify privileged access"}
+        <ShieldCheck className="h-4 w-4" />Re-verify privileged access
       </button>
       {open ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby="admin-step-up-title">
           <form onSubmit={verify} className="w-full max-w-md space-y-4 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 text-[#211b29] shadow-2xl">
-            <div><h2 id="admin-step-up-title" className="text-lg font-bold">Verify privileged access</h2><p className="mt-1 text-xs text-[#77707a]">Enter your password and current authenticator code. Verification lasts 15 minutes.</p></div>
+            <div><h2 id="admin-step-up-title" className="text-lg font-bold">Verify privileged access</h2><p className="mt-1 text-xs text-[#77707a]">Enter your administrator password. Verification lasts 15 minutes.</p></div>
             {error ? <div role="alert" className="rounded-lg bg-red-50 p-3 text-xs text-red-800">{error}</div> : null}
             {success ? <div role="status" className="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-800">Verified. Refreshing the console…</div> : null}
             <label className="block text-xs font-semibold">Password<input required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1.5 w-full rounded-lg border border-[#ded5ca] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#f36b3f]" /></label>
-            <label className="block text-xs font-semibold">6-digit authenticator code<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,8}" maxLength={8} value={totp} onChange={(event) => setTotp(event.target.value)} className="mt-1.5 w-full rounded-lg border border-[#ded5ca] bg-white px-3 py-2.5 text-center font-mono tracking-[0.3em] outline-none focus:border-[#f36b3f]" /></label>
             <div className="flex justify-end gap-2"><button type="button" onClick={() => setOpen(false)} className="rounded-lg border border-[#ded5ca] px-4 py-2 text-xs font-bold">Cancel</button><button disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}Verify</button></div>
           </form>
         </div>

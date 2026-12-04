@@ -7,6 +7,7 @@ import {
 } from "@/lib/server/http/guard";
 import { generateOAuthState } from "@/lib/server/crypto/token";
 import { getServerEnv } from "@/lib/server/config/env";
+import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
 
 /**
  * INSTAGRAM OAUTH CONNECT INITIATOR (`GET /api/instagram/connect`)
@@ -26,7 +27,7 @@ export async function GET(request: NextRequest) {
       module: "instagram_automation",
     });
 
-    const env = getServerEnv();
+    getServerEnv();
     const metaAppId = process.env.META_APP_ID || process.env.INSTAGRAM_APP_ID;
 
     if (!metaAppId) {
@@ -42,10 +43,7 @@ export async function GET(request: NextRequest) {
       userId: ctx.userId,
     });
 
-    const origin =
-      env.NEXT_PUBLIC_SITE_URL ||
-      request.headers.get("origin") ||
-      `https://${request.headers.get("host") || "biolio.site"}`;
+    const origin = publicSiteOrigin(request.nextUrl.origin);
 
     const redirectUri = `${origin}/api/instagram/callback`;
 

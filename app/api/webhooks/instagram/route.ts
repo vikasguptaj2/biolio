@@ -46,35 +46,6 @@ interface WebhookPayload {
   entry?: WebhookEntry[];
 }
 
-interface ConnectionRow {
-  id: string;
-  workspace_id: string;
-  ig_user_id: string;
-  ig_username: string;
-  status: string;
-}
-
-interface EntitlementRow {
-  ig_state: string;
-  automation_monthly_action_quota: number;
-  automation_monthly_actions_used: number;
-}
-
-interface AutomationRuleRow {
-  id: string;
-  scope?: string;
-  target_scope?: string;
-  target_media_id?: string | null;
-  selected_media_ids?: string[] | null;
-  match_mode: string;
-  keywords: string[] | null;
-  rule_version?: number;
-}
-
-interface WebhookEventRow {
-  id: string;
-}
-
 export async function GET(request: NextRequest) {
   if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const { searchParams } = new URL(request.url);
@@ -180,15 +151,8 @@ export async function POST(request: NextRequest) {
     const adminDb = createAdminClient();
 
     // 3. Check global operational killswitch
-    const { data: killswitch } = await (
-      adminDb.from("feature_flags" as never) as unknown as {
-        select: (cols: string) => {
-          eq: (col: string, val: string) => {
-            maybeSingle: () => Promise<{ data: { is_enabled: boolean } | null }>;
-          };
-        };
-      }
-    )
+    const { data: killswitch } = await adminDb
+      .from("feature_flags")
       .select("is_enabled")
       .eq("key", "killswitch.instagram_webhooks")
       .maybeSingle();
@@ -207,17 +171,8 @@ export async function POST(request: NextRequest) {
       const igBusinessAccountId = String(entry.id || "");
       if (!igBusinessAccountId) continue;
 
-      const { data: connection } = await (
-        adminDb.from("instagram_connections" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              eq: (col2: string, val2: string) => {
-                maybeSingle: () => Promise<{ data: ConnectionRow | null }>;
-              };
-            };
-          };
-        }
-      )
+      const { data: connection } = await adminDb
+        .from("instagram_connections")
         .select("id, workspace_id, ig_user_id, ig_username, status")
         .eq("ig_user_id", igBusinessAccountId)
         .eq("status", "connected")
@@ -226,15 +181,8 @@ export async function POST(request: NextRequest) {
       if (!connection) continue;
 
       // Load workspace entitlement state (Layer 4 Module Lock check)
-      const { data: ent } = await (
-        adminDb.from("workspace_entitlements" as never) as unknown as {
-          select: (cols: string) => {
-            eq: (col: string, val: string) => {
-              maybeSingle: () => Promise<{ data: EntitlementRow | null }>;
-            };
-          };
-        }
-      )
+      const { data: ent } = await adminDb
+        .from("workspace_entitlements")
         .select(
           "ig_state, automation_monthly_action_quota, automation_monthly_actions_used"
         )
@@ -269,18 +217,8 @@ export async function POST(request: NextRequest) {
         const dedupeKey = `ig_comment:${igBusinessAccountId}:${commentId}`;
 
         // 1. Schema-aligned insert into instagram_webhook_events (002 schema)
-        const { data: webhookEvent, error: whErr } = await (
-          adminDb.from("instagram_webhook_events" as never) as unknown as {
-            insert: (row: Record<string, unknown>) => {
-              select: (cols: string) => {
-                maybeSingle: () => Promise<{
-                  data: WebhookEventRow | null;
-                  error: unknown;
-                }>;
-              };
-            };
-          }
-        )
+        const { data: webhookEvent, error: whErr } = await adminDb
+          .from("instagram_webhook_events")
           .insert({
             provider_event_id: dedupeKey,
             instagram_connection_id: connection.id,
@@ -308,13 +246,8 @@ export async function POST(request: NextRequest) {
           ent?.ig_state === "locked" ||
           Number(ent?.automation_monthly_action_quota ?? 100) === 0
         ) {
-          await (
-            adminDb.from("instagram_webhook_events" as never) as unknown as {
-              update: (vals: Record<string, unknown>) => {
-                eq: (col: string, val: string) => Promise<unknown>;
-              };
-            }
-          )
+          await adminDb
+            .from("instagram_webhook_events")
             .update({
               processing_status: "skipped",
               processed_at: new Date().toISOString(),
@@ -324,23 +257,9 @@ export async function POST(request: NextRequest) {
         }
 
         // 3. Load enabled automation_rules ordered by priority ASC
-        const { data: rules } = await (
-          adminDb.from("automation_rules" as never) as unknown as {
-            select: (cols: string) => {
-              eq: (col: string, val: string) => {
-                eq: (col2: string, val2: string) => {
-                  eq: (col3: string, val3: boolean) => {
-                    order: (
-                      col4: string,
-                      opt: { ascending: boolean }
-                    ) => Promise<{ data: AutomationRuleRow[] | null }>;
-                  };
-                };
-              };
-            };
-          }
-        )
-          .select("*")
+        const { data: rules } = await adminDb
+          .from("automation_rules")
+          .select("id, target_scope, target_media_id, match_mode, keywords, rule_version")
           .eq("workspace_id", connection.workspace_id)
           .eq("instagram_connection_id", connection.id)
           .eq("is_enabled", true)
@@ -348,19 +267,16 @@ export async function POST(request: NextRequest) {
 
         if (!rules || rules.length === 0) continue;
 
-        let matchedRule: AutomationRuleRow | null = null;
+        let matchedRule: (typeof rules)[number] | null = null;
         let matchedKeyword: string | null = null;
 
         for (const rule of rules) {
-          // Check target_scope / scope
-          const isSpecific =
-            rule.target_scope === "specific_media" ||
-            rule.scope === "selected_media";
-          if (isSpecific) {
-            const allowedIds = rule.selected_media_ids || (rule.target_media_id ? [rule.target_media_id] : []);
-            if (Array.isArray(allowedIds) && allowedIds.length > 0 && !allowedIds.includes(mediaId)) {
-              continue;
-            }
+          if (
+            rule.target_scope === "specific_media" &&
+            rule.target_media_id &&
+            rule.target_media_id !== mediaId
+          ) {
+            continue;
           }
 
           const evalRes = evaluateCommentMatch(
@@ -377,13 +293,8 @@ export async function POST(request: NextRequest) {
         }
 
         if (!matchedRule) {
-          await (
-            adminDb.from("instagram_webhook_events" as never) as unknown as {
-              update: (vals: Record<string, unknown>) => {
-                eq: (col: string, val: string) => Promise<unknown>;
-              };
-            }
-          )
+          await adminDb
+            .from("instagram_webhook_events")
             .update({
               processing_status: "skipped",
               processed_at: new Date().toISOString(),
@@ -393,33 +304,26 @@ export async function POST(request: NextRequest) {
         }
 
         // 4. Record execution in automation_executions matching 002 schema
-        const { error: execErr } = await (
-          adminDb.from("automation_executions" as never) as unknown as {
-            insert: (row: Record<string, unknown>) => Promise<{ error: unknown }>;
-          }
-        ).insert({
-          workspace_id: connection.workspace_id,
-          instagram_connection_id: connection.id,
-          rule_id: matchedRule.id,
-          rule_version_evaluated: matchedRule.rule_version || 1,
-          webhook_event_id: webhookEvent.id,
-          provider_event_id_snapshot: dedupeKey,
-          comment_id: commentId,
-          commenter_ig_id: commenterId || "unknown",
-          commenter_username: commenterUsername,
-          matched_keyword: matchedKeyword || "*",
-          status: "queued",
-        });
+        const { error: execErr } = await adminDb
+          .from("automation_executions")
+          .insert({
+            workspace_id: connection.workspace_id,
+            instagram_connection_id: connection.id,
+            rule_id: matchedRule.id,
+            rule_version_evaluated: matchedRule.rule_version || 1,
+            webhook_event_id: webhookEvent.id,
+            provider_event_id_snapshot: dedupeKey,
+            comment_id: commentId,
+            commenter_ig_id: commenterId || "unknown",
+            commenter_username: commenterUsername,
+            matched_keyword: matchedKeyword || "*",
+            status: "queued",
+          });
 
         if (!execErr) {
           queuedCount += 1;
-          await (
-            adminDb.from("instagram_webhook_events" as never) as unknown as {
-              update: (vals: Record<string, unknown>) => {
-                eq: (col: string, val: string) => Promise<unknown>;
-              };
-            }
-          )
+          await adminDb
+            .from("instagram_webhook_events")
             .update({
               processing_status: "queued",
               processed_at: new Date().toISOString(),

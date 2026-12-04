@@ -4,14 +4,6 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { hashCouponCode } from "@/lib/server/coupons/hash";
 import { handleRouteError, requireWorkspaceAccess, verifySameOrigin } from "@/lib/server/http/guard";
 
-interface PlanRow {
-  module: string;
-  is_active_for_sale: boolean;
-  price_monthly_minor: number;
-  price_annual_minor: number;
-  currency: string;
-}
-
 interface CouponPreviewResult {
   valid: boolean;
   discount_type?: "percentage" | "fixed_amount";
@@ -66,18 +58,9 @@ export async function POST(request: NextRequest) {
     const adminDb = createAdminClient();
 
     // Load plan details
-    const { data: plan } = await (
-      adminDb.from("billing_plans" as never) as unknown as {
-        select: (cols: string) => {
-          eq: (col: string, val: string | number) => {
-            eq: (col2: string, val2: string | number) => {
-              maybeSingle: () => Promise<{ data: PlanRow | null }>;
-            };
-          };
-        };
-      }
-    )
-          .select("module, is_active_for_sale, price_monthly_minor, price_annual_minor, currency")
+    const { data: plan } = await adminDb
+      .from("billing_plans")
+      .select("module, is_active_for_sale, price_monthly_minor, price_annual_minor, currency")
       .eq("id", planId)
       .eq("version", planVersion)
       .maybeSingle();
@@ -96,24 +79,20 @@ export async function POST(request: NextRequest) {
 
     const codeHash = hashCouponCode(rawCode);
 
-    const { data: previewRes, error: rpcErr } = await (
-      adminDb.rpc as unknown as (
-        fn: string,
-        args: Record<string, unknown>
-      ) => Promise<{ data: CouponPreviewResult | null; error: unknown }>
-    )(
-      "preview_coupon",
-      {
-        p_workspace_id: ctx.workspaceId,
-        p_user_email: ctx.userEmail,
-        p_raw_code: codeHash,
-        p_plan_id: planId,
-        p_plan_version: planVersion,
-        p_billing_interval: billingInterval,
-        p_currency: plan.currency || "INR",
-        p_subtotal_minor: subtotalMinor,
-      }
-    );
+    const { data: previewData, error: rpcErr } = await adminDb.rpc("preview_coupon", {
+      p_workspace_id: ctx.workspaceId,
+      p_user_email: ctx.userEmail,
+      p_raw_code: codeHash,
+      p_plan_id: planId,
+      p_plan_version: planVersion,
+      p_billing_interval: billingInterval,
+      p_currency: plan.currency || "INR",
+      p_subtotal_minor: subtotalMinor,
+    });
+    const previewRes =
+      previewData && typeof previewData === "object" && !Array.isArray(previewData)
+        ? (previewData as unknown as CouponPreviewResult)
+        : null;
 
     if (rpcErr || !previewRes) {
       return NextResponse.json(

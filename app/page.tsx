@@ -16,7 +16,7 @@ export default function HomePage() {
           <form action="/signup" className="mt-8 flex max-w-lg flex-wrap gap-2">
             <label className="flex min-w-48 flex-1 items-center gap-1 rounded-xl border border-[#cfc2b9] bg-white px-3">
               <span aria-hidden="true" className="text-[#756674]">@</span><span className="sr-only">Your creator handle</span>
-              <input name="handle" autoCapitalize="none" autoComplete="off" spellCheck={false} minLength={2} maxLength={30} pattern="[a-zA-Z0-9]([a-zA-Z0-9_]|-){1,29}" placeholder="yourname" className="min-w-0 flex-1 bg-transparent py-3 outline-none focus-visible:underline" />
+              <input name="handle" autoCapitalize="none" autoComplete="off" spellCheck={false} minLength={3} maxLength={30} pattern="[a-zA-Z0-9]([a-zA-Z0-9_]|-){2,29}" placeholder="yourname" className="min-w-0 flex-1 bg-transparent py-3 outline-none focus-visible:underline" />
             </label>
             <button className="inline-flex min-h-12 items-center gap-1 rounded-xl bg-[#28222a] px-5 font-semibold text-white hover:bg-[#483b49]">Create portfolio <ArrowUpRight size={17}/></button>
           </form>

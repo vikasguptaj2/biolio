@@ -4,23 +4,14 @@ import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
-interface UserRow { id: string; email: string; full_name: string | null; account_status: string; created_at: string }
-interface ListResult<T> { data: T[] | null; error: unknown }
-interface UserListQuery {
-  ilike(column: string, pattern: string): UserListQuery;
-  order(column: string, options: { ascending: boolean }): UserListQuery;
-  limit(count: number): Promise<ListResult<UserRow>>;
-}
-
 export async function GET(request: NextRequest) {
   try {
     await requireAdminPermission("users.read", { stepUp: false });
     const term = (request.nextUrl.searchParams.get("q") || "").trim().replace(/[%_]/g, "").slice(0, 100);
     const adminDb = createAdminClient();
-    const profileQuery = adminDb.from("user_profiles" as never) as unknown as {
-      select(columns: string): UserListQuery;
-    };
-    let query = profileQuery.select("id,email,full_name,account_status,created_at");
+    let query = adminDb
+      .from("user_profiles")
+      .select("id,email,full_name,account_status,created_at");
     if (term) query = query.ilike("email", `%${term}%`);
     const { data: profileRows, error } = await query.order("created_at", { ascending: false }).limit(100);
     if (error) throw new Error("User records are unavailable.");
@@ -28,23 +19,20 @@ export async function GET(request: NextRequest) {
     const ids = rows.map((row) => row.id);
     if (!ids.length) return NextResponse.json({ users: [] }, { headers: { "Cache-Control": "no-store" } });
 
-    const inQuery = (tableName: string) => createAdminClient().from(tableName as never) as unknown as {
-      select(columns: string): { in(column: string, values: string[]): Promise<ListResult<Record<string, unknown>>> };
-    };
     const [roleResult, workspaceResult] = await Promise.all([
-      inQuery("admin_user_roles").select("user_id,is_active,revoked_at").in("user_id", ids),
-      inQuery("workspaces").select("id,owner_id,slug,status").in("owner_id", ids),
+      adminDb.from("admin_user_roles").select("user_id,is_active,revoked_at").in("user_id", ids),
+      adminDb.from("workspaces").select("id,owner_id,slug,status").in("owner_id", ids),
     ]);
     if (roleResult.error || workspaceResult.error) throw new Error("User access metadata is unavailable.");
 
     const adminIds = new Set((roleResult.data || [])
       .filter((role) => role.is_active === true && role.revoked_at === null)
-      .map((role) => String(role.user_id)));
+      .map((role) => role.user_id));
     const workspacesByOwner = new Map<string, Array<{ id: string; slug: string; status: string }>>();
     for (const workspace of workspaceResult.data || []) {
-      const ownerId = String(workspace.owner_id);
+      const ownerId = workspace.owner_id;
       const list = workspacesByOwner.get(ownerId) || [];
-      list.push({ id: String(workspace.id), slug: String(workspace.slug), status: String(workspace.status) });
+      list.push({ id: workspace.id, slug: workspace.slug, status: workspace.status });
       workspacesByOwner.set(ownerId, list);
     }
     return NextResponse.json({ users: rows.map((row) => ({
@@ -73,8 +61,7 @@ export async function PATCH(request: NextRequest) {
     }
     const permission = status === "suspended" ? "users.suspend" : "users.reactivate";
     const actor = await requireAdminPermission(permission);
-    const rpc = createAdminClient().rpc as unknown as (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
-    const { data, error } = await rpc("admin_set_user_status", {
+    const { data, error } = await createAdminClient().rpc("admin_set_user_status", {
       p_actor_user_id: actor.userId,
       p_actor_role_id: actor.roleId,
       p_target_user_id: userId,
