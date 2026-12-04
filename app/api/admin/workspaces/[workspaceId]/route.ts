@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
-import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
+import { adminErrorResponse, adminRpcErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
@@ -26,8 +26,7 @@ export async function PATCH(request: NextRequest, context: RouteContext<"/api/ad
       p_reason: reason,
     });
     if (error) {
-      const httpStatus = error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "22023" ? 422 : 500;
-      return NextResponse.json({ error: { code: "WORKSPACE_UPDATE_REJECTED", message: error.message || "Workspace update was rejected." } }, { status: httpStatus, headers: { "Cache-Control": "no-store" } });
+      return adminRpcErrorResponse(error, "WORKSPACE_UPDATE_REJECTED", "Workspace update was rejected.");
     }
     return NextResponse.json({ result: data }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

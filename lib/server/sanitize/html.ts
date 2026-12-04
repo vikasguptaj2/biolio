@@ -37,64 +37,76 @@ const ALLOWED_TAGS = new Set([
 const DANGEROUS_ELEMENT_REGEX =
   /<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|option|svg|math|base|link|meta)\b[^>]*>[\s\S]*?<\/\1>|<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|option|svg|math|base|link|meta)\b[^>]*\/?>/gi;
 
-const DANGEROUS_ATTR_REGEX =
-  /\s*(on[a-z]+|data-[a-z]+|formaction|action|xlink:href)\s*=\s*(['"][^'"]*['"]|[^\s>]+)/gi;
+const DANGEROUS_PROTOCOL_REGEX = /^\s*(javascript|vbscript|data):/i;
 
-const DANGEROUS_PROTOCOL_REGEX =
-  /\b(javascript|vbscript|data):/i;
+function decodeNumericAndBasicEntities(input: string): string {
+  return input
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&amp;/gi, "&")
+    .replace(/&colon;/gi, ":");
+}
+
+function escapeAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function extractTagAttributes(rawAttrs: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const attrRegex = /([a-z0-9:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(rawAttrs)) !== null) {
+    const name = match[1].toLowerCase();
+    const val = (match[2] ?? match[3] ?? match[4] ?? "").trim();
+    if (!map.has(name)) map.set(name, val);
+  }
+  return map;
+}
+
+function normalizeSafeAttrUrl(raw: string, allowedPrefixes: string[]): string | null {
+  const compactControlRemoved = Array.from(decodeNumericAndBasicEntities(raw))
+    .filter((ch) => (ch.codePointAt(0) ?? 0) > 32)
+    .join("");
+  if (!compactControlRemoved || DANGEROUS_PROTOCOL_REGEX.test(compactControlRemoved)) return null;
+  const lower = compactControlRemoved.toLowerCase();
+  if (!allowedPrefixes.some((prefix) => lower.startsWith(prefix))) return null;
+  return raw.trim();
+}
 
 function cleanAttributes(tagName: string, rawAttrs: string): string {
-  // Strip all event handlers immediately
-  let attrs = rawAttrs.replace(DANGEROUS_ATTR_REGEX, "");
+  const attrsMap = extractTagAttributes(rawAttrs);
 
   if (tagName === "a") {
-    // Extract href
-    const hrefMatch = attrs.match(/\bhref\s*=\s*(['"])(.*?)\1/i);
-    if (hrefMatch) {
-      const rawHref = hrefMatch[2].trim();
-      if (
-        DANGEROUS_PROTOCOL_REGEX.test(rawHref) ||
-        (!rawHref.startsWith("http://") &&
-          !rawHref.startsWith("https://") &&
-          !rawHref.startsWith("mailto:") &&
-          !rawHref.startsWith("/"))
-      ) {
-        // Strip unsafe href
-        attrs = attrs.replace(/\bhref\s*=\s*(['"])(.*?)\1/i, 'href="#"');
-      }
+    const rawHref = attrsMap.get("href") || "";
+    const safeHref = normalizeSafeAttrUrl(rawHref, ["https://", "http://", "mailto:", "/"]) ?? "#";
+    const parts = [`href="${escapeAttr(safeHref)}"`, 'rel="noopener noreferrer"'];
+    if (safeHref.startsWith("http://") || safeHref.startsWith("https://")) {
+      parts.push('target="_blank"');
     }
-    // Force rel="noopener noreferrer"
-    if (!attrs.includes("rel=")) {
-      attrs += ' rel="noopener noreferrer"';
-    }
+    const title = attrsMap.get("title");
+    if (title) parts.push(`title="${escapeAttr(title)}"`);
+    return " " + parts.join(" ");
   }
 
   if (tagName === "img") {
-    // Extract src
-    const srcMatch = attrs.match(/\bsrc\s*=\s*(['"])(.*?)\1/i);
-    if (srcMatch) {
-      const rawSrc = srcMatch[2].trim();
-      if (
-        DANGEROUS_PROTOCOL_REGEX.test(rawSrc) ||
-        (!rawSrc.startsWith("https://") && !rawSrc.startsWith("/"))
-      ) {
-        attrs = attrs.replace(/\bsrc\s*=\s*(['"])(.*?)\1/i, 'src=""');
-      }
-    }
-    // Extract alt
-    if (!attrs.includes("alt=")) {
-      attrs += ' alt=""';
-    }
-    // Force loading="lazy"
-    if (!attrs.includes("loading=")) {
-      attrs += ' loading="lazy"';
-    }
+    const rawSrc = attrsMap.get("src") || "";
+    const safeSrc = normalizeSafeAttrUrl(rawSrc, ["https://", "/"]) ?? "";
+    if (!safeSrc) return ' src="" alt="" loading="lazy"';
+    const alt = attrsMap.get("alt") || "";
+    return ` src="${escapeAttr(safeSrc)}" alt="${escapeAttr(alt)}" loading="lazy"`;
   }
 
-  // Strip style attributes to prevent CSS expression vectors
-  attrs = attrs.replace(/\bstyle\s*=\s*(['"][^'"]*['"]|[^\s>]+)/gi, "");
-
-  return attrs;
+  return "";
 }
 
 export function sanitizeHtml(rawHtml: string): string {

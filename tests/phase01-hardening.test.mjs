@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveClientIp } from "../lib/server/http/client-ip.ts";
+import { markdownToSafeHtml, sanitizeHtml } from "../lib/server/sanitize/html.ts";
+import { evaluateWorkspaceEntitlements } from "../lib/entitlements.ts";
+import { CREATOR_PILOT, pausedFeature } from "../lib/creator-pilot.ts";
+import { normalizePublicHttpsUrl, parsePublicVideoLink } from "../lib/video-links.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17,6 +22,8 @@ function existsRel(relPath) {
 const VERIFIED_TYPED_FILES = [
   "lib/admin-auth.ts",
   "lib/server/admin/rate-limit.ts",
+  "lib/server/http/client-ip.ts",
+  "lib/server/http/guard.ts",
   "lib/server/bio/public.ts",
   "lib/server/bio/studio.ts",
   "lib/server/analytics/record.ts",
@@ -246,4 +253,125 @@ test("Phase 01 reconciliation migration and env template invariants", () => {
       `20261203153000 migration missing fragment: ${requiredFragment}`,
     );
   }
+
+  const finalMigration = readRel("supabase/migrations/20261204150000_phase01_final_hardening.sql");
+  for (const requiredFragment of [
+    "admin_manage_role",
+    "mfa_enforced = false",
+    "ALTER COLUMN ig_state SET DEFAULT 'locked'",
+    "bio_links_url_check",
+    "TO authenticated",
+    "WITH CHECK",
+    "REVOKE SELECT ON public.bio_profiles, public.bio_blog_posts FROM anon",
+    "idx_fk_bio_links_profile_workspace",
+    "idx_fk_subscriptions_plan",
+  ]) {
+    assert.ok(
+      finalMigration.includes(requiredFragment),
+      `20261204150000 final migration missing fragment: ${requiredFragment}`,
+    );
+  }
+});
+
+test("Runtime S28 verification: trusted client IP parsing, HTML XSS sanitization, video embeds, and pilot entitlements", async () => {
+  const mkHeaders = (entries) => ({
+    get(name) {
+      const target = name.toLowerCase();
+      for (const [k, v] of Object.entries(entries)) {
+        if (k.toLowerCase() === target) return v;
+      }
+      return null;
+    },
+  });
+
+  // 1. Proxy-header preference & spoofed left-most X-Forwarded-For defense
+  assert.equal(
+    resolveClientIp(mkHeaders({ "x-forwarded-for": "127.0.0.1, 203.0.113.9", "x-vercel-forwarded-for": "198.51.100.42" })),
+    "198.51.100.42",
+  );
+  assert.equal(
+    resolveClientIp(mkHeaders({ "cf-connecting-ip": "[2001:db8::1]:8443", "x-forwarded-for": "10.0.0.1" })),
+    "2001:db8::1",
+  );
+  assert.equal(
+    resolveClientIp(mkHeaders({ "x-real-ip": "192.0.2.55:44321" })),
+    "192.0.2.55",
+  );
+  assert.equal(
+    resolveClientIp(mkHeaders({ "x-forwarded-for": "spoofed-value, 198.51.100.7" })),
+    "198.51.100.7",
+  );
+  assert.equal(resolveClientIp(mkHeaders({ "x-forwarded-for": "not an ip" })), "127.0.0.1");
+
+  // 2. HTML sanitizer blocks unquoted, obfuscated, and attribute-smuggled XSS
+  const dirty = '<p style="color:red">Hi <a href=javascript:alert(1) onmouseover=alert(1)>bad</a> <a href="jav&#x61;script:alert(2)">enc</a> <img src="https://cdn.example/img.jpg" srcset="evil" onerror="x" /></p><script>alert(1)</script>';
+  const clean = sanitizeHtml(dirty);
+  assert.doesNotMatch(clean, /<script/i);
+  assert.doesNotMatch(clean, /javascript:/i);
+  assert.doesNotMatch(clean, /onmouseover/i);
+  assert.doesNotMatch(clean, /onerror/i);
+  assert.doesNotMatch(clean, /srcset/i);
+  assert.doesNotMatch(clean, /\bstyle=/i);
+  assert.match(clean, /href="#"/);
+  assert.match(clean, /rel="noopener noreferrer"/);
+  assert.match(clean, /src="https:\/\/cdn\.example\/img\.jpg"/);
+
+  const mdHtml = markdownToSafeHtml("# Hello\n\nVisit [Bio](https://biolio.site)");
+  assert.match(mdHtml, /<h1>Hello<\/h1>/);
+  assert.match(mdHtml, /<a href="https:\/\/biolio\.site" rel="noopener noreferrer" target="_blank">Bio<\/a>/);
+
+  // 3. Video embed & HTTPS normalization
+  const yt = parsePublicVideoLink("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
+  assert.equal(yt?.embedUrl, "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
+  assert.equal(normalizePublicHttpsUrl("http://example.com/work"), "https://example.com/work");
+  assert.equal(normalizePublicHttpsUrl("https://user:pass@example.com"), null);
+
+  // 4. Pilot entitlements & paused feature gate
+  assert.equal(CREATOR_PILOT.automationPaused, true);
+  assert.equal(CREATOR_PILOT.salesPaused, true);
+  const ent = evaluateWorkspaceEntitlements({ bio_remove_branding: true });
+  assert.equal(ent.isBioProductLocked, false);
+  assert.equal(ent.isAutomationProductLocked, true);
+  assert.equal(ent.igState, "locked");
+  assert.equal(ent.automationMonthlyActionQuota, 0);
+  assert.equal(ent.canRemoveBranding, true);
+
+  const paused = pausedFeature("sales");
+  assert.equal(paused.status, 409);
+  const pausedJson = await paused.json();
+  assert.equal(pausedJson.error?.code, "FEATURE_PAUSED");
+});
+
+test("Hardened purge cron, workspace ambiguity guard, contact flag check, and prepaid legal copy", () => {
+  const purgeSrc = readRel("app/api/jobs/purge/route.ts");
+  assert.match(purgeSrc, /rpc\(["']purge_expired_analytics["']\)/);
+  assert.match(purgeSrc, /from\(["']rate_limits["']\)/);
+  assert.doesNotMatch(purgeSrc, /occurred_at/);
+  assert.doesNotMatch(purgeSrc, /skipped_or_not_migrated/);
+
+  const guardSrc = readRel("lib/server/http/guard.ts");
+  assert.match(guardSrc, /\.limit\(2\)/);
+  assert.match(guardSrc, /WORKSPACE_AMBIGUOUS/);
+
+  const contactSrc = readRel("app/api/bio/contact/route.ts");
+  assert.match(contactSrc, /feature\.public_contact_inquiries/);
+  assert.match(contactSrc, /resolveClientIp/);
+
+  const adminAuthSrc = readRel("lib/admin-auth.ts");
+  assert.match(adminAuthSrc, /export const ADMIN_STEP_UP_TTL_MS\s*=/);
+  assert.match(adminAuthSrc, /if \(bootstrap\.configured\) return false/);
+
+  const adminHttpSrc = readRel("lib/server/admin/http.ts");
+  assert.match(adminHttpSrc, /error instanceof RouteAccessError/);
+
+  const deleteSrc = readRel("app/api/account/delete/route.ts");
+  assert.match(deleteSrc, /from\(["']bio_profiles["']\)/);
+  assert.match(deleteSrc, /updateUserById/);
+
+  const termsSrc = readRel("app/terms/page.tsx");
+  assert.doesNotMatch(termsSrc, /renew automatically/i);
+
+  const refundsSrc = readRel("app/refunds/page.tsx");
+  assert.doesNotMatch(refundsSrc, /recurring Biolio subscription/i);
+  assert.doesNotMatch(refundsSrc, /Monthly Renewals/i);
 });

@@ -36,7 +36,7 @@ export async function GET(request: NextRequest) {
     const { data: rawInquiries, error } = await query.limit(100);
 
     if (error) {
-      throw new RouteAccessError(500, "INTERNAL_ERROR", error.message);
+      throw new RouteAccessError(503, "INQUIRIES_UNAVAILABLE", "Inquiries could not be loaded. Please retry shortly.");
     }
 
     let inquiries = rawInquiries || [];
@@ -93,7 +93,10 @@ export async function PATCH(request: NextRequest) {
       .select("id, status, updated_at")
       .maybeSingle();
 
-    if (error || !updated) {
+    if (error) {
+      throw new RouteAccessError(503, "INQUIRY_UPDATE_FAILED", "Inquiry status could not be updated. Please retry shortly.");
+    }
+    if (!updated) {
       throw new RouteAccessError(404, "NOT_FOUND", "Inquiry not found in this workspace.");
     }
 

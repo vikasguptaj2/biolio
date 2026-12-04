@@ -4,28 +4,26 @@
 
 ## 1. Change Inventory
 
-### Database & Types
-- **Added:** `supabase/migrations/20261203153000_phase01_reconcile_and_hardening.sql` (S08, S16, S17, S18, S19 forward reconciliation).
-- **Updated:** `src/types/database.types.ts` (`admin_sessions.last_seen_at` + canonical `Database` schema) & `types/database.types.ts` (barrel re-export).
-- **Updated:** `package.json` (`typecheck`: `next typegen && tsc --noEmit`).
-- **Added Tests:** `tests/phase01-hardening.test.mjs`, `supabase/tests/phase01_reconcile_checks.sql`.
+### Database, Config & Tests (`20261203153000` & `20261204150000`)
+- **Added Migrations:**
+  - `supabase/migrations/20261203153000_phase01_reconcile_and_hardening.sql`: S08, S16, S17, S18, S19 forward reconciliation (`last_seen_at`, `free_default`, `project_workspace_entitlements`, `is_module_unlocked`, `admin_get_health_snapshot`, `upsert/get/delete_instagram_credentials`, `feature_flags`, `reserved_handles`, legacy overload drops, `deny_all_client_access` on `8` internal tables, `20` indexes).
+  - `supabase/migrations/20261204150000_phase01_final_hardening.sql`: Aligns `admin_manage_role` (`mfa_enforced = false`), `workspace_entitlements` column defaults (`ig_state = 'locked'`, quota `0`), `bio_links_url_check` (`https://`/`mailto:`/`tel:` without control chars), IG v0 RLS `TO authenticated` + `WITH CHECK`, revokes unused `anon` column grants on `bio_profiles`/`bio_blog_posts`, narrows `authenticated` `INSERT` columns on `data_requests`/`moderation_appeals`/`support_tickets`, revokes `gen_opaque_token` from `PUBLIC`/`anon`, and creates `39` active `idx_fk_*` indexes.
+- **Updated Local Config & Types:**
+  - `supabase/config.toml` (added `/auth/continue`, `/auth/reset-password`, `/reset-password` redirect URLs for `127.0.0.1:3000`, `localhost:3000`, `https://biolio.site`), `src/types/database.types.ts`, `types/database.types.ts`, `package.json` (`typecheck`: `next typegen && tsc --noEmit`).
+- **Tests Added & Expanded:**
+  - `tests/phase01-hardening.test.mjs` (added direct runtime unit tests for `resolveClientIp`, `sanitizeHtml`, `markdownToSafeHtml`, `parsePublicVideoLink`, `normalizePublicHttpsUrl`, `evaluateWorkspaceEntitlements`, `pausedFeature`, plus purge/guard/contact/delete/legal assertions).
+  - `supabase/tests/phase01_reconcile_checks.sql` (fixed column/literal checks and added `20261204150000` assertions).
 
-### Single Super Admin & Security (`S08`, `P0-01`, `P1-01`, `P1-02`, `P2-04`)
-- Hardened `lib/admin-auth.ts`, `lib/server/admin/rate-limit.ts`, `app/api/admin/{auth,step-up,identities}/route.ts` for single `super_admin`, IP allowlist, IP+UA session binding, password-only `15m` step-up, and `410 SINGLE_ADMIN_MODE`.
-- Updated `app/admin/{layout,login,billing,coupons,flags,identities}/page.tsx` and `components/admin/{admin-controls,admin-identity-manager}.tsx` (removed MFA/identities nav links, enabled `canRefund`, fixed light-canvas `#211b29` headings, capped `Fixed Amount (₹ INR)` at `20_000_000` INR).
-- Removed `5` deprecated MFA files (`lib/server/admin/mfa.ts`, `components/admin/admin-mfa-enrollment.tsx`, `app/admin/security/mfa/page.tsx`, `app/api/admin/mfa/{setup,verify}/route.ts`) and their empty directories.
+### Single Super Admin & API Hardening
+- **Shared Proxy IP (`lib/server/http/client-ip.ts`):** Extracted `resolveClientIp` prioritizing trusted proxy headers (`x-vercel-forwarded-for`, `cf-connecting-ip`, `fly-client-ip`, `x-real-ip`) before rightmost valid `x-forwarded-for` entry; re-exported in `lib/admin-auth.ts`.
+- **Rotation-Safe Auth & Atomic Rate Limiting:** Hardened `lib/admin-auth.ts`, `lib/server/admin/rate-limit.ts`, `app/api/admin/auth/route.ts`, and `app/api/admin/step-up/route.ts` to block Supabase Auth password fallback when scrypt `ADMIN_PASSWORD_HASH` is active, provision bootstrap identities with `crypto.randomBytes(32)`, enforce `consume_rate_limit` (`900s / 8 hits`), return `403 FORBIDDEN` on IP allowlist rejection, and standardize error envelopes.
+- **Sanitized RPC Errors & Retired Surfaces:** Added `adminRpcErrorResponse` and `RouteAccessError` handling inside `adminErrorResponse` (`lib/server/admin/http.ts`) so admin routes return `403 CSRF_REJECTED` cleanly instead of masking origin rejections as `500`, removed raw SQL error text across `app/api/admin/{flags,moderation,promotions,settings,users,billing}/route.ts`, `app/api/admin/workspaces/[workspaceId]/route.ts`, and `app/admin/health/page.tsx`; `app/api/admin/ops/route.ts` returns HTTP `410 GONE`; removed `5` deprecated MFA files cleanly.
 
-### App Routes, Headers, Media, Account & Cron (`P0-02`..`P3-01`)
-- Removed unsafe `as never` / `createClient as any` casts across `36` verified files (`app/api/**`, `app/admin/**`, `lib/admin-auth.ts`, `lib/server/**`, `app/sitemap.ts`), fixed `STATIC_ROUTES` in `app/sitemap.ts`, removed stale MFA check in `lib/server/http/guard.ts`, typed `setAll` in `lib/supabase/server.ts`, and removed remaining unused-symbol warnings in `app/api/instagram/connect/route.ts` and `app/api/jobs/drain/route.ts`.
-- `next.config.ts`: `poweredByHeader: false`; conditional `!isDevelopment` gating on `upgrade-insecure-requests` & `Strict-Transport-Security`.
-- `vercel.json`: Added `/api/jobs/purge` cron (`0 3 * * *`).
-- `lib/server/bio/public.ts` & `proxy.ts`: Extracted cookie-free `fetchPublicBioByHandle` and added pre-stream HTTP `404` / `307` existence checks on dynamic `/[handle]`, `/[handle]/blog/[slug]`, and `/[handle]/work/[id]` routes under Next.js `16.4.6` `cacheComponents: true` (with full security headers and `X-Robots-Tag: noindex, nofollow`), while `app/[handle]/{page.tsx,blog/[slug]/page.tsx,work/[id]/page.tsx}` set `export const instant = false;`, remove outer `<Suspense>`, unify `{2,29}` handle validation (also `app/page.tsx`, `app/sitemap.ts`, `lib/server/bio/public.ts`), and wire `blogPostId` (`P1-10`).
-- Added `app/{not-found,error,global-error}.tsx`, `app/[handle]/not-found.tsx`, `app/{dashboard,admin}/error.tsx`.
-- `app/api/media/assets/[id]/route.ts`: Enforced `moderation_state === "normal"` check.
-- `app/api/account/{export,delete}/route.ts`: Corrected `subscriptions` export query & added `security_events` `account.erasure_request` + `delete_instagram_credentials`.
-- `app/api/instagram/{connect,callback,disconnect}/route.ts` & `app/api/jobs/refresh-tokens/route.ts`: `publicSiteOrigin` + `upsert/get/delete_instagram_credentials` RPCs.
-- `components/marketing/footer.tsx`: Removed hardcoded Supabase project link (`ainjrwbmsndsypbblqqo`).
-- `app/{signin,signup,admin/login,forgot-password}/page.tsx`, `app/onboarding/onboarding-form.tsx`, `app/dashboard/settings/settings-form.tsx`: Added explicit `htmlFor`/`id` label bindings (`P3-01`).
+### Public Routes, Purge, Analytics, Privacy & Legal Copy
+- **Loopback HTTP Header Fix:** Updated `next.config.ts` (`has`/`missing` host rule for `localhost`/`127.0.0.1`) and `proxy.ts` (`publicNotFoundResponse`) so production loopback `next start` serves `200`/`404` without forcing HSTS or `upgrade-insecure-requests` over plain HTTP localhost, while preserving full TLS headers for HTTPS production hosts.
+- **Workspace Ambiguity & Entitlements:** Updated `lib/server/http/guard.ts` (`.limit(2)` -> `409 WORKSPACE_AMBIGUOUS`, fail-closed `verifySameOrigin`) and `lib/server/entitlements/guard.ts` (`module: "bio" | "instagram_automation" | "none"`).
+- **Analytics, Redirects & Contact Intake:** Updated `/api/jobs/purge/route.ts` (replaced broken `occurred_at` filter with `purge_expired_analytics()` RPC, cleans `rate_limits`/`admin_sessions`/`media_upload_intents`, fails `500` on errors), `lib/server/analytics/record.ts` (`resolveClientIp`, Next prefetch/bot filtering, structured logging), `/app/r/[token]/route.ts` & `app/api/bio/contact/route.ts` (`feature.public_contact_inquiries` gate + Next `after()` capture), and `app/api/bio/inquiries/route.ts` (`503` vs `404` status hygiene).
+- **DPDP Export/Delete, XSS & Legal Copy:** Updated `app/api/account/export/route.ts` (uses `module: "none"`, exports `bio_collaborations`, `media_assets`, `bio_published_versions`), `app/api/account/delete/route.ts` (mandatory `security_events` insert, unpublishes & anonymizes `bio_profiles`, disconnects IG, anonymizes email, bans Auth user via `auth.admin.updateUserById`, signs out), `lib/server/sanitize/html.ts` (`extractTagAttributes` + decoded entity URL safety), `components/blog/tiptap-{content,editor}.tsx`, and `app/{terms,refunds}/page.tsx` (prepaid/free-pilot wording).
 
 ---
 
@@ -33,8 +31,8 @@
 
 | Risk Area | Failure Mode | Mitigation / Check |
 | :--- | :--- | :--- |
-| **Proxy IP Resolution (`ADMIN_IP_ALLOWLIST`)** | Reverse proxies behind multiple hops can alter `x-real-ip` vs `x-forwarded-for`, locking out admin if list mismatches | Test login & subsequent requests through the actual deployment proxy before tightening `ADMIN_IP_ALLOWLIST` in production |
-| **Public Route `export const instant = false;`** | Next.js `cacheComponents` / route segment flags must compile cleanly with `next typegen` + `pnpm build` | Verified via `pnpm typecheck`, `pnpm build`, and `localhost:3100` HTTP `404` + security-header probe |
-| **Instagram Token RPC Existing Rows** | `upsert_instagram_credentials(uuid, text, integer)` updates/attaches credentials to an existing `instagram_accounts` row | `phase01_reconcile_checks.sql` verifies row round-trip & deletion; `app/api/instagram/callback/route.ts` keeps account row creation intact |
-| **Migration Repair Ordering (`008`–`016` / `20261123182252`)** | Running `supabase db push` without first inspecting `supabase migration list` on live DB could try re-applying historical SQL | Follow [22_PRODUCTION_MIGRATION_RUNBOOK.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md) dry-run gate strictly |
-| **Legacy `creator-api` Traffic (`P0-04`)** | Prematurely deleting `creator-api` before backing up `creator_pages` (`7` rows) breaks legacy URLs | Kept active until explicit founder sign-off after backup |
+| **Loopback vs TLS Header Branching (`next.config.ts`, `proxy.ts`)** | Reverse proxy passing non-localhost `Host` over HTTP could omit HSTS, or wrong regex could affect TLS hosts | Verify both `localhost:3100` HTTP (no HSTS) and production HTTPS deployment headers post-deploy |
+| **Proxy IP Resolution (`ADMIN_IP_ALLOWLIST`)** | Trusted header mismatch on host proxy could misclassify operator IP | `resolveClientIp` prioritizes verified platform headers first and includes unit tests; verify under real proxy before tightening allowlist |
+| **Account Deletion Auth User Ban (`updateUserById`)** | Type mismatch or auth outage could abort mid-deletion if called before DB cleanup | `delete/route.ts` executes mandatory `security_events` insert first and throws cleanly on failure; verified via `pnpm typecheck` |
+| **Migration Repair (`20261203153000`) & Push (`20261204150000`)** | Pushing without repairing out-of-band `20261203153000` history could re-run or error on remote `schema_migrations` | Strictly follow [22_PRODUCTION_MIGRATION_RUNBOOK.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md) (`migration repair` -> `db push --dry-run` -> `db push`) |
+| **Legacy `creator-api` Traffic (`P0-04`)** | Deleting `creator-api` before exporting `creator_pages` breaks historical legacy URLs | Kept untouched until explicit founder sign-off after backup |

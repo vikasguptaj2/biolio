@@ -128,16 +128,9 @@ export function TiptapEditor({
   };
 
   const addImage = async () => {
-    if (onImageUploadRequest) {
-      const url = await onImageUploadRequest();
-      if (url) {
-        editor.chain().focus().setImage({ src: url }).run();
-      }
-      return;
-    }
-
-    const url = window.prompt("Enter image URL (https://...):");
-    if (url && url.startsWith("https://")) {
+    if (!onImageUploadRequest) return;
+    const url = await onImageUploadRequest();
+    if (url) {
       editor.chain().focus().setImage({ src: url }).run();
     }
   };
@@ -367,8 +360,9 @@ export function TiptapEditor({
           <button
             type="button"
             onClick={addImage}
-            className="p-1.5 rounded hover:bg-[#eee6dc] text-[#211b29] cursor-pointer"
-            title="Insert Image"
+            disabled={!onImageUploadRequest}
+            className="p-1.5 rounded hover:bg-[#eee6dc] text-[#211b29] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+            title={onImageUploadRequest ? "Insert Image" : "Image upload unavailable here"}
           >
             <ImageIcon className="h-3.5 w-3.5" />
           </button>

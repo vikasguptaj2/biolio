@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
 import { hashCouponCode, maskCouponCode, normalizeCouponCode } from "@/lib/server/coupons/hash";
-import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
+import { adminErrorResponse, adminRpcErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
@@ -46,8 +46,11 @@ export async function POST(request: NextRequest) {
     });
 
     if (error) {
-      const status = error.code === "42501" ? 403 : error.code === "23505" ? 409 : error.code === "22023" ? 422 : 500;
-      return NextResponse.json({ error: { code: "PROMOTION_CREATE_REJECTED", message: error.code === "23505" ? "This coupon code already exists." : error.message || "Promotion campaign could not be created." } }, { status, headers: { "Cache-Control": "no-store" } });
+      return adminRpcErrorResponse(
+        error,
+        "PROMOTION_CREATE_REJECTED",
+        error.code === "23505" ? "This coupon code already exists." : "Promotion campaign could not be created."
+      );
     }
 
     return NextResponse.json({ result: data, code }, { status: 201, headers: { "Cache-Control": "no-store" } });
@@ -75,8 +78,7 @@ export async function PATCH(request: NextRequest) {
       p_reason: reason,
     });
     if (error) {
-      const status = error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "22023" ? 422 : 500;
-      return NextResponse.json({ error: { code: "PROMOTION_UPDATE_REJECTED", message: error.message || "Promotion update was rejected." } }, { status, headers: { "Cache-Control": "no-store" } });
+      return adminRpcErrorResponse(error, "PROMOTION_UPDATE_REJECTED", "Promotion update was rejected.");
     }
     return NextResponse.json({ result: data }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

@@ -2,42 +2,36 @@
 
 ---
 
-## 1. Duplicate Index Elimination
+## 1. Duplicate Index Elimination (`20261203153000`)
 
 - **Dropped:** `DROP INDEX IF EXISTS public.idx_analytics_events_workspace_time;`
-- **Retained:** `idx_analytics_events_workspace_created` on `public.analytics_events` (clears the live `duplicate_index` Supabase advisor warning).
+- **Retained:** `idx_analytics_events_workspace_created` on `public.analytics_events` (eliminates duplicate write overhead and clears the `duplicate_index` Supabase advisor warning).
 
 ---
 
-## 2. Added Covering FK & Hot-Path Indexes (`20261203153000`)
+## 2. Foreign-Key Coverage Progression (`66` -> `46` -> `7`)
 
-To resolve priority foreign-key lookup warnings on active Biolio Bio, Media, Billing, Support, Moderation, and Admin tables without bloating write paths, `20` targeted/partial B-tree indexes were added:
-
-| Index Name | Table & Definition |
-| :--- | :--- |
-| `idx_bio_profiles_avatar_media` | `public.bio_profiles (avatar_media_id, workspace_id) WHERE avatar_media_id IS NOT NULL` |
-| `idx_bio_profiles_cover_media` | `public.bio_profiles (cover_media_id, workspace_id) WHERE cover_media_id IS NOT NULL` |
-| `idx_bio_profiles_template` | `public.bio_profiles (template_id)` |
-| `idx_bio_profiles_published_version` | `public.bio_profiles (current_published_version_id, id) WHERE current_published_version_id IS NOT NULL` |
-| `idx_bio_gallery_media_asset` | `public.bio_gallery_items (media_asset_id, workspace_id) WHERE media_asset_id IS NOT NULL` |
-| `idx_bio_blog_cover_media` | `public.bio_blog_posts (cover_media_id, workspace_id) WHERE cover_media_id IS NOT NULL` |
-| `idx_bio_collaborations_logo_media` | `public.bio_collaborations (logo_media_id, workspace_id) WHERE logo_media_id IS NOT NULL` |
-| `idx_analytics_events_bio_profile` | `public.analytics_events (bio_profile_id) WHERE bio_profile_id IS NOT NULL` |
-| `idx_payments_subscription_id` | `public.payments (subscription_id) WHERE subscription_id IS NOT NULL` |
-| `idx_refund_events_workspace_id` | `public.refund_events (workspace_id) WHERE workspace_id IS NOT NULL` |
-| `idx_checkout_sessions_user_id` | `public.checkout_sessions (user_id)` |
-| `idx_checkout_sessions_coupon_redemption` | `public.checkout_sessions (coupon_redemption_id) WHERE coupon_redemption_id IS NOT NULL` |
-| `idx_coupon_redemptions_code_id` | `public.coupon_redemptions (coupon_code_id)` |
-| `idx_coupon_redemptions_promotion_id` | `public.coupon_redemptions (promotion_id)` |
-| `idx_coupon_redemptions_subscription_id` | `public.coupon_redemptions (subscription_id) WHERE subscription_id IS NOT NULL` |
-| `idx_media_assets_uploaded_by` | `public.media_assets (uploaded_by) WHERE uploaded_by IS NOT NULL` |
-| `idx_support_messages_ticket_id` | `public.support_messages (ticket_id, created_at)` |
-| `idx_moderation_cases_workspace_id` | `public.moderation_cases (workspace_id)` |
-| `idx_moderation_appeals_case_id` | `public.moderation_appeals (case_id)` |
-| `idx_admin_audit_logs_actor_user` | `public.admin_audit_logs (actor_user_id) WHERE actor_user_id IS NOT NULL` |
+1. **`20261203153000` (`20` hot-path/partial B-tree indexes added; reduced advisor backlog `66` -> `46`):**
+   - Covers `bio_profiles` (`avatar_media_id`, `cover_media_id`, `template_id`, `current_published_version_id`), `bio_gallery_items (media_asset_id, workspace_id)`, `bio_blog_posts (cover_media_id, workspace_id)`, `bio_collaborations (logo_media_id, workspace_id)`, `analytics_events (bio_profile_id)`, `payments (subscription_id)`, `refund_events (workspace_id)`, `checkout_sessions (user_id, coupon_redemption_id)`, `coupon_redemptions (coupon_code_id, promotion_id, subscription_id)`, `media_assets (uploaded_by)`, `support_messages (ticket_id, created_at)`, `moderation_cases (workspace_id)`, `moderation_appeals (case_id)`, and `admin_audit_logs (actor_user_id)`.
+2. **`20261204150000` (`39` `idx_fk_*` indexes added; reduces remaining `46` down to `7` deferred frozen FKs):**
+   - Covers all remaining active Bio Studio, Analytics, Account/Security, Admin RBAC, Moderation, Support, Configuration, Billing, and Coupon foreign keys:
+     - **Bio Studio & Handle:** `idx_fk_bio_links_profile_workspace`, `idx_fk_bio_gallery_profile_workspace`, `idx_fk_bio_blog_posts_profile_workspace`, `idx_fk_bio_collaborations_profile_workspace`, `idx_fk_bio_contact_submissions_profile_workspace`, `idx_fk_bio_published_versions_profile_workspace`, `idx_fk_bio_published_versions_published_by`, `idx_fk_handle_history_workspace`, `idx_fk_media_upload_intents_actor`.
+     - **Analytics & Config:** `idx_fk_analytics_daily_agg_bio_profile`, `idx_fk_analytics_events_automation_rule`, `idx_fk_feature_flags_updated_by`, `idx_fk_platform_settings_updated_by`, `idx_fk_security_events_actor_user`.
+     - **Admin RBAC & Ops:** `idx_fk_admin_role_permissions_perm`, `idx_fk_admin_sessions_role`, `idx_fk_admin_user_roles_assigned_by`, `idx_fk_admin_user_roles_role`, `idx_fk_data_requests_approved_by`, `idx_fk_data_requests_user_id`, `idx_fk_data_requests_workspace_id`, `idx_fk_moderation_appeals_resolved_by`, `idx_fk_moderation_appeals_submitted_by`, `idx_fk_moderation_appeals_workspace`, `idx_fk_moderation_cases_reviewed_by`, `idx_fk_support_messages_sender`, `idx_fk_support_tickets_assigned_admin`, `idx_fk_support_tickets_requester`.
+     - **Billing, Refunds & Coupons:** `idx_fk_promotions_created_by`, `idx_fk_provider_events_workspace`, `idx_fk_refund_events_initiated_by`, `idx_fk_subscriptions_plan`, `idx_fk_coupon_code_batches_created_by`, `idx_fk_coupon_code_batches_last_exported_by`, `idx_fk_coupon_code_batches_promotion`, `idx_fk_coupon_codes_assigned_workspace`, `idx_fk_coupon_codes_batch`, `idx_fk_coupon_redemptions_plan`, `idx_fk_coupon_redemptions_redeemed_by`.
 
 ---
 
-## 3. Cold & Frozen Table Deferrals
+## 3. Deferred Frozen Subsystem FKs (`7`) & `unused_index` Telemetry (`65`)
 
-The baseline advisor reported `66` `unindexed_foreign_keys` `INFO` findings across the entire schema, many sitting on frozen Instagram automation tables (`automation_executions`, `automation_attempts`, `instagram_connections`, `private_integrations.job_queue`) or `0`-row operational tables. Remaining cold FK indexes on paused features are deferred until those subsystems unfreeze so active writes remain fast and index maintenance overhead stays low.
+- **Remaining `7` Deferred FK Constraints (intentionally untouched while IG Automation is paused):**
+  1. `private_integrations.job_queue.job_queue_workspace_id_fkey`
+  2. `public.automation_attempts.automation_attempts_execution_id_workspace_id_fkey`
+  3. `public.automation_executions.automation_executions_instagram_connection_id_workspace_id_fkey`
+  4. `public.automation_executions.automation_executions_rule_id_workspace_id_fkey`
+  5. `public.automation_executions.automation_executions_webhook_event_id_fkey`
+  6. `public.automation_rules.automation_rules_instagram_connection_id_workspace_id_fkey`
+  7. `public.instagram_webhook_events.instagram_webhook_events_instagram_connection_id_fkey`
+- **`unused_index` Advisor Note (`65` findings on live `ainjrwbmsndsypbblqqo`):**
+  - Low-traffic pilot stats (`pg_stat_user_indexes.idx_scan = 0` after recent creation / zero-row tables) flag active B-tree/GIN indexes (`bio_blog_posts_fts`, `admin_sessions`, `analytics_events`, `payments`, `support_tickets`, plus legacy/paused automation indexes).
+  - Active Bio/Admin/Analytics/Billing indexes MUST be retained; legacy v0 table indexes (`creator_pages*`, `page_*`, `instagram_accounts`, `legacy_automation_rules_v0`, `dm_logs`) only become candidates for cleanup during future legacy table retirement after founder sign-off.

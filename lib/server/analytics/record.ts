@@ -2,6 +2,7 @@ import "server-only";
 import crypto from "crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getServerEnv } from "@/lib/server/config/env";
+import { resolveClientIp } from "@/lib/server/http/client-ip";
 
 export type AnalyticsEventType =
   | "bio.page_view"
@@ -35,14 +36,23 @@ const BOT_PATTERNS = [
   /lighthouse/i,
   /semrush/i,
   /ahref/i,
+  /facebookexternalhit/i,
+  /twitterbot/i,
+  /slackbot/i,
+  /discordbot/i,
+  /whatsapp/i,
 ];
 
 function isBotOrPrefetch(headers?: Headers | null): boolean {
   if (!headers) return false;
 
-  // Check prefetch headers
+  // Check standard & Next.js prefetch headers
   const purpose = headers.get("purpose") || headers.get("sec-purpose") || "";
-  if (purpose.toLowerCase().includes("prefetch")) {
+  if (
+    purpose.toLowerCase().includes("prefetch") ||
+    headers.has("next-router-prefetch") ||
+    headers.has("x-middleware-prefetch")
+  ) {
     return true;
   }
 
@@ -100,8 +110,7 @@ export async function recordAnalyticsEvent(options: AnalyticsRecordOptions): Pro
     const env = getServerEnv();
     if (env.VISITOR_HASH_SALT.length < 32) return;
     const ua = headers?.get("user-agent") || "unknown";
-    const xff = headers?.get("x-forwarded-for") || "127.0.0.1";
-    const clientIp = xff.split(",")[0]?.trim() || "127.0.0.1";
+    const clientIp = resolveClientIp(headers);
 
     const todayDate = new Date().toISOString().slice(0, 10);
     const salt = `${env.VISITOR_HASH_SALT}:${todayDate}`;
@@ -117,7 +126,7 @@ export async function recordAnalyticsEvent(options: AnalyticsRecordOptions): Pro
 
     const adminDb = createAdminClient();
 
-    await adminDb.from("analytics_events").insert({
+    const { error } = await adminDb.from("analytics_events").insert({
       workspace_id: options.workspaceId,
       bio_profile_id: options.bioProfileId || null,
       event_type: options.eventType,
@@ -128,8 +137,18 @@ export async function recordAnalyticsEvent(options: AnalyticsRecordOptions): Pro
       referrer_host: referrerHost,
       device_class: deviceClass,
     });
-  } catch {
-    // Non-blocking catch for analytics capture
+    if (error) {
+      console.error("[analytics] insert failed", {
+        eventType: options.eventType,
+        code: error.code,
+      });
+    }
+  } catch (err) {
+    // Non-blocking catch for analytics capture, logged for production visibility
+    console.error("[analytics] capture error", {
+      eventType: options.eventType,
+      message: err instanceof Error ? err.message : "unknown_error",
+    });
   }
 }
 

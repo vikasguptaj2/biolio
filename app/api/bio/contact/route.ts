@@ -1,9 +1,10 @@
 import { readBoundedText } from "@/lib/server/http/bounded-body";
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getServerEnv } from "@/lib/server/config/env";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
+import { resolveClientIp } from "@/lib/server/http/client-ip";
 import { handleRouteError, RouteAccessError, verifySameOrigin } from "@/lib/server/http/guard";
 
 export async function POST(request: NextRequest) {
@@ -68,12 +69,24 @@ export async function POST(request: NextRequest) {
     if (typeof requestId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestId)) throw new RouteAccessError(422, "INVALID_INQUIRY", "This inquiry has an invalid request ID.");
     const adminDb = createAdminClient();
 
+    const { data: inquiryFlag, error: flagError } = await adminDb
+      .from("feature_flags")
+      .select("is_enabled")
+      .eq("key", "feature.public_contact_inquiries")
+      .maybeSingle();
+
+    if (flagError) {
+      throw new RouteAccessError(503, "PROVIDER_NOT_READY", "Inquiry availability could not be verified.");
+    }
+    if (inquiryFlag && !inquiryFlag.is_enabled) {
+      throw new RouteAccessError(403, "FEATURE_DISABLED", "Public contact inquiries are currently disabled.");
+    }
+
     const env = getServerEnv();
     if (env.VISITOR_HASH_SALT.length < 32) {
       return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Inquiry protection is not configured." } }, { status: 503 });
     }
-    const xff = request.headers.get("x-forwarded-for") || "127.0.0.1";
-    const clientIp = xff.split(",")[0]?.trim() || "127.0.0.1";
+    const clientIp = resolveClientIp(request.headers);
     const ipHash = crypto
       .createHmac("sha256", env.VISITOR_HASH_SALT)
       .update(clientIp)
@@ -95,10 +108,16 @@ export async function POST(request: NextRequest) {
     if (result.code === "NOT_FOUND") throw new RouteAccessError(404, result.code, "This profile is not accepting inquiries.");
     if (result.code === "CONFLICT") throw new RouteAccessError(409, result.code, "This inquiry was already submitted with different details.");
     if (result.code !== "DELIVERED") throw new RouteAccessError(422, "INVALID_INQUIRY", "Please review the contact details and message.");
-    if (result.new) await recordAnalyticsEvent({
-      workspaceId: result.workspace_id, bioProfileId: result.bio_profile_id,
-      eventType: "bio.contact_submit", headers: request.headers,
-    });
+    if (result.new) {
+      after(() =>
+        recordAnalyticsEvent({
+          workspaceId: result.workspace_id,
+          bioProfileId: result.bio_profile_id,
+          eventType: "bio.contact_submit",
+          headers: request.headers,
+        })
+      );
+    }
     return NextResponse.json({ ok: true, submitted: true, receipt: result.receipt }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof RouteAccessError) return handleRouteError(error);

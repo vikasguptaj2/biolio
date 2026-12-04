@@ -2,7 +2,7 @@ import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
-import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
+import { adminErrorResponse, adminRpcErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
@@ -87,8 +87,10 @@ export async function POST(request: NextRequest) {
     p_reason: reason,
   });
   if (reserveError) {
-    const status = reserveError.code === "42501" ? 403 : reserveError.code === "P0002" ? 404 : reserveError.code === "23514" ? 409 : reserveError.code === "23505" ? 409 : 422;
-    return NextResponse.json({ error: { code: "REFUND_RESERVATION_REJECTED", message: reserveError.message || "Refund could not be reserved." } }, { status, headers: { "Cache-Control": "no-store" } });
+    return adminRpcErrorResponse(reserveError, "REFUND_RESERVATION_REJECTED", "Refund could not be reserved.", {
+      "22023": 422,
+      "0A000": 422,
+    });
   }
 
   const reservation = reservationData as {

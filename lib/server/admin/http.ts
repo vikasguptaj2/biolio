@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { AdminAuthError } from "@/lib/admin-auth";
+import { RouteAccessError } from "@/lib/server/http/guard";
 
 export class AdminRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -38,8 +39,52 @@ export async function readAdminJson(request: NextRequest, maxBytes = 32_768): Pr
   return parsed as Record<string, unknown>;
 }
 
+export function adminRpcErrorResponse(
+  error: { code?: string | null; message?: string | null },
+  errorCode: string,
+  fallbackMessage: string,
+  statusOverrides?: Partial<Record<string, number>>
+) {
+  const pgCode = error.code || "";
+  const status =
+    (pgCode && statusOverrides?.[pgCode]) ??
+    (pgCode === "42501"
+      ? 403
+      : pgCode === "P0002"
+        ? 404
+        : pgCode === "23505" || pgCode === "23514"
+          ? 409
+          : pgCode === "22023" || pgCode === "0A000"
+            ? 422
+            : 500);
+
+  const safeMessages: Record<string, string> = {
+    "42501": "Your administrator role does not permit this operation.",
+    P0002: "The target record could not be found.",
+    "23505": "This record conflicts with an existing entry.",
+    "23514": "This change violates current state constraints.",
+  };
+
+  console.error("[admin] rpc rejected", { errorCode, pgCode });
+  return NextResponse.json(
+    {
+      error: {
+        code: errorCode,
+        message: safeMessages[pgCode] || fallbackMessage,
+      },
+    },
+    { status, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
 export function adminErrorResponse(error: unknown) {
   if (error instanceof AdminAuthError) {
+    return NextResponse.json({ error: { code: error.code, message: error.message } }, {
+      status: error.status,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  if (error instanceof RouteAccessError) {
     return NextResponse.json({ error: { code: error.code, message: error.message } }, {
       status: error.status,
       headers: { "Cache-Control": "no-store" },

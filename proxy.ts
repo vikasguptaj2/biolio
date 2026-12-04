@@ -53,15 +53,19 @@ const NOT_FOUND_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-function publicNotFoundResponse(): NextResponse {
+function publicNotFoundResponse(request: NextRequest): NextResponse {
   const isProd = process.env.NODE_ENV === "production";
+  const host = (request.headers.get("host") || request.nextUrl.host || "").toLowerCase();
+  const isLoopback = /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host);
+  const proto = (request.headers.get("x-forwarded-proto") || request.nextUrl.protocol.replace(":", "")).toLowerCase();
+  const enforceHttps = isProd && !isLoopback && proto === "https";
   const csp = [
     "default-src 'self'",
     "base-uri 'self'",
     "object-src 'none'",
     "frame-ancestors 'self'",
     "style-src 'self' 'unsafe-inline'",
-    ...(isProd ? ["upgrade-insecure-requests"] : []),
+    ...(enforceHttps ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
 
   return new NextResponse(NOT_FOUND_HTML, {
@@ -75,7 +79,7 @@ function publicNotFoundResponse(): NextResponse {
       "Referrer-Policy": "strict-origin-when-cross-origin",
       "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
       "Content-Security-Policy": csp,
-      ...(isProd
+      ...(enforceHttps
         ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload" }
         : {}),
     },
@@ -104,34 +108,34 @@ async function resolvePublicRouteResponse(request: NextRequest): Promise<NextRes
   if (segments.length === 0) return NextResponse.next();
 
   const handle = safeDecodeSegment(segments[0]);
-  if (!handle) return publicNotFoundResponse();
+  if (!handle) return publicNotFoundResponse(request);
   if (STATIC_ROOT_SEGMENTS.has(handle)) return NextResponse.next();
   if (!creatorHandlePattern.test(handle)) {
-    return publicNotFoundResponse();
+    return publicNotFoundResponse(request);
   }
 
   const isRoot = segments.length === 1;
   const isBlog = segments.length === 3 && segments[1] === "blog";
   const isWork = segments.length === 3 && segments[1] === "work";
   if (!isRoot && !isBlog && !isWork) {
-    return publicNotFoundResponse();
+    return publicNotFoundResponse(request);
   }
 
   let subResource = "";
   if (isBlog) {
     const decodedSlug = safeDecodeSegment(segments[2]);
-    if (!decodedSlug || !BLOG_SLUG_REGEX.test(decodedSlug)) return publicNotFoundResponse();
+    if (!decodedSlug || !BLOG_SLUG_REGEX.test(decodedSlug)) return publicNotFoundResponse(request);
     subResource = decodedSlug;
   } else if (isWork) {
     const decodedId = safeDecodeSegment(segments[2]);
-    if (!decodedId || !WORK_ID_REGEX.test(decodedId)) return publicNotFoundResponse();
+    if (!decodedId || !WORK_ID_REGEX.test(decodedId)) return publicNotFoundResponse(request);
     subResource = decodedId;
   }
 
   try {
     const { data: bio, error } = await fetchPublicBioByHandle(handle);
     if (error) return NextResponse.next();
-    if (!bio) return publicNotFoundResponse();
+    if (!bio) return publicNotFoundResponse(request);
 
     if (
       bio.status === "redirect" &&
@@ -147,22 +151,22 @@ async function resolvePublicRouteResponse(request: NextRequest): Promise<NextRes
       return NextResponse.redirect(new URL(`/${bio.redirect_to}${suffix}`, request.url), 307);
     }
 
-    if (bio.status !== "ok" || !bio.snapshot) return publicNotFoundResponse();
+    if (bio.status !== "ok" || !bio.snapshot) return publicNotFoundResponse(request);
 
     if (isBlog) {
       const hasPost = Array.isArray(bio.snapshot.blog_posts) &&
         bio.snapshot.blog_posts.some((item) => item?.slug?.toLowerCase() === subResource);
-      if (!hasPost) return publicNotFoundResponse();
+      if (!hasPost) return publicNotFoundResponse(request);
     } else if (isWork) {
       const project = Array.isArray(bio.snapshot.gallery)
         ? bio.snapshot.gallery.find((item) => item?.id === subResource)
         : undefined;
-      if (!project) return publicNotFoundResponse();
+      if (!project) return publicNotFoundResponse(request);
       const media = project.external_url || project.media_url;
       const validAsset = project.media_type === "video_embed"
         ? Boolean(parsePublicVideoLink(media)?.canonicalUrl)
         : Boolean(normalizePortfolioImageUrl(media));
-      if (!validAsset) return publicNotFoundResponse();
+      if (!validAsset) return publicNotFoundResponse(request);
     }
 
     return NextResponse.next();

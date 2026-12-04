@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
-import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
+import { adminErrorResponse, adminRpcErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
@@ -69,8 +69,7 @@ export async function PATCH(request: NextRequest) {
       p_reason: reason,
     });
     if (error) {
-      const httpStatus = error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "23514" ? 409 : 422;
-      return NextResponse.json({ error: { code: "USER_STATUS_REJECTED", message: error.message || "User status change was rejected." } }, { status: httpStatus, headers: { "Cache-Control": "no-store" } });
+      return adminRpcErrorResponse(error, "USER_STATUS_REJECTED", "User status change was rejected.");
     }
     return NextResponse.json({ result: data }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

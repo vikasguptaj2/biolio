@@ -1,21 +1,44 @@
 import type { NextConfig } from "next";
 
 const isDevelopment = process.env.NODE_ENV !== "production";
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  "base-uri 'self'",
-  "object-src 'none'",
-  "frame-ancestors 'self'",
-  "form-action 'self' https://checkout.razorpay.com",
-  `script-src 'self' 'unsafe-inline'${isDevelopment ? " 'unsafe-eval'" : ""} https://checkout.razorpay.com`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "media-src 'self' https:",
-  "font-src 'self' data:",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.razorpay.com https://api.cloudinary.com",
-  "frame-src 'self' https://checkout.razorpay.com https://www.youtube-nocookie.com https://player.vimeo.com https://drive.google.com",
-  ...(isDevelopment ? [] : ["upgrade-insecure-requests"]),
-].join("; ");
+const LOCALHOST_HOST_PATTERN = "(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?";
+
+function buildContentSecurityPolicy(upgradeInsecure: boolean): string {
+  return [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'self'",
+    "form-action 'self' https://checkout.razorpay.com",
+    `script-src 'self' 'unsafe-inline'${isDevelopment ? " 'unsafe-eval'" : ""} https://checkout.razorpay.com`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' https:",
+    "font-src 'self' data:",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.razorpay.com https://api.cloudinary.com",
+    "frame-src 'self' https://checkout.razorpay.com https://www.youtube-nocookie.com https://player.vimeo.com https://drive.google.com",
+    ...(upgradeInsecure ? ["upgrade-insecure-requests"] : []),
+  ].join("; ");
+}
+
+const baseSecurityHeaders = [
+  {
+    key: "X-Content-Type-Options",
+    value: "nosniff",
+  },
+  {
+    key: "X-Frame-Options",
+    value: "SAMEORIGIN",
+  },
+  {
+    key: "Referrer-Policy",
+    value: "strict-origin-when-cross-origin",
+  },
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), geolocation=()",
+  },
+];
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
@@ -37,38 +60,46 @@ const nextConfig: NextConfig = {
     },
   },
   async headers() {
+    if (isDevelopment) {
+      return [
+        {
+          source: "/(.*)",
+          headers: [
+            ...baseSecurityHeaders,
+            {
+              key: "Content-Security-Policy",
+              value: buildContentSecurityPolicy(false),
+            },
+          ],
+        },
+      ];
+    }
+
     return [
       {
         source: "/(.*)",
+        has: [{ type: "host", value: LOCALHOST_HOST_PATTERN }],
         headers: [
-          {
-            key: "X-Content-Type-Options",
-            value: "nosniff",
-          },
-          {
-            key: "X-Frame-Options",
-            value: "SAMEORIGIN",
-          },
-          {
-            key: "Referrer-Policy",
-            value: "strict-origin-when-cross-origin",
-          },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=()",
-          },
+          ...baseSecurityHeaders,
           {
             key: "Content-Security-Policy",
-            value: contentSecurityPolicy,
+            value: buildContentSecurityPolicy(false),
           },
-          ...(isDevelopment
-            ? []
-            : [
-                {
-                  key: "Strict-Transport-Security",
-                  value: "max-age=63072000; includeSubDomains; preload",
-                },
-              ]),
+        ],
+      },
+      {
+        source: "/(.*)",
+        missing: [{ type: "host", value: LOCALHOST_HOST_PATTERN }],
+        headers: [
+          ...baseSecurityHeaders,
+          {
+            key: "Content-Security-Policy",
+            value: buildContentSecurityPolicy(true),
+          },
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=63072000; includeSubDomains; preload",
+          },
         ],
       },
     ];

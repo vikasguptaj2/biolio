@@ -57,11 +57,11 @@ export function verifySameOrigin(request: NextRequest): void {
 
   const origin = request.headers.get("origin");
   const secFetchSite = request.headers.get("sec-fetch-site");
+  const referer = request.headers.get("referer");
 
   if (
     secFetchSite &&
-    secFetchSite !== "same-origin" &&
-    secFetchSite !== "none"
+    secFetchSite !== "same-origin"
   ) {
     throw new RouteAccessError(
       403,
@@ -73,15 +73,28 @@ export function verifySameOrigin(request: NextRequest): void {
   if (origin) {
     try {
       if (new URL(origin).origin !== request.nextUrl.origin) throw new Error("Origin mismatch");
+      return;
     } catch {
       throw new RouteAccessError(403, "CSRF_REJECTED", "Request origin could not be verified.");
     }
   }
+
+  if (secFetchSite === "same-origin") return;
+
+  if (referer) {
+    try {
+      if (new URL(referer).origin === request.nextUrl.origin) return;
+    } catch {
+      // Fall through to fail-closed rejection below
+    }
+  }
+
+  throw new RouteAccessError(403, "CSRF_REJECTED", "Same-origin headers are required for mutations.");
 }
 
 export async function requireWorkspaceAccess(options?: {
   minRole?: "owner" | "admin" | "editor";
-  module?: "bio" | "instagram_automation";
+  module?: "bio" | "instagram_automation" | "none";
 }): Promise<WorkspaceAccessContext> {
   const supabase = await createClient();
   const {
@@ -131,10 +144,17 @@ export async function requireWorkspaceAccess(options?: {
     .eq("user_id", user.id)
     .eq("status", "active")
     .order("created_at", { ascending: true })
-    .limit(1);
+    .limit(2);
 
   if (membershipError) {
     throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace access could not be verified. Please retry shortly.");
+  }
+  if ((memberships?.length || 0) > 1) {
+    throw new RouteAccessError(
+      409,
+      "WORKSPACE_AMBIGUOUS",
+      "Multiple active workspace memberships exist for this account. Contact support to resolve workspace selection."
+    );
   }
   let membership = memberships?.[0];
 
@@ -145,10 +165,17 @@ export async function requireWorkspaceAccess(options?: {
       .select("id")
       .eq("owner_id", user.id)
       .order("created_at", { ascending: true })
-      .limit(1);
+      .limit(2);
 
     if (ownershipError) {
       throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace ownership could not be verified. Please retry shortly.");
+    }
+    if ((ownedWs?.length || 0) > 1) {
+      throw new RouteAccessError(
+        409,
+        "WORKSPACE_AMBIGUOUS",
+        "Multiple owned workspaces exist for this account. Contact support to resolve workspace selection."
+      );
     }
 
     if (ownedWs?.[0]?.id) {

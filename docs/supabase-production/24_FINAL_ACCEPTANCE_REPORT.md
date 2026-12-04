@@ -1,29 +1,29 @@
 # 24 — Phase 01 Final Acceptance Report
 
-- **Project:** Biolio (`C:\Users\vikas\AI-Product-OS\Projects\Biolio\web`)
+- **Project:** Biolio (`C:\Users\vikas\AI-Product-OS\Projects\Biolio\web`, `branch: main`)
 - **Supabase Target:** `ainjrwbmsndsypbblqqo` (`linksy`, `ap-northeast-2`, PostgreSQL `17.11.0.003`)
-- **Active Scope:** Biolio Bio (IG DM automation & Razorpay sales remain cleanly paused per pilot mandate).
+- **Active Scope:** **Biolio Bio** (`CREATOR_PILOT`: IG DM automation & Razorpay sales remain cleanly paused).
 
 ---
 
-## 1. Stage Classification Matrix (Section 41 Audit Taxonomy)
+## 1. Stage Classification Matrix (Stages S01–S30)
 
-| Stage / Workstream | Classification | Evidence & Next Action Required |
+| Stage / Workstream | Classification | Evidence & Current Status |
 | :--- | :--- | :--- |
-| **S01–S05 Read-Only Discovery, Schema Audit & Dependency Matrix** | **Implemented and verified** (read-only observations) | Verified `62` tables + `1` view, `32` remote `schema_migrations`, live advisors, and `creator-api` Edge Function directly against `ainjrwbmsndsypbblqqo` |
-| **S06 Canonical DB Types, Clean Build & Verified `as never` Removal (`36` files)** | **Implemented and verified locally** | `src/types/database.types.ts`, `types/database.types.ts`, `package.json`, `sitemap.ts`, `guard.ts`, `server.ts`, `connect/route.ts`, `drain/route.ts`; verified on final codebase via `pnpm lint` (`0` errors, `0` warnings), `pnpm typecheck` (`exit=0`), `pnpm test` (`59/59`), `pnpm build` (`89/89`), and prior `pnpm audit --prod --audit-level high` (`0` vulnerabilities) |
-| **S08 Single Super Admin & Security Fixes (`P0-01`, `P1-01`, `P1-02`, `P2-04`)** | **Implemented and verified locally** | Single `super_admin`, IP allowlist, IP/UA binding, password-only step-up, `410` multi-admin block, INR cap, admin refund button, light-canvas headings; `5` deprecated MFA files deleted cleanly; `59/59` tests passed |
-| **S09–S15 Public `404`, Security Headers, Media Gate, Analytics, Account & A11y (`P0-02`, `P0-05`, `P0-06`, `P1-07`..`P1-11`, `P2-01`, `P2-05`, `P2-06`, `P3-01`)** | **Implemented and verified locally** | `proxy.ts` pre-stream HTTP `404` gate + `instant = false` / no `<Suspense`, unified `{2,29}` handle regex, `6` error/not-found boundaries, `poweredByHeader: false` & `!isDevelopment` HSTS, `/api/jobs/purge` cron, asset moderation gate, `blogPostId`, `subscriptions` export + `security_events` erasure, IG RPCs & `publicSiteOrigin`, footer scrubbed, `htmlFor` form labels; verified on `localhost:3100` (`404` + `Cache-Control: no-store` + `X-Robots-Tag: noindex, nofollow` + `X-Frame-Options` + `Referrer-Policy` + `Permissions-Policy` + `CSP` + `HSTS` on missing handle/blog/work) |
-| **S16–S19 Forward Reconciliation Migration (`20261203153000`) & SQL Checks (`phase01_reconcile_checks.sql`)** | **Prepared locally — awaiting local CLI run / remote approval** | Migration & transactional `BEGIN...ROLLBACK` fixture written on disk; requires Docker Desktop + Supabase CLI locally (`supabase db reset`) and explicit founder sign-off + backup before remote cutover |
-| **S30 Complete 25-Doc Production Documentation Suite (`00`–`24`)** | **Complete on disk** | All `25` documents authored under `docs/supabase-production/` |
-| **Legacy `creator-api` Removal (`P0-04`), `/api/admin/ops` Cleanup (`P2-09`) & ESLint Dependency Upgrades** | **Deferred (awaiting founder approval)** | Preserved untouched so zero existing legacy rows (`creator_pages` `7`, `page_tabs` `21`, `page_blocks` `37`) or external dependencies are modified unexpectedly |
-| **Dashboard HIBP Toggle, Auth Redirects, SMTP & PITR Verification (`P2-10`)** | **Blocked (Dashboard access required)** | Cannot be queried or changed via SQL / local files; founder must verify directly in Supabase Dashboard ([21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md)) |
-| **Instagram Auto DM Engine & Paid Razorpay Sales** | **Frozen / Paused by mandate** | Existing code & DB tables preserved & hardened (`(SELECT auth.uid())`, `ig_state = 'locked'`) without enabling new triggers/workflows |
+| **S01–S05 Read-Only Discovery, Schema Audit & Skill Alignment** | **Complete (read-only verified)** | Verified `62` tables + `1` view, `63` non-extension functions, `32` remote `schema_migrations`, live advisors (`46` `unindexed_foreign_keys`, `65` `unused_index` pre-`20261204150000`), and `creator-api` Edge Function on `ainjrwbmsndsypbblqqo` |
+| **S06 Canonical DB Types & Typed Surface** | **Implemented locally — awaiting final re-verify** | `src/types/database.types.ts`, `types/database.types.ts`, `package.json` (`next typegen && tsc --noEmit`), and zero unsafe `as never` / `createClient as any` across `VERIFIED_TYPED_FILES` |
+| **S08 Single Super Admin & Security Hardening** | **Implemented locally — awaiting final re-verify** | Trusted proxy `resolveClientIp`, rotation-safe scrypt `ADMIN_PASSWORD_HASH`, atomic `consume_rate_limit`, `403` IP allowlist denial, `15m` password-only step-up, `adminRpcErrorResponse`, `410 SINGLE_ADMIN_MODE`, `app/api/admin/ops/route.ts` `410 GONE`, `5` deprecated MFA files deleted |
+| **S09–S15 App Routes, Headers, Purge, Inquiries, Privacy & XSS** | **Implemented locally — awaiting final re-verify** | Loopback-safe `next.config.ts` & `proxy.ts`, `.limit(2)` `409 WORKSPACE_AMBIGUOUS`, `module: "bio" \| "instagram_automation" \| "none"`, `/api/jobs/purge` `purge_expired_analytics` + `rate_limits` purge, `after()` analytics + `feature.public_contact_inquiries`, DPDP `export`/`delete` closure, `sanitizeHtml` attribute parser, `terms`/`refunds` prepaid copy |
+| **S16–S19 Migrations (`20261203153000` & `20261204150000`) & Config Sync** | **Authored locally — awaiting CLI `db reset` & founder cutover** | `20261203153000` effects present live (history repair required); `20261204150000_phase01_final_hardening.sql` authored (`39` `idx_fk_*` indexes, `bio_links_url_check`, `workspace_entitlements` defaults, IG v0 `TO authenticated`, grant tightening, `admin_manage_role`); `supabase/config.toml` redirects updated |
+| **S28 Unit Tests & SQL Verification Fixtures** | **Updated locally — awaiting CLI execution** | `tests/phase01-hardening.test.mjs` expanded with runtime unit checks; `supabase/tests/phase01_reconcile_checks.sql` bugs fixed + `20261204150000` checks added |
+| **S30 Complete 25-Doc Production Suite (`00`–`24`)** | **Synchronized (`20` & `24` await final CLI run stamp)** | All `25` documents under `docs/supabase-production/` match current migrations, code, live `pg_proc`, and advisor inventories |
+| **Legacy `creator-api` Removal (`P0-04`) & Phase 2 Items (`P1-08` CDN proxy caching, `P2-10` Cloudinary orphan sweep)** | **Deferred (tracked outside Phase 01)** | Legacy `creator_pages`/`page_tabs`/`page_blocks` rows preserved safely; zero unapproved destructive drops |
+| **Dashboard HIBP Toggle, SMTP, Custom Redirects & PITR Verification (`S25`, `P2-10`)** | **Manual Dashboard Action Required** | Tracked in [21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md) |
 
 ---
 
-## 2. Final Sign-Off Gate
+## 2. Final Acceptance Sign-Off Gate
 
-Phase 01 application code and verification gates are **implemented and verified locally** (`pnpm lint`, `pnpm typecheck`, `pnpm test` `59/59`, `pnpm build` `89/89`, and production `localhost:3100` HTTP `404` + security-header checks all passed with `exit=0`). Promotion to remote `ainjrwbmsndsypbblqqo` remains gated on:
-1. Local `supabase db reset` + [`supabase/tests/phase01_reconcile_checks.sql`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase01_reconcile_checks.sql) (and [`phase4_rls_isolation.sql`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase4_rls_isolation.sql)) once Docker Desktop + Supabase CLI are running locally.
-2. Founder sign-off on [`21_SUPABASE_DASHBOARD_CHECKLIST.md`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md) and [`22_PRODUCTION_MIGRATION_RUNBOOK.md`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md).
+Code, migrations, tests, and documentation edits are **complete on disk** and ready for final execution gates:
+1. **User Local CLI Verification (`phase01_reverify.txt`):** Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm audit --prod --audit-level high`, `localhost:3100` HTTP header probes, and (when Docker Desktop is started) `supabase db reset` + [`supabase/tests/phase01_reconcile_checks.sql`](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase01_reconcile_checks.sql).
+2. **Founder Production Cutover Approval:** Review [21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md) and execute [22_PRODUCTION_MIGRATION_RUNBOOK.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md) after capturing a verified `pg_dump`.

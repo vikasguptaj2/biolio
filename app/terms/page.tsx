@@ -99,13 +99,13 @@ export default function TermsOfServicePage() {
 
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold text-[#211b29]">
-                5. Billing, Renewals &amp; Cancellation
+                5. Pilot Access, Fixed Prepaid Periods &amp; Cancellation
               </h2>
               <p>
-                Paid subscriptions renew automatically at the end of each billing cycle (monthly or annually) via Razorpay recurring authorization until explicitly cancelled. You may cancel your subscription at any time from your Billing Dashboard; your access will remain active until the end of the current paid billing period.
+                Creating and publishing a Biolio portfolio is free during the current creator pilot, with commercial plan purchases paused. For historical or future paid Biolio plans processed via Razorpay Orders, each purchase covers a fixed prepaid access period (monthly or annual) without automatic recurring charges unless explicitly authorized in advance.
               </p>
               <p>
-                For details on refunds and chargebacks, please review our{" "}
+                You may end upcoming renewal intent at any time from your Billing Dashboard; prepaid access remains active until the end of the current paid period. For refund details, review our{" "}
                 <Link href="/refunds" className="text-[#f36b3f] underline">
                   Refund &amp; Cancellation Policy
                 </Link>.

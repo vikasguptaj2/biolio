@@ -1,6 +1,6 @@
 -- Phase 01 Database Reconciliation & Security Hardening Verification Fixture
 -- Safe transactional test: wraps all mutations in BEGIN ... ROLLBACK.
--- Run via local psql or Supabase SQL Editor after applying 20261203153000_phase01_reconcile_and_hardening.sql.
+-- Run via local psql or Supabase SQL Editor after applying 20261203153000 and 20261204150000.
 
 BEGIN;
 
@@ -97,12 +97,72 @@ BEGIN
     RAISE EXCEPTION 'admin_get_health_snapshot missing dead_letter or paused health telemetry states';
   END IF;
 
-  -- S19: duplicate analytics index dropped
+  -- S19: duplicate analytics index dropped & active Bio FK covering indexes present
   IF EXISTS (
     SELECT 1 FROM pg_indexes
     WHERE schemaname = 'public' AND indexname = 'idx_analytics_events_workspace_time'
   ) THEN
     RAISE EXCEPTION 'Duplicate index public.idx_analytics_events_workspace_time should be dropped';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = 'public' AND indexname = 'idx_fk_bio_links_profile_workspace'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = 'public' AND indexname = 'idx_fk_subscriptions_plan'
+  ) THEN
+    RAISE EXCEPTION 'Expected 20261204150000 active FK indexes are missing';
+  END IF;
+
+  -- S16 / S11: column defaults and bio_links_url_check parity
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'workspace_entitlements'
+      AND column_name = 'ig_state' AND column_default LIKE '%locked%'
+  ) THEN
+    RAISE EXCEPTION 'workspace_entitlements.ig_state default must be locked';
+  END IF;
+
+  IF pg_get_constraintdef(
+    (SELECT oid FROM pg_constraint WHERE conrelid = 'public.bio_links'::regclass AND conname = 'bio_links_url_check')
+  ) NOT LIKE '%tel:%' THEN
+    RAISE EXCEPTION 'bio_links_url_check must permit tel: links matching Bio Studio';
+  END IF;
+
+  -- S18: legacy v0 IG policies scoped TO authenticated + WITH CHECK on UPDATE
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('instagram_accounts', 'legacy_automation_rules_v0', 'dm_logs')
+      AND (
+        'public' = ANY (roles::text[])
+        OR (cmd = 'UPDATE' AND with_check IS NULL)
+      )
+  ) THEN
+    RAISE EXCEPTION 'Legacy IG RLS policy still permits public role or misses UPDATE WITH CHECK';
+  END IF;
+
+  -- S18: no unused anon column grants on bio_profiles / bio_blog_posts
+  IF EXISTS (
+    SELECT 1 FROM information_schema.role_column_grants
+    WHERE table_schema = 'public' AND grantee = 'anon'
+      AND table_name IN ('bio_profiles', 'bio_blog_posts')
+  ) THEN
+    RAISE EXCEPTION 'Unexpected anon column grants remain on bio_profiles or bio_blog_posts';
+  END IF;
+
+  -- S18: authenticated INSERT restricted away from privileged workflow columns
+  IF EXISTS (
+    SELECT 1 FROM information_schema.role_column_grants
+    WHERE table_schema = 'public' AND grantee = 'authenticated' AND privilege_type = 'INSERT'
+      AND (
+        (table_name = 'data_requests' AND column_name IN ('status', 'approved_by', 'completed_at', 'completion_summary', 'legal_hold_reason')) OR
+        (table_name = 'moderation_appeals' AND column_name IN ('status', 'resolved_by', 'resolved_at', 'resolution_notes')) OR
+        (table_name = 'support_tickets' AND column_name IN ('status', 'assigned_admin_id', 'sla_due_at'))
+      )
+  ) THEN
+    RAISE EXCEPTION 'authenticated role still has INSERT grant on privileged workflow columns';
   END IF;
 END
 $checks$;
@@ -122,6 +182,7 @@ DECLARE
   v_workspace_id uuid := current_setting('biolio.p01.workspace_id')::uuid;
   v_ig_state text;
   v_rejected boolean;
+  v_ig_connection_id uuid;
   v_cred_matches integer;
   v_existing_super uuid;
   v_health jsonb;
@@ -196,34 +257,34 @@ BEGIN
     END IF;
   END IF;
 
-  -- S17: Instagram token RPC lifecycle
-  INSERT INTO public.instagram_accounts (
-    user_id, ig_user_id, ig_username, access_token, token_expires_at, is_active
+  -- S17: Instagram token RPC lifecycle against instagram_connections + base64 cipher decode check
+  INSERT INTO public.instagram_connections (
+    workspace_id, login_product, ig_user_id, ig_username, account_type, status
   ) VALUES (
-    v_creator_id, 'ig-' || v_run_id, 'ig_' || substr(v_run_id, 1, 10),
-    'placeholder', now() + interval '1 day', true
-  );
+    v_workspace_id, 'instagram_login', 'ig-' || v_run_id, 'ig_' || substr(v_run_id, 1, 10),
+    'CREATOR', 'connected'
+  ) RETURNING id INTO v_ig_connection_id;
 
-  PERFORM public.upsert_instagram_credentials(v_creator_id, 'phase01-secret-token', 7200);
+  PERFORM public.upsert_instagram_credentials(v_ig_connection_id, 'phase01-secret-token', 7200);
   SELECT count(*) INTO v_cred_matches
-  FROM public.get_instagram_credentials(v_creator_id) g
-  WHERE to_jsonb(g)::text LIKE '%phase01-secret-token%';
+  FROM public.get_instagram_credentials(v_ig_connection_id) g
+  WHERE g.encrypted_access_token = encode('phase01-secret-token'::bytea, 'base64');
 
   IF v_cred_matches <> 1 THEN
-    RAISE EXCEPTION 'Expected upsert/get_instagram_credentials to return stored token, got count %', v_cred_matches;
+    RAISE EXCEPTION 'Expected upsert/get_instagram_credentials to return base64 stored token, got count %', v_cred_matches;
   END IF;
 
-  PERFORM public.delete_instagram_credentials(v_creator_id);
+  PERFORM public.delete_instagram_credentials(v_ig_connection_id);
   SELECT count(*) INTO v_cred_matches
-  FROM public.get_instagram_credentials(v_creator_id) g
-  WHERE to_jsonb(g)::text LIKE '%phase01-secret-token%';
+  FROM public.get_instagram_credentials(v_ig_connection_id) g
+  WHERE g.encrypted_access_token = encode('phase01-secret-token'::bytea, 'base64');
 
   IF v_cred_matches <> 0 THEN
     RAISE EXCEPTION 'Expected delete_instagram_credentials to revoke stored token, got count %', v_cred_matches;
   END IF;
 
-  -- S17: health snapshot executes cleanly for active super_admin
-  v_health := public.admin_get_health_snapshot(v_existing_super, '24h');
+  -- S17: health snapshot executes cleanly for active super_admin role
+  v_health := public.admin_get_health_snapshot(v_existing_super, 'super_admin');
   IF v_health IS NULL THEN
     RAISE EXCEPTION 'admin_get_health_snapshot returned NULL';
   END IF;
@@ -245,8 +306,8 @@ BEGIN
   IF public.is_module_unlocked(v_workspace_id, 'bio') IS NOT FALSE THEN
     RAISE EXCEPTION 'Non-member must receive false from public.is_module_unlocked';
   END IF;
-  IF public.is_module_unlocked(v_workspace_id, 'instagram') IS NOT FALSE THEN
-    RAISE EXCEPTION 'Non-member must receive false for instagram module';
+  IF public.is_module_unlocked(v_workspace_id, 'instagram_automation') IS NOT FALSE THEN
+    RAISE EXCEPTION 'Non-member must receive false for instagram_automation module';
   END IF;
 END
 $rls_rpc$;

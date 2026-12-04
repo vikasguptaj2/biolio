@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
-import { adminErrorResponse, readAdminJson } from "@/lib/server/admin/http";
+import { adminErrorResponse, adminRpcErrorResponse, readAdminJson } from "@/lib/server/admin/http";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
 
@@ -38,8 +38,7 @@ export async function POST(request: NextRequest) {
       p_reason: reason,
     });
     if (error) {
-      const status = error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "22023" ? 422 : 500;
-      return NextResponse.json({ error: { code: "MODERATION_UPDATE_REJECTED", message: error.message || "Moderation update was rejected." } }, { status, headers: { "Cache-Control": "no-store" } });
+      return adminRpcErrorResponse(error, "MODERATION_UPDATE_REJECTED", "Moderation update was rejected.");
     }
     return NextResponse.json({ result: data }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

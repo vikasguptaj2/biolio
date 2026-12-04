@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 
@@ -36,14 +36,16 @@ export async function GET(
     const link = data as LinkRow | null;
     if (!link || !isSafeDestinationUrl(link.url)) return new NextResponse("Not Found", { status: 404 });
 
-    // Record tracked click in analytics_events (F-10)
-    await recordAnalyticsEvent({
-      workspaceId: link.workspace_id,
-      bioProfileId: link.bio_profile_id,
-      eventType: "bio.link_click",
-      linkId: link.link_id,
-      headers: request.headers,
-    });
+    // Schedule click capture post-response so redirect latency stays minimal
+    after(() =>
+      recordAnalyticsEvent({
+        workspaceId: link.workspace_id,
+        bioProfileId: link.bio_profile_id,
+        eventType: "bio.link_click",
+        linkId: link.link_id,
+        headers: request.headers,
+      })
+    );
 
     const res = NextResponse.redirect(link.url, { status: 302 });
     res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");

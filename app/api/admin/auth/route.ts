@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   ADMIN_ABSOLUTE_TTL_MS,
@@ -13,7 +14,8 @@ import {
 } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { verifySameOrigin } from "@/lib/server/http/guard";
+import { readBoundedText } from "@/lib/server/http/bounded-body";
+import { RouteAccessError, verifySameOrigin } from "@/lib/server/http/guard";
 
 interface AuthBody {
   email?: unknown;
@@ -21,29 +23,18 @@ interface AuthBody {
 }
 
 async function bodyFromRequest(request: NextRequest): Promise<AuthBody> {
-  const reader = request.body?.getReader();
-  if (!reader) return {};
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > 8_192) throw new Error("REQUEST_TOO_LARGE");
-    chunks.push(value);
+  const raw = await readBoundedText(request, 8_192);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw || "{}");
+  } catch {
+    throw new Error("INVALID_BODY");
   }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes) || "{}");
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("INVALID_BODY");
   return parsed as AuthBody;
 }
 
-async function findOrCreateBootstrapIdentity(email: string, password: string): Promise<string> {
+async function findOrCreateBootstrapIdentity(email: string): Promise<string> {
   const adminDb = createAdminClient();
   const { data: existingProfile, error: profileError } = await adminDb
     .from("user_profiles")
@@ -66,9 +57,11 @@ async function findOrCreateBootstrapIdentity(email: string, password: string): P
   }
 
   if (!identity) {
+    // Store an unguessable internal credential in Supabase Auth so rotated scrypt hashes remain sole source of truth.
+    const internalSecret = crypto.randomBytes(32).toString("hex");
     const { data, error } = await adminDb.auth.admin.createUser({
       email,
-      password,
+      password: internalSecret,
       email_confirm: true,
       user_metadata: { full_name: "Biolio Platform Admin" },
     });
@@ -103,14 +96,14 @@ export async function POST(request: NextRequest) {
   const userAgent = request.headers.get("user-agent") || "unknown";
   const env = getServerEnv();
   if (env.ADMIN_IP_ALLOWLIST.length > 0 && !env.ADMIN_IP_ALLOWLIST.includes(clientIp)) {
-    return NextResponse.json({ error: { code: "FORBIDDEN", message: "Client IP not allowed." } }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ error: { code: "FORBIDDEN", message: "Client IP not allowed." } }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
 
   let body: AuthBody;
   try {
     body = await bodyFromRequest(request);
   } catch (error) {
-    const tooLarge = error instanceof Error && error.message === "REQUEST_TOO_LARGE";
+    const tooLarge = error instanceof RouteAccessError && error.status === 413;
     return NextResponse.json({ error: { code: tooLarge ? "REQUEST_TOO_LARGE" : "INVALID_BODY", message: tooLarge ? "Request is too large." : "Invalid request body." } }, { status: tooLarge ? 413 : 400, headers: { "Cache-Control": "no-store" } });
   }
 
@@ -122,20 +115,30 @@ export async function POST(request: NextRequest) {
 
   const adminDb = createAdminClient();
   const windowStart = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  const loginBucketKey = `admin_login:ip:${ipHash}`;
   let failedCount = 0;
+  let bucketAllowed = false;
   try {
-    const result = await adminDb
-      .from("admin_login_attempts")
-      .select("id", { count: "exact", head: true })
-      .eq("ip_hash", ipHash)
-      .eq("success", false)
-      .gte("attempted_at", windowStart);
-    if (result.error) throw result.error;
+    const [bucketRes, result] = await Promise.all([
+      adminDb.rpc("consume_rate_limit", {
+        p_bucket_key: loginBucketKey,
+        p_window_seconds: 900,
+        p_max_hits: 8,
+      }),
+      adminDb
+        .from("admin_login_attempts")
+        .select("id", { count: "exact", head: true })
+        .eq("ip_hash", ipHash)
+        .eq("success", false)
+        .gte("attempted_at", windowStart),
+    ]);
+    if (bucketRes.error || result.error) throw result.error || bucketRes.error;
+    bucketAllowed = bucketRes.data === true;
     failedCount = result.count || 0;
   } catch {
     return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin login protection is temporarily unavailable." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
-  if (failedCount >= 5) {
+  if (!bucketAllowed || failedCount >= 5) {
     return NextResponse.json({ error: { code: "RATE_LIMITED", message: "Too many login attempts. Please try again in 15 minutes." } }, { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "900" } });
   }
 
@@ -144,15 +147,14 @@ export async function POST(request: NextRequest) {
   const bootstrap = verifyAdminCredentials(email, password);
   if (bootstrap.ok) {
     try {
-      const userId = await findOrCreateBootstrapIdentity(email, password);
+      const userId = await findOrCreateBootstrapIdentity(email);
       const { error } = await adminDb.rpc("admin_bootstrap_super_admin", { p_user_id: userId });
       if (error) throw new Error("Bootstrap admin identity could not be authorized.");
       identity = { userId, email };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Admin bootstrap failed.";
-      return NextResponse.json({ error: { code: "ADMIN_BOOTSTRAP_FAILED", message } }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    } catch {
+      return NextResponse.json({ error: { code: "ADMIN_BOOTSTRAP_FAILED", message: "Bootstrap administrator authorization failed." } }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
-  } else {
+  } else if (!bootstrap.configured) {
     identity = await authenticateSupabaseAdmin(email, password);
   }
 
@@ -193,6 +195,7 @@ export async function POST(request: NextRequest) {
     if (attemptRes.error || auditRes.error) {
       throw new Error("Admin audit persistence failed.");
     }
+    await adminDb.from("rate_limits").delete().eq("bucket_key", loginBucketKey);
   } catch {
     return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Admin session or audit storage is temporarily unavailable." } }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }

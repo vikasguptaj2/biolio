@@ -73,7 +73,13 @@ function getYouTubeEmbed(input: unknown): string | null {
     const hostname = url.hostname.toLowerCase();
     let videoId = "";
     if (hostname === "youtu.be") videoId = url.pathname.split("/").filter(Boolean)[0] || "";
-    else if (hostname === "youtube.com" || hostname === "www.youtube.com" || hostname === "m.youtube.com") {
+    else if (
+      hostname === "youtube.com" ||
+      hostname === "www.youtube.com" ||
+      hostname === "m.youtube.com" ||
+      hostname === "youtube-nocookie.com" ||
+      hostname === "www.youtube-nocookie.com"
+    ) {
       videoId = url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts)\/([^/]+)/)?.[1] || "";
     }
     if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;

@@ -33,7 +33,7 @@ export class EntitlementError extends Error {
  */
 export async function requireEntitlement(
   workspaceId: string,
-  module: "bio" | "instagram_automation"
+  module: "bio" | "instagram_automation" | "none"
 ): Promise<EvaluatedWorkspaceEntitlements> {
   const adminDb = createAdminClient();
 

@@ -6,20 +6,23 @@ Biolio stores zero creator binary images inside Supabase Storage. **Cloudinary**
 
 ## 1. Upload & Ownership Flow
 
-1. **Signed Upload Request (`/api/media/cloudinary/sign`):**
-   - Calls `requireWorkspaceAccess({ minRole: "editor", module: "bio" })`.
-   - Reserves intent via `reserve_media_upload(workspace_id, actor_id, purpose)` (`media_upload_intents`) and signs Cloudinary upload params server-side with `CLOUDINARY_API_SECRET`.
-2. **Finalization (`/api/media/cloudinary/finalize`):**
-   - Records validated Cloudinary metadata (`cloudinary_asset_id`, `cloudinary_public_id`, `secure_url`, `format`, `bytes`, `width`, `height`, `purpose`, `lifecycle_state`) in `public.media_assets`.
+1. **Signed Upload Request (`POST /api/media/cloudinary/sign`):**
+   - Calls `verifySameOrigin` + `requireWorkspaceAccess({ minRole: "editor", module: "bio" })`.
+   - Rejects video uploads (`422 VIDEO_LINK_REQUIRED`).
+   - Reserves an hourly quota ticket via `reserve_media_upload(p_workspace, p_actor, p_purpose)` (`media_upload_intents`, 40/hr workspace cap) and signs `type=authenticated`, image-only (`jpg,jpeg,png,webp,avif`, 10MB max), workspace-scoped folder `biolio/workspaces/{workspaceId}/{purpose}` using `CLOUDINARY_API_SECRET`.
+2. **Server Metadata Finalization (`POST /api/media/cloudinary/finalize`):**
+   - Fetches authoritative metadata from Cloudinary Admin API (`8s` timeout) before recording `media_assets` (`delivery_type = 'authenticated'`, `secure_url = '/api/media/assets/' || id`).
 3. **External Video Links (`lib/video-links.ts`):**
-   - Portfolio video items in `bio_gallery_items` store sanitized external links (`external_url`, `media_type`) validated on the server rather than uploading video blobs.
+   - Portfolio videos store external URLs (`media_type = 'video_embed'`); only YouTube (`youtube-nocookie.com`), Vimeo (`player.vimeo.com`), and Google Drive (`drive.google.com`) render embedded players; all other validated URLs render as outbound links.
 4. **Workspace Asset Library (`app/dashboard/media/page.tsx`, `/api/media/library`):**
-   - Queries `getMediaLibrary(workspaceId, offset)` scoped to active workspace (`page_size = 100`) and links placements back into Studio Bio (`/dashboard/bio?asset=...`) or Content (`/dashboard/content?asset=...`).
+   - Calls `getMediaLibrary(workspaceId, offset)` categorizing each finalized image as `"Used on live site"`, `"Used in draft"`, or `"Unused"`.
 
 ---
 
-## 2. Composite FK & Moderation Enforcement (`P1-08`)
+## 2. Composite FK, Moderation & Legacy Delivery Boundary (`P1-08`, `P2-10`)
 
-- **Cross-Tenant Prevention:** Foreign keys `bio_profiles_avatar_media_id_workspace_id_fkey`, `bio_profiles_cover_media_id_workspace_id_fkey`, `bio_gallery_items_media_asset_id_workspace_id_fkey`, `bio_blog_posts_cover_media_id_workspace_id_fkey`, and `bio_collaborations_logo_media_id_workspace_id_fkey` all bind `(asset_id, workspace_id)` together.
-- **Asset Moderation Gate (`P1-08`):** Updated `app/api/media/assets/[id]/route.ts` to query `select("handle,is_published,moderation_state")` from `bio_profiles` and explicitly require `profile.data.moderation_state === "normal"` before permitting public asset resolution/access.
-- **Covering Indexes Added (`20261203153000`):** Added partial covering indexes for `bio_profiles (avatar_media_id, workspace_id)`, `(cover_media_id, workspace_id)`, `bio_gallery_items (media_asset_id, workspace_id)`, `bio_blog_posts (cover_media_id, workspace_id)`, `bio_collaborations (logo_media_id, workspace_id)`, and `media_assets (uploaded_by)`.
+- **Cross-Tenant Prevention:** Composite FKs (`(avatar_media_id, workspace_id)`, `(cover_media_id, workspace_id)`, `(media_asset_id, workspace_id)`, `(logo_media_id, workspace_id)`) bind media strictly to the owning workspace.
+- **Public Image Proxy & Moderation Gate (`app/api/media/assets/[id]/route.ts`):**
+  - Verifies `.eq("delivery_type", "authenticated")`, checks `bio_profiles.is_published && moderation_state === "normal"` + `liveImageReferences` before signing ephemeral Cloudinary URLs (`Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`).
+  - **Pre-`034` Upload Compatibility Note:** Two historical unattached `media_assets` rows in live DB (`868c8526-9bdb-45b6-a8e5-e42054d6e3b1` avatar, `45c76974-647a-4f33-8c4c-b5ef258af872` cover) retain `delivery_type = 'upload'` with direct HTTPS `secure_url` (`https://res.cloudinary.com/.../image/upload/...`), intentionally excluded from `/api/media/assets/[id]` proxy signing (which strictly requires `delivery_type = 'authenticated'`).
+- **Covering FK Indexes:** Partial asset FK indexes were added in `20261203153000`; `media_upload_intents(actor_id)` FK index (`idx_fk_media_upload_intents_actor`) is added in `20261204150000`, and `/api/jobs/purge` now prunes stale `media_upload_intents` (`> 24h`) automatically (`P1-08` CDN proxy caching & `P2-10` Cloudinary orphan asset destruction remain tracked for Phase 2).

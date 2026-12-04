@@ -6,6 +6,7 @@ import { notFound, redirect } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveClientIp } from "@/lib/server/http/client-ip";
 
 export const ADMIN_COOKIE_NAME =
   process.env.NODE_ENV === "production"
@@ -46,11 +47,7 @@ export function sha256Hex(input: string): string {
   return crypto.createHash("sha256").update(input, "utf8").digest("hex");
 }
 
-export function resolveClientIp(requestHeaders: { get(name: string): string | null }): string {
-  const realIp = requestHeaders.get("x-real-ip")?.trim();
-  const forwarded = requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return realIp || forwarded || "127.0.0.1";
-}
+export { resolveClientIp };
 
 export function constantTimeCompare(a: string, b: string): boolean {
   const left = Buffer.from(a, "utf8");
@@ -327,6 +324,8 @@ export async function verifyAdminReauthentication(
 ): Promise<boolean> {
   const bootstrap = verifyAdminCredentials(email, password);
   if (bootstrap.ok) return true;
+  // When scrypt operator credentials are configured, never fall back to stale Supabase Auth passwords.
+  if (bootstrap.configured) return false;
   try {
     const auth = getAuthClient();
     const { data, error } = await auth.auth.signInWithPassword({ email, password });

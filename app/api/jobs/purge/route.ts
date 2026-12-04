@@ -45,31 +45,54 @@ export async function GET(request: NextRequest) {
   const db = createAdminClient();
   const nowIso = new Date().toISOString();
   const thirtyDaysAgoIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const ninetyDaysAgoIso = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
   const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const oneDayAgoIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  const results: Record<string, number | string> = {};
+  const results: Record<string, number | null> = {};
+  const failedSteps: string[] = [];
 
   // 1. Purge Instagram webhook events where retention has expired
   const webhookPurge = await db
     .from("instagram_webhook_events")
     .delete({ count: "exact" })
     .lte("retention_expires_at", nowIso);
-  results.purged_webhook_events = webhookPurge.error ? "skipped_or_not_migrated" : (webhookPurge.count ?? 0);
+  if (webhookPurge.error) {
+    console.error("[jobs/purge] instagram_webhook_events failed", { code: webhookPurge.error.code });
+    failedSteps.push("purged_webhook_events");
+    results.purged_webhook_events = null;
+  } else {
+    results.purged_webhook_events = webhookPurge.count ?? 0;
+  }
 
-  // 2. Purge raw analytics events older than 90 days
-  const analyticsPurge = await db
-    .from("analytics_events")
-    .delete({ count: "exact" })
-    .lte("occurred_at", ninetyDaysAgoIso);
-  results.purged_analytics_events = analyticsPurge.error ? "skipped_or_not_migrated" : (analyticsPurge.count ?? 0);
+  // 2. Purge expired raw analytics events via authoritative DB RPC (retention_expires_at < now())
+  const analyticsPurge = await db.rpc("purge_expired_analytics");
+  if (analyticsPurge.error) {
+    console.error("[jobs/purge] purge_expired_analytics failed", { code: analyticsPurge.error.code });
+    failedSteps.push("purged_analytics_events");
+    results.purged_analytics_events = null;
+  } else {
+    results.purged_analytics_events = Number(analyticsPurge.data ?? 0);
+  }
 
-  // 3. Purge admin login attempts older than 30 days
-  const loginAttemptsPurge = await db
-    .from("admin_login_attempts")
-    .delete({ count: "exact" })
-    .lte("attempted_at", thirtyDaysAgoIso);
-  results.purged_login_attempts = loginAttemptsPurge.error ? "skipped_or_not_migrated" : (loginAttemptsPurge.count ?? 0);
+  // 3. Purge admin login attempts and long-expired admin sessions older than 30 days
+  const [loginAttemptsPurge, adminSessionsPurge] = await Promise.all([
+    db.from("admin_login_attempts").delete({ count: "exact" }).lte("attempted_at", thirtyDaysAgoIso),
+    db.from("admin_sessions").delete({ count: "exact" }).lt("expires_at", thirtyDaysAgoIso),
+  ]);
+  if (loginAttemptsPurge.error) {
+    console.error("[jobs/purge] admin_login_attempts failed", { code: loginAttemptsPurge.error.code });
+    failedSteps.push("purged_login_attempts");
+    results.purged_login_attempts = null;
+  } else {
+    results.purged_login_attempts = loginAttemptsPurge.count ?? 0;
+  }
+  if (adminSessionsPurge.error) {
+    console.error("[jobs/purge] admin_sessions failed", { code: adminSessionsPurge.error.code });
+    failedSteps.push("purged_expired_admin_sessions");
+    results.purged_expired_admin_sessions = null;
+  } else {
+    results.purged_expired_admin_sessions = adminSessionsPurge.count ?? 0;
+  }
 
   // 4. Purge stale uncompleted checkout sessions older than 7 days
   const checkoutPurge = await db
@@ -77,12 +100,53 @@ export async function GET(request: NextRequest) {
     .delete({ count: "exact" })
     .eq("status", "pending")
     .lte("created_at", sevenDaysAgoIso);
-  results.purged_stale_checkouts = checkoutPurge.error ? "skipped_or_not_migrated" : (checkoutPurge.count ?? 0);
+  if (checkoutPurge.error) {
+    console.error("[jobs/purge] checkout_sessions failed", { code: checkoutPurge.error.code });
+    failedSteps.push("purged_stale_checkouts");
+    results.purged_stale_checkouts = null;
+  } else {
+    results.purged_stale_checkouts = checkoutPurge.count ?? 0;
+  }
 
-  return NextResponse.json({
-    ok: true,
-    purged: results,
-    completed_at: new Date().toISOString(),
-  });
+  // 5. Purge expired rate-limit buckets and stale media upload intents (> 1 day old)
+  const [rateLimitsPurge, uploadIntentsPurge] = await Promise.all([
+    db.from("rate_limits").delete({ count: "exact" }).lt("reset_at", oneDayAgoIso),
+    db.from("media_upload_intents").delete({ count: "exact" }).lt("created_at", oneDayAgoIso),
+  ]);
+  if (rateLimitsPurge.error) {
+    console.error("[jobs/purge] rate_limits failed", { code: rateLimitsPurge.error.code });
+    failedSteps.push("purged_rate_limits");
+    results.purged_rate_limits = null;
+  } else {
+    results.purged_rate_limits = rateLimitsPurge.count ?? 0;
+  }
+  if (uploadIntentsPurge.error) {
+    console.error("[jobs/purge] media_upload_intents failed", { code: uploadIntentsPurge.error.code });
+    failedSteps.push("purged_media_upload_intents");
+    results.purged_media_upload_intents = null;
+  } else {
+    results.purged_media_upload_intents = uploadIntentsPurge.count ?? 0;
+  }
+
+  if (failedSteps.length > 0) {
+    return NextResponse.json(
+      {
+        ok: false,
+        failedSteps,
+        purged: results,
+        completed_at: new Date().toISOString(),
+      },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      purged: results,
+      completed_at: new Date().toISOString(),
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }
 

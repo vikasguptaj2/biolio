@@ -31,8 +31,17 @@ enabled = true
 site_url = "http://localhost:3000"
 additional_redirect_urls = [
   "http://127.0.0.1:3000/auth/callback",
+  "http://127.0.0.1:3000/auth/continue",
+  "http://127.0.0.1:3000/auth/reset-password",
+  "http://127.0.0.1:3000/reset-password",
   "http://localhost:3000/auth/callback",
+  "http://localhost:3000/auth/continue",
+  "http://localhost:3000/auth/reset-password",
+  "http://localhost:3000/reset-password",
   "https://biolio.site/auth/callback",
+  "https://biolio.site/auth/continue",
+  "https://biolio.site/auth/reset-password",
+  "https://biolio.site/reset-password",
 ]
 jwt_expiry = 3600
 enable_refresh_token_rotation = true

@@ -37,39 +37,36 @@ export default function RefundsPolicyPage() {
               <div className="rounded-2xl border border-[#badbcc] bg-[#d1e7dd]/40 p-6">
                 <div className="flex items-center gap-2 text-[#0f5132] font-bold text-base mb-2">
                   <CheckCircle className="h-5 w-5" />
-                  14-Day Money-Back Guarantee
+                  14-Day Prepaid Refund Window
                 </div>
                 <p className="text-xs text-[#0f5132]/90 leading-relaxed">
-                  If you purchase an annual plan or your first monthly subscription and determine that Biolio is not the right fit for your brand within 14 calendar days of payment, we will issue a full refund upon request.
+                  Biolio Bio is currently free during the creator pilot with commercial purchases paused. For prior or future fixed-period prepaid plans (monthly or annual), refund requests submitted within 14 calendar days of the initial payment are eligible for a full refund.
                 </p>
               </div>
 
               <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6">
                 <div className="flex items-center gap-2 text-[#211b29] font-bold text-base mb-2">
                   <Receipt className="h-5 w-5 text-[#f36b3f]" />
-                  Self-Serve One-Click Cancellation
+                  Fixed Prepaid Periods — No Auto-Renewal Surprise
                 </div>
                 <p className="text-xs text-[#7c727e] leading-relaxed">
-                  Cancel anytime directly from your Biolio billing console with zero lock-in or retention hoops. Your service remains active until the end of the paid billing period.
+                  Paid Biolio Bio periods are fixed prepaid terms via Razorpay Orders and end automatically without recurring charges. You can also mark a paid period canceled anytime from your dashboard.
                 </p>
               </div>
             </div>
 
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold text-[#211b29]">
-                1. How to Cancel Your Subscription
+                1. How to Cancel a Prepaid Period
               </h2>
               <p>
-                To cancel your recurring Biolio subscription:
+                To cancel an active prepaid period or review previous payments:
               </p>
               <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm">
                 <li>Log in to your workspace at <Link href="/dashboard/billing" className="text-[#f36b3f] underline">biolio.site/dashboard/billing</Link>.</li>
-                <li>Under &ldquo;Subscription Details&rdquo;, click &ldquo;Manage Subscription&rdquo; &rarr; &ldquo;Cancel Plan&rdquo;.</li>
-                <li>Confirm the cancellation. Your plan will not renew at the next billing date.</li>
+                <li>Open your billing summary to review recorded payments or cancel an active prepaid period.</li>
+                <li>Confirm cancellation. Your access stays intact through the paid period end date with no further charges.</li>
               </ol>
-              <p>
-                No further charges will be made to your payment method once cancellation is requested.
-              </p>
             </div>
 
             <div className="space-y-4">
@@ -77,20 +74,20 @@ export default function RefundsPolicyPage() {
                 2. Eligibility for Refunds
               </h2>
               <p>
-                Refunds are processed under the following terms:
+                Refunds for previously captured prepaid payments are processed under the following terms:
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
-                  <strong className="text-[#211b29]">Initial Purchase:</strong> Refund requests submitted within 14 days of the initial subscription payment are eligible for a 100% full refund.
+                  <strong className="text-[#211b29]">Initial Prepaid Purchase:</strong> Refund requests submitted within 14 days of payment capture are eligible for a 100% full refund.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Monthly Renewals:</strong> Monthly renewal charges are non-refundable after 48 hours following the renewal date, except in cases of verified technical malfunction or duplicate billing.
+                  <strong className="text-[#211b29]">Additional Monthly Prepaid Periods:</strong> Subsequent monthly prepaid periods are non-refundable after 48 hours following capture, except for verified technical malfunction or duplicate billing.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Annual Subscriptions:</strong> Beyond the 14-day window, annual plans may be cancelled for a prorated refund reflecting the unused remaining full months.
+                  <strong className="text-[#211b29]">Annual Prepaid Periods:</strong> Beyond the 14-day window, annual prepaid plans may be cancelled for a prorated refund reflecting unused full remaining months.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Promotional or Discounted Purchases:</strong> Plans purchased using promotional coupon codes remain eligible for the 14-day refund policy, refunded at the actual amount paid after discount.
+                  <strong className="text-[#211b29]">Promotional or Discounted Purchases:</strong> Plans purchased with promotional coupon codes remain eligible under the 14-day policy for the actual net amount captured after discount.
                 </li>
               </ul>
             </div>

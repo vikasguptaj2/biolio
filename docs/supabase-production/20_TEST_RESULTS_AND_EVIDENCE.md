@@ -1,47 +1,49 @@
-# 20 — Test Results, Coverage & Verification Evidence
+# 20 — Test Results, Skill Alignment & Verification Evidence (`S05`, `S28`)
 
-> **Verification Currency:** All Next.js application quality gates (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`) and production `http://localhost:3100` HTTP `404` + security-header probes passed cleanly against the final codebase (`proxy.ts` and all app source files unchanged after `phase01_verify_final.txt`). Local `supabase db reset` / SQL fixtures and approved remote cutover remain pending Docker Desktop + Supabase CLI availability and founder sign-off.
-
----
-
-## 1. Observed Baseline & Local Quality Verification
-
-- **Runtime Versions Observed:** `node: v24.19.0`, `pnpm: 12.16.1`.
-- **Docker / Supabase CLI Baseline:** `docker.exe` present on disk, Docker Desktop Linux daemon offline (`npipe:////./pipe/dockerDesktopLinuxEngine` unavailable); global `supabase` binary not present on PATH.
-- **Git Starting Commit:** `7fcecbc77c20c3bb768d9b4d1be7559c8650ff2a` (`main`), pre-existing untracked `docs/audit/` directory.
-- **Retired MFA Files Deleted:** Removed `lib/server/admin/mfa.ts`, `components/admin/admin-mfa-enrollment.tsx`, `app/admin/security/mfa/page.tsx`, `app/api/admin/mfa/setup/route.ts`, `app/api/admin/mfa/verify/route.ts` and empty directories.
-- **Latest Observed Local Run (Final Codebase, `phase01_verify_final.txt`):**
-  - `pnpm lint`: **`exit=0`** (`$ eslint`, `0` errors, `0` warnings).
-  - `pnpm typecheck` (`next typegen && tsc --noEmit`): **`exit=0`** (`Types generated successfully`).
-  - `pnpm test` (`node --test tests/*.test.mjs`): **`59/59` passed**, `0` failed, `0` cancelled, `0` skipped (`exit=0`, `662.27ms`).
-  - `pnpm build` (`next build`, Next.js `16.4.6` Turbopack): **`exit=0`**, compiled in `10.9s`, TypeScript in `6.1s`, `89/89` static pages generated in `4.7s`.
-  - `pnpm audit --prod --audit-level high` (prior baseline run; zero dependency/lockfile changes since): **`exit=0`**, `No known vulnerabilities found`.
-  - Production `next start -p 3100` HTTP Probe:
-    - `GET /` -> HTTP `200`, `X-Powered-By` empty, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`, `Content-Security-Policy` active.
-    - `GET /nonexistent-biolio-test-404` -> HTTP **`404`**, `X-Powered-By` empty, `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`, `Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; style-src 'self' 'unsafe-inline'; upgrade-insecure-requests`.
-    - `GET /nonexistent-biolio-test-404/blog/missing` -> HTTP **`404`**, matching `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, and full security headers.
-    - `GET /nonexistent-biolio-test-404/work/not-a-uuid` -> HTTP **`404`**, matching `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, and full security headers.
-- **Live Remote Read-Only Inspection (`ainjrwbmsndsypbblqqo`):**
-  - `62` base tables + `1` view inspected; `32` `schema_migrations` rows; `platform_settings` (`4` rows); `workspaces` (`2` active workspaces: `vikasgupta`, `vikasgupta28`, both showing pre-fix `ig_state: "starter"`); `feature_flags` (`0` rows); `creator_pages` (`7`), `page_tabs` (`21`), `page_blocks` (`37`); live advisors recorded (`14` `auth_rls_initplan`, `3` `multiple_permissive_policies`, `1` `duplicate_index`, `8` `rls_enabled_no_policy`, `66` `unindexed_foreign_keys`, `1` `auth_leaked_password_protection`).
+> [!IMPORTANT]
+> **Verification Currency:** All Phase 01 final hardening edits (`20261204150000_phase01_final_hardening.sql`, `config.toml`, `lib/server/http/client-ip.ts`, `lib/admin-auth.ts`, `app/api/admin/**`, `lib/server/admin/http.ts`, `lib/server/admin/rate-limit.ts`, `lib/server/http/guard.ts`, `lib/server/entitlements/guard.ts`, `next.config.ts`, `proxy.ts`, `app/api/jobs/purge/route.ts`, `lib/server/analytics/record.ts`, `app/r/[token]/route.ts`, `app/api/bio/{contact,inquiries}/route.ts`, `app/api/account/{export,delete}/route.ts`, `lib/server/sanitize/html.ts`, `components/blog/tiptap-*.tsx`, `app/{terms,refunds}/page.tsx`, `tests/phase01-hardening.test.mjs`, and `supabase/tests/phase01_reconcile_checks.sql`) were authored after the earlier `phase01_verify_final.txt` baseline.
+> Because agent rules forbid executing terminal commands directly (`<RULE[user_global]>`), final re-verification (`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `next start -p 3100` HTTP loopback probes, and local `supabase db reset` + SQL fixtures) awaits user CLI execution (`phase01_reverify.txt`). Exact timings and counts will be stamped here immediately upon receipt of the verified command log.
 
 ---
 
-## 2. Test Suites Authoring & Coverage Matrix
+## 1. Authoritative Skill & Engineering Alignment (`S05`)
 
-| Test Suite / Fixture | Scope Verified | Execution Status |
+Implementation and verification across Phase 01 adhered strictly to the workspace Supabase, PostgreSQL, Security, and Code Review standards:
+- **Supabase & Postgres Best Practices:** Schema/privilege hygiene (`supabase`, `supabase-postgres-best-practices`), RLS initplan caching `(SELECT auth.uid())`, `SECURITY DEFINER` `search_path` pinning, `anon`/`authenticated` column-grant least privilege, covering FK index coverage, and non-destructive forward migrations.
+- **Application Security & Hardening:** Fail-closed CSRF origin verification, trusted proxy client-IP extraction (`resolveClientIp`), atomic DB rate limiting (`consume_rate_limit`), scrypt constant-time verification without fallback bypasses, strict allowlist HTML XSS sanitization, safe Postgres error mapping without leaking internal SQL details, and full DPDP erasure lifecycle.
+- **Code Review & Quality Assurance:** Eliminated duplicated body readers (`readBoundedText`) and duplicated RPC error mapping (`adminRpcErrorResponse`), shared `resolveClientIp`, enforced Next.js `16.4.6` strict typing (`next typegen && tsc --noEmit`), and expanded automated unit + SQL transactional tests.
+
+---
+
+## 2. Historical Baseline Run vs Pending Final Verification
+
+- **Prior Clean Baseline (`phase01_verify_final.txt`, pre-final-hardening pass):**
+  - `node: v24.19.0`, `pnpm: 12.16.1`
+  - `pnpm lint`: `exit=0` (`0` errors, `0` warnings)
+  - `pnpm typecheck`: `exit=0` (`next typegen && tsc --noEmit`)
+  - `pnpm test`: `59/59` passed (`662.27ms`)
+  - `pnpm build`: `exit=0` (`89/89` static pages, Next.js `16.4.6` Turbopack)
+  - `pnpm audit --prod --audit-level high`: `exit=0` (`0` vulnerabilities)
+- **Live Remote Read-Only Verification (`ainjrwbmsndsypbblqqo` via `supabase_mcp`):**
+  - Confirmed `63` live non-extension functions (`59` `public`, `4` `private_integrations`), `6` seeded `feature_flags`, `2` pre-`034` `media_assets` (`delivery_type='upload'`), `20261203153000` SQL effects present live (`2026-12-04 14:18:36 UTC`) without a `schema_migrations` row, and exact advisor deltas (`66 -> 46` pre-`20261204150000` `unindexed_foreign_keys`, leaving `39` non-frozen active FKs + `7` frozen IG FKs).
+
+---
+
+## 3. Test Suites & Transactional SQL Fixtures Matrix
+
+| Test Suite / Fixture | Scope Covered | Current Status |
 | :--- | :--- | :--- |
-| [tests/phase01-hardening.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/phase01-hardening.test.mjs) | S08 single super-admin session IP/UA binding & password step-up, `410 SINGLE_ADMIN_MODE`, MFA nav removal, `20_000_000` INR coupon cap, `canRefund` gating, `#211b29` contrast, `poweredByHeader: false` & conditional dev HSTS, `vercel.json` `/api/jobs/purge` cron, media `moderation_state`, `instant = false` / no `<Suspense` on `[handle]`/`blog`/`work`, `blogPostId`, `{2,29}` handle regex, `/api/account/{export,delete}` fixes, IG `publicSiteOrigin` & secret RPCs, footer scrub, `6` boundary files, `package.json` `next typegen && tsc --noEmit`, `types/database.types.ts` barrel re-export, zero `as never`/`createClient as any` in `36` verified files, `20261203153000` fragments | **Passed (`pnpm test` exit `0`)** |
-| [tests/phase4-production-assurance.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/phase4-production-assurance.test.mjs) | Existing admin route RBAC / auth guard regex across `/api/admin/**/route.ts` (`>= 10` routes) | **Passed (`pnpm test` exit `0`)** |
-| [tests/v6-audit-verification.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/v6-audit-verification.test.mjs) | Existing HSTS, static `app/` route handle reservations, `BIO_TEMPLATES` (`3` templates) | **Passed (`pnpm test` exit `0`)** |
-| [tests/security-and-matcher.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/security-and-matcher.test.mjs) | Existing `createPublicClient().rpc("public_get_bio"...)`, route matcher & reserved handles | **Passed (`pnpm test` exit `0`)** |
-| [tests/creator-auth-flow.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/creator-auth-flow.test.mjs), [tests/site-origin.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/site-origin.test.mjs), [tests/studio-draft.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/studio-draft.test.mjs) | Auth flow, origin handling, and studio draft behavior | **Passed (`pnpm test` exit `0`)** |
-| [supabase/tests/phase01_reconcile_checks.sql](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase01_reconcile_checks.sql) | Transactional (`BEGIN...ROLLBACK`) SQL checks for `admin_sessions.last_seen_at`, `mfa_enforced = false`, `free_default` Starter plan, `project_workspace_entitlements` `ig_state = 'locked'`, `admin_bootstrap_super_admin` workspace exclusion, `upsert/get/delete_instagram_credentials`, `admin_get_health_snapshot` (`dead_letter`/`paused`), `6` flags, `content`/`inquiries` handles, `is_module_unlocked` cross-tenant `authenticated` `false` check | **Created — awaiting local/staging SQL execution** |
-| [supabase/tests/phase4_rls_isolation.sql](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase4_rls_isolation.sql), [supabase/tests/portfolio_publication.sql](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/portfolio_publication.sql) | Pre-existing multi-tenant RLS isolation & onboarding/publish/inquiry SQL checks | **Pre-existing — recommended re-run after migration** |
+| [tests/phase01-hardening.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/phase01-hardening.test.mjs) | Direct runtime unit tests (`resolveClientIp`, `sanitizeHtml` XSS/entity bypasses, `markdownToSafeHtml`, `parsePublicVideoLink`, `normalizePublicHttpsUrl`, `evaluateWorkspaceEntitlements`, `pausedFeature`) + S08 single super-admin session/step-up/`410` checks, purge cron (`purge_expired_analytics` + `rate_limits`), `WORKSPACE_AMBIGUOUS`, contact flag gate, account deletion cleanup, `/terms` + `/refunds` prepaid copy, `VERIFIED_TYPED_FILES`, and `20261203153000` + `20261204150000` migration fragments | **Updated — pending user re-run (`pnpm test`)** |
+| [tests/phase4-production-assurance.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/phase4-production-assurance.test.mjs) | Admin route RBAC / auth guard coverage across `/api/admin/**/route.ts` | **Pending user re-run (`pnpm test`)** |
+| [tests/v6-audit-verification.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/v6-audit-verification.test.mjs) | Security headers, static root handle reservations, `BIO_TEMPLATES` (`3` templates) | **Pending user re-run (`pnpm test`)** |
+| [tests/security-and-matcher.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/security-and-matcher.test.mjs) | Public bio RPC client usage, route matcher, and reserved handles | **Pending user re-run (`pnpm test`)** |
+| [tests/creator-auth-flow.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/creator-auth-flow.test.mjs), [tests/site-origin.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/site-origin.test.mjs), [tests/studio-draft.test.mjs](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/tests/studio-draft.test.mjs) | Auth flow, origin handling, and Studio draft validation | **Pending user re-run (`pnpm test`)** |
+| [supabase/tests/phase01_reconcile_checks.sql](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase01_reconcile_checks.sql) | Transactional (`BEGIN...ROLLBACK`) checks for `20261203153000` & `20261204150000`: columns, `free_default`, `6` flags, `content`/`inquiries` handles, dropped overloads, `admin_get_health_snapshot` (`dead_letter`/`paused`), `idx_fk_*` indexes, `bio_links_url_check` (`tel:`), `mfa_enforced = false`, IG v0 `TO authenticated` + `WITH CHECK`, revoked `anon` grants on `bio_profiles`/`bio_blog_posts`, scoped `authenticated` `INSERT` columns, functional IG secret RPC (`encode(..., 'base64')`), and non-member `is_module_unlocked` `false` check | **Fixed & expanded — pending local `supabase db reset` + SQL execution** |
+| [supabase/tests/phase4_rls_isolation.sql](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/phase4_rls_isolation.sql), [supabase/tests/portfolio_publication.sql](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/tests/portfolio_publication.sql) | Multi-tenant RLS isolation & onboarding/publish/inquiry SQL checks | **Pre-existing — recommended run after `supabase db reset`** |
 
 ---
 
-## 3. Remaining Database Verification & Cutover Gates
+## 4. Required User Verification Gate
 
-All local Next.js checks (`MFA` file removal, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `localhost:3100` HTTP `404` + security-header probes) passed cleanly (`exit=0`). Remaining steps require Docker Desktop + Supabase CLI locally and explicit founder approval before touching remote `ainjrwbmsndsypbblqqo`:
-1. Start Docker Desktop Linux engine + Supabase CLI locally and run `supabase db reset` followed by `supabase/tests/phase01_reconcile_checks.sql` and `supabase/tests/phase4_rls_isolation.sql`.
-2. Complete [21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md) and execute [22_PRODUCTION_MIGRATION_RUNBOOK.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md) after backing up live state.
+1. Execute the consolidated verification PowerShell script in `C:\Users\vikas\AI-Product-OS\Projects\Biolio\web` covering `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm audit --prod --audit-level high`, loopback `next start -p 3100` HTTP header probes (verifying NO `Strict-Transport-Security` or `upgrade-insecure-requests` on HTTP localhost), and local Docker `supabase db reset` + SQL fixtures (if Docker Desktop is started).
+2. Complete [21_SUPABASE_DASHBOARD_CHECKLIST.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/21_SUPABASE_DASHBOARD_CHECKLIST.md) and execute [22_PRODUCTION_MIGRATION_RUNBOOK.md](file:///C:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/supabase-production/22_PRODUCTION_MIGRATION_RUNBOOK.md) after founder sign-off and pre-cutover backup.
