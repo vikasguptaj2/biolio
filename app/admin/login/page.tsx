@@ -80,7 +80,7 @@ export default function AdminLoginPage() {
           </div>
         )}
 
-        <form onSubmit={handleAdminSignIn} className="space-y-4">
+        <form method="post" onSubmit={handleAdminSignIn} className="space-y-4">
           <div>
             <label htmlFor="admin-email" className="block text-xs font-bold uppercase tracking-wider text-[#9e93a4] mb-1.5">
               Authorized Operator Email

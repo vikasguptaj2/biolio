@@ -568,11 +568,35 @@ async function run() {
       await adminPage.waitForSelector("#admin-email");
       await adminPage.fill("#admin-email", process.env.E2E_ADMIN_EMAIL);
       await adminPage.fill("#admin-password", "WrongAdminPassword!123");
-      await adminPage.click('button:has-text("Authenticate Operator Session")');
+      const [invalidAuthRes] = await Promise.all([
+        adminPage.waitForResponse(
+          (res) => res.url().includes("/api/admin/auth") && res.request().method() === "POST",
+          { timeout: 25000 }
+        ),
+        adminPage.click('button:has-text("Authenticate Operator Session")'),
+      ]);
+      const invalidAuthJson = await invalidAuthRes.json().catch(() => ({}));
+      console.log(`   admin invalid login attempt -> status=${invalidAuthRes.status()} code=${invalidAuthJson?.error?.code || "none"}`);
+      assert.equal(invalidAuthRes.status(), 401, `Expected invalid admin login to return 401, got ${invalidAuthRes.status()}`);
       await adminPage.waitForSelector('div[role="alert"]', { timeout: 15000 });
 
       await adminPage.fill("#admin-password", process.env.E2E_ADMIN_PASSWORD);
-      await adminPage.click('button:has-text("Authenticate Operator Session")');
+      const [validAuthRes] = await Promise.all([
+        adminPage.waitForResponse(
+          (res) => res.url().includes("/api/admin/auth") && res.request().method() === "POST",
+          { timeout: 25000 }
+        ),
+        adminPage.click('button:has-text("Authenticate Operator Session")'),
+      ]);
+      const validAuthJson = await validAuthRes.json().catch(() => ({}));
+      console.log(
+        `   admin valid login attempt -> status=${validAuthRes.status()} code=${validAuthJson?.error?.code || "none"} authenticated=${Boolean(validAuthJson?.authenticated)}`
+      );
+      assert.equal(
+        validAuthRes.status(),
+        200,
+        `Expected valid admin login POST /api/admin/auth 200, got ${validAuthRes.status()} (${validAuthJson?.error?.code || "none"}: ${validAuthJson?.error?.message || ""})`
+      );
       await adminPage.waitForURL((url) => url.pathname === "/admin", { timeout: 25000 });
       await adminPage.waitForSelector('h1:has-text("Platform overview")', { timeout: 20000 });
 
@@ -583,14 +607,24 @@ async function run() {
       await adminPage.waitForSelector('div[role="dialog"] div[role="alert"]', { timeout: 15000 });
 
       await adminPage.fill('div[role="dialog"] input[type="password"]', process.env.E2E_ADMIN_PASSWORD);
-      await Promise.all([
-        adminPage.waitForEvent("load", { timeout: 20000 }),
+      const [stepUpRes] = await Promise.all([
+        adminPage.waitForResponse(
+          (res) => res.url().includes("/api/admin/step-up") && res.request().method() === "POST",
+          { timeout: 20000 }
+        ),
         adminPage.click('div[role="dialog"] button:has-text("Verify")'),
       ]);
-      await adminPage.waitForLoadState("networkidle");
+      assert.equal(stepUpRes.status(), 200, `Expected POST /api/admin/step-up 200, got ${stepUpRes.status()}`);
       await adminPage.waitForSelector('h1:has-text("Platform overview")', { timeout: 20000 });
 
-      await adminPage.click('button:has-text("Sign Out of Ops Console")');
+      const [signOutRes] = await Promise.all([
+        adminPage.waitForResponse(
+          (res) => res.url().includes("/api/admin/auth") && res.request().method() === "DELETE",
+          { timeout: 20000 }
+        ),
+        adminPage.click('button:has-text("Sign Out of Ops Console")'),
+      ]);
+      assert.equal(signOutRes.status(), 200, `Expected DELETE /api/admin/auth 200, got ${signOutRes.status()}`);
       await adminPage.waitForURL((url) => url.pathname === "/admin/login", { timeout: 20000 });
       await adminContext.close();
     } else {

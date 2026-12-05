@@ -143,9 +143,18 @@ async function resolveAdminIdentity(userId: string, roleId?: string) {
     .eq("is_active", true)
     .is("revoked_at", null)
     .limit(2);
-  if (assignmentResult.error || !assignmentResult.data || assignmentResult.data.length !== 1) return null;
+  if (assignmentResult.error || !assignmentResult.data || assignmentResult.data.length !== 1) {
+    console.error("[admin/auth] resolveAdminIdentity rejected assignment", {
+      pgCode: assignmentResult.error?.code || null,
+      count: assignmentResult.data?.length ?? null,
+    });
+    return null;
+  }
   const activeRoleId = assignmentResult.data[0].role_id;
-  if (activeRoleId !== "super_admin") return null;
+  if (activeRoleId !== "super_admin") {
+    console.error("[admin/auth] resolveAdminIdentity rejected non-super role", { activeRoleId });
+    return null;
+  }
   if (roleId && activeRoleId !== roleId) return null;
 
   const [profileResult, roleResult, permissionResult] = await Promise.all([
@@ -153,17 +162,37 @@ async function resolveAdminIdentity(userId: string, roleId?: string) {
     adminDb.from("admin_role_definitions").select("id,name").eq("id", activeRoleId).maybeSingle(),
     adminDb.from("admin_role_permissions").select("permission_id").eq("role_id", activeRoleId),
   ]);
-  if (profileResult.error || roleResult.error || permissionResult.error) return null;
+  if (profileResult.error || roleResult.error || permissionResult.error) {
+    console.error("[admin/auth] resolveAdminIdentity query error", {
+      profileErr: profileResult.error?.code || null,
+      roleErr: roleResult.error?.code || null,
+      permErr: permissionResult.error?.code || null,
+    });
+    return null;
+  }
   const profile = profileResult.data;
   const role = roleResult.data;
-  if (!profile || profile.account_status !== "active" || !role || !permissionResult.data?.length) return null;
+  if (!profile || profile.account_status !== "active" || !role || !permissionResult.data?.length) {
+    console.error("[admin/auth] resolveAdminIdentity incomplete state", {
+      hasProfile: Boolean(profile),
+      accountStatus: profile?.account_status || null,
+      hasRole: Boolean(role),
+      permCount: permissionResult.data?.length ?? 0,
+    });
+    return null;
+  }
 
   const permissionIds = permissionResult.data.map((permission) => permission.permission_id);
   const highRiskResult = await adminDb
     .from("admin_permission_definitions")
     .select("id,is_high_risk")
     .in("id", permissionIds);
-  if (highRiskResult.error || !highRiskResult.data) return null;
+  if (highRiskResult.error || !highRiskResult.data) {
+    console.error("[admin/auth] resolveAdminIdentity highRisk lookup failed", {
+      pgCode: highRiskResult.error?.code || null,
+    });
+    return null;
+  }
 
   return {
     userId,

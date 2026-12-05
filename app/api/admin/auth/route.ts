@@ -149,9 +149,13 @@ export async function POST(request: NextRequest) {
     try {
       const userId = await findOrCreateBootstrapIdentity(email);
       const { error } = await adminDb.rpc("admin_bootstrap_super_admin", { p_user_id: userId });
-      if (error) throw new Error("Bootstrap admin identity could not be authorized.");
-      identity = { userId, email };
-    } catch {
+    if (error) {
+      console.error("[admin/auth] bootstrap rpc failed", { pgCode: error.code || null });
+      throw new Error("Bootstrap admin identity could not be authorized.");
+    }
+    identity = { userId, email };
+    } catch (err) {
+      console.error("[admin/auth] bootstrap catch", { reason: err instanceof Error ? err.message : "unknown" });
       return NextResponse.json({ error: { code: "ADMIN_BOOTSTRAP_FAILED", message: "Bootstrap administrator authorization failed." } }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
   } else if (!bootstrap.configured) {
@@ -160,6 +164,13 @@ export async function POST(request: NextRequest) {
 
   const role = identity ? await getAdminRoleForUser(identity.userId) : null;
   if (!identity || !role || role.roleId !== "super_admin") {
+    console.error("[admin/auth] rejected credentials_or_role", {
+      bootstrapConfigured: bootstrap.configured,
+      bootstrapOk: bootstrap.ok,
+      hasIdentity: Boolean(identity),
+      hasRole: Boolean(role),
+      roleId: role?.roleId || null,
+    });
     const { error: attemptError } = await adminDb
       .from("admin_login_attempts")
       .insert({ email_hash: emailHash, ip_hash: ipHash, success: false });
