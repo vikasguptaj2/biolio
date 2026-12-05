@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
 import {
   executeAccountErasure,
   AccountErasureError,
@@ -8,6 +7,7 @@ import { readBoundedText } from "@/lib/server/http/bounded-body";
 import {
   verifySameOrigin,
   handleRouteError,
+  resolveCreatorSessionContext,
   RouteAccessError,
 } from "@/lib/server/http/guard";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -17,15 +17,8 @@ import { createClient } from "@/lib/supabase/server";
  * DPDP RIGHT TO ERASURE / ACCOUNT CLOSURE & ANONYMIZATION (`POST /api/account/delete`)
  * Reference: SECURITY.md §10, ROUTES_AND_ACCESS.md §4, S21
  *
- * Idempotent, resumable closure workflow:
- * 1. Authenticates confirmed owner session (allows resuming an open `processing`
- *    owner-initiated `deletion` request in `data_requests` after transient failure).
- * 2. Requires same-origin CSRF check and explicit handle confirmation matching `workspaceSlug`.
- * 3. Records mandatory `security_events` audit entry + `data_requests` tracking row.
- * 4. Purges private Instagram credentials, revokes `instagram_connections` (`status = 'revoked'`),
- *    pauses `automation_rules`, unpublishes/anonymizes `bio_profiles`, closes `workspaces`
- *    (`status = 'closed_anonymized'`), anonymizes `user_profiles`, bans Supabase Auth user,
- *    and terminates the global session while preserving financial and audit records.
+ * Uses the unified creator session & workspace resolver while preserving
+ * idempotent resumption of interrupted owner-initiated `processing` deletion rows.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -49,101 +42,62 @@ export async function POST(request: NextRequest) {
       ? parsedBody.confirmSlug.trim().toLowerCase()
       : "";
 
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authErr,
-    } = await supabase.auth.getUser();
+    const ctx = await resolveCreatorSessionContext();
 
-    if (authTemporarilyUnavailable(authErr)) {
+    if (ctx.authState === "service_unavailable") {
       throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Sign-in could not be verified. Please try again.");
     }
-    if (authErr || !user) {
+    if (ctx.authState === "anonymous" || !ctx.user) {
       throw new RouteAccessError(401, "UNAUTHENTICATED", "Creator session required. Please sign in.");
     }
-    if (!user.email_confirmed_at) {
+    if (ctx.authState === "unverified" || !ctx.user.email_confirmed_at) {
       throw new RouteAccessError(403, "EMAIL_UNVERIFIED", "Confirm your account email before closing this workspace.");
     }
-
-    const db = createAdminClient();
-
-    const [{ data: profile, error: profileError }, { data: memberships, error: membershipError }] = await Promise.all([
-      db.from("user_profiles").select("account_status").eq("id", user.id).maybeSingle(),
-      db
-        .from("workspace_members")
-        .select("workspace_id, role, status")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .order("created_at", { ascending: true })
-        .limit(2),
-    ]);
-
-    if (profileError || membershipError) {
-      throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Account access could not be verified. Please retry shortly.");
-    }
-    if ((memberships?.length || 0) > 1) {
-      throw new RouteAccessError(409, "WORKSPACE_AMBIGUOUS", "Multiple active workspace memberships exist for this account.");
+    if (ctx.authState === "inconsistent_state") {
+      if (ctx.inconsistentReason === "WORKSPACE_AMBIGUOUS") {
+        throw new RouteAccessError(409, "WORKSPACE_AMBIGUOUS", "Multiple active workspace memberships exist for this account.");
+      }
+      throw new RouteAccessError(
+        409,
+        ctx.inconsistentReason || "ACCOUNT_STATE_INCONSISTENT",
+        "Account state cannot be resolved automatically. Contact support@biolio.site."
+      );
     }
 
-    let workspaceId = memberships?.[0]?.workspace_id;
-    let role = memberships?.[0]?.role;
+    const user = ctx.user;
+    const ws = ctx.resolvedWorkspace;
+    const membership = ctx.resolvedMembership;
 
-    if (!workspaceId) {
-      const { data: ownedWorkspaces, error: ownershipError } = await db
-        .from("workspaces")
-        .select("id")
-        .eq("owner_id", user.id)
-        .order("created_at", { ascending: true })
-        .limit(2);
-
-      if (ownershipError) {
-        throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace ownership could not be verified. Please retry shortly.");
-      }
-      if ((ownedWorkspaces?.length || 0) > 1) {
-        throw new RouteAccessError(409, "WORKSPACE_AMBIGUOUS", "Multiple owned workspaces exist for this account.");
-      }
-      if (ownedWorkspaces?.[0]?.id) {
-        workspaceId = ownedWorkspaces[0].id;
-        role = "owner";
-      }
-    }
-
-    if (!workspaceId) {
+    if (!ws || !membership) {
       throw new RouteAccessError(403, "WORKSPACE_REQUIRED", "No workspace found for this creator account.");
     }
-    if (role !== "owner") {
+    if (membership.role !== "owner") {
       throw new RouteAccessError(403, "FORBIDDEN", "This action requires 'owner' workspace permissions.");
     }
 
-    const [{ data: ws, error: wsError }, { data: latestRequest, error: requestLookupError }] = await Promise.all([
-      db.from("workspaces").select("id, slug, status").eq("id", workspaceId).maybeSingle(),
-      db
-        .from("data_requests")
-        .select("id, status, completion_summary")
-        .eq("user_id", user.id)
-        .eq("workspace_id", workspaceId)
-        .eq("request_type", "deletion")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-    ]);
+    const db = createAdminClient();
+    const { data: latestRequest, error: requestLookupError } = await db
+      .from("data_requests")
+      .select("id, status, completion_summary")
+      .eq("user_id", user.id)
+      .eq("workspace_id", ws.id)
+      .eq("request_type", "deletion")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-    if (wsError || requestLookupError) {
+    if (requestLookupError) {
       throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace closure status could not be verified. Please retry shortly.");
-    }
-    if (!ws) {
-      throw new RouteAccessError(403, "WORKSPACE_REQUIRED", "No workspace found for this creator account.");
     }
 
     const canResumeOwnerErasure =
       latestRequest?.status === "processing" || latestRequest?.status === "completed";
 
-    if ((!profile || profile.account_status !== "active") && !canResumeOwnerErasure) {
-      throw new RouteAccessError(403, "ACCOUNT_SUSPENDED", "Your creator account is not active.");
+    if ((ctx.authState === "suspended" || ctx.authState === "workspace_unavailable") && !canResumeOwnerErasure) {
+      throw new RouteAccessError(403, "ACCOUNT_SUSPENDED", "Your creator account or workspace is currently suspended or closed.");
     }
-    if (!["active", "past_due"].includes(ws.status) && !canResumeOwnerErasure) {
-      throw new RouteAccessError(403, "ACCOUNT_SUSPENDED", "This workspace is currently suspended or closed.");
-    }
+
+    const supabase = await createClient();
 
     const result = await executeAccountErasure(
       {

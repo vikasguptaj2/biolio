@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
+import { getSupabasePublicConfig } from "@/lib/supabase/keys";
 import type { Database } from "@/src/types/database.types";
 
 /**
@@ -10,14 +11,7 @@ import type { Database } from "@/src/types/database.types";
  * calls `supabase.auth.getUser()` on public traffic (Closes Audit B-20).
  */
 export function createPublicClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    throw new Error(
-      "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY"
-    );
-  }
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getSupabasePublicConfig();
 
   return createSupabaseClient<Database>(supabaseUrl, supabaseAnonKey, {
     global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },

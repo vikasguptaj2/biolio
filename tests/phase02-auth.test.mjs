@@ -1,0 +1,313 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { classifyCreatorAuthState } from "../lib/creator-auth-state.ts";
+import { validatePasswordPolicy } from "../lib/password-policy.ts";
+import { creatorAuthOriginAllowed } from "../lib/creator-auth-flow.ts";
+import {
+  AccountErasureError,
+  executeAccountErasure,
+  parseErasureProgress,
+  resumeStalledDeletionRequest,
+} from "../lib/server/account/erase.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const readRel = (relPath) => fs.readFileSync(path.join(ROOT, relPath), "utf8");
+
+test("AUTH-01: classifyCreatorAuthState covers all 8 normalized creator states fail-closed", () => {
+  // 1. anonymous
+  assert.deepEqual(
+    classifyCreatorAuthState({ hasUser: false, emailConfirmed: false }).authState,
+    "anonymous"
+  );
+
+  // 2. service_unavailable (auth outage)
+  const authOutage = classifyCreatorAuthState({
+    authUnavailable: true,
+    hasUser: false,
+    emailConfirmed: false,
+  });
+  assert.equal(authOutage.authState, "service_unavailable");
+  assert.equal(authOutage.isAccessUnavailable, true);
+
+  // 2b. service_unavailable (DB query failure never falsifies anonymous or missing profile)
+  const dbOutage = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profileError: true,
+  });
+  assert.equal(dbOutage.authState, "service_unavailable");
+  assert.equal(dbOutage.isAccessUnavailable, true);
+
+  // 3. unverified
+  assert.equal(
+    classifyCreatorAuthState({ hasUser: true, emailConfirmed: false }).authState,
+    "unverified"
+  );
+
+  // 4. inconsistent_state variants
+  const missingProfile = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: null,
+  });
+  assert.equal(missingProfile.authState, "inconsistent_state");
+  assert.equal(missingProfile.inconsistentReason, "PROFILE_MISSING");
+  assert.equal(missingProfile.isAccessUnavailable, false);
+
+  const adminInCreator = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "active" },
+    isAdminIdentity: true,
+  });
+  assert.equal(adminInCreator.authState, "inconsistent_state");
+  assert.equal(adminInCreator.inconsistentReason, "ADMIN_IDENTITY_CANNOT_BE_CREATOR");
+
+  const multiMemberships = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "active" },
+    activeMemberships: [
+      { workspace_id: "w-1", role: "owner", status: "active" },
+      { workspace_id: "w-2", role: "editor", status: "active" },
+    ],
+  });
+  assert.equal(multiMemberships.authState, "inconsistent_state");
+  assert.equal(multiMemberships.inconsistentReason, "WORKSPACE_AMBIGUOUS");
+
+  const removedOwnerMembership = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "active" },
+    activeMemberships: [],
+    ownedWorkspaces: [{ id: "w-1" }],
+    nonActiveMembershipForOwnedWorkspace: true,
+  });
+  assert.equal(removedOwnerMembership.authState, "inconsistent_state");
+  assert.equal(removedOwnerMembership.inconsistentReason, "MEMBERSHIP_INACTIVE");
+  assert.equal(removedOwnerMembership.membership, null);
+
+  // 5. suspended
+  const suspendedProfile = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "suspended" },
+    activeMemberships: [{ workspace_id: "w-1", role: "owner", status: "active" }],
+    workspace: { id: "w-1", name: "Studio", slug: "studio", status: "active" },
+  });
+  assert.equal(suspendedProfile.authState, "suspended");
+  assert.equal(suspendedProfile.isSuspended, true);
+
+  // 6. active_no_workspace
+  const preOnboarding = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "active" },
+    activeMemberships: [],
+    ownedWorkspaces: [],
+  });
+  assert.equal(preOnboarding.authState, "active_no_workspace");
+  assert.equal(preOnboarding.workspaceId, null);
+
+  // 7. workspace_unavailable (closed or suspended workspace)
+  const closedWorkspace = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "active" },
+    activeMemberships: [{ workspace_id: "w-1", role: "owner", status: "active" }],
+    workspace: { id: "w-1", name: "[Deleted]", slug: "studio", status: "closed_anonymized" },
+  });
+  assert.equal(closedWorkspace.authState, "workspace_unavailable");
+  assert.equal(closedWorkspace.isSuspended, true);
+
+  // 8. active_with_workspace (active & past_due both permitted cleanly)
+  const activePastDue = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    profile: { id: "u-1", account_status: "active" },
+    activeMemberships: [{ workspace_id: "w-1", role: "owner", status: "active" }],
+    workspace: { id: "w-1", name: "Studio", slug: "studio", status: "past_due" },
+  });
+  assert.equal(activePastDue.authState, "active_with_workspace");
+  assert.equal(activePastDue.membership?.role, "owner");
+  assert.equal(activePastDue.isSuspended, false);
+});
+
+test("Password policy enforces length, character classes, non-triviality, and current-password separation", () => {
+  assert.equal(validatePasswordPolicy("short1").valid, false);
+  assert.equal(validatePasswordPolicy("onlyletters").valid, false);
+  assert.equal(validatePasswordPolicy("12345678").valid, false);
+  assert.equal(validatePasswordPolicy("password123").valid, false);
+  assert.equal(
+    validatePasswordPolicy("AriaCreator", { email: "ariacreator@example.com" }).valid,
+    false
+  );
+  assert.equal(
+    validatePasswordPolicy("Creator99!", { currentPassword: "Creator99!" }).valid,
+    false
+  );
+
+  const fair = validatePasswordPolicy("Studio42");
+  assert.equal(fair.valid, true);
+  assert.equal(fair.strength, "fair");
+
+  const strong = validatePasswordPolicy("BiolioStudio!2026");
+  assert.equal(strong.valid, true);
+  assert.equal(strong.strength, "strong");
+});
+
+test("Callback origin validation supports configured apex and exact www counterparts without loosening other hosts", () => {
+  const allowed = ["https://biolio.site", "https://creator-preview.vercel.app"];
+  assert.equal(creatorAuthOriginAllowed("https://biolio.site", allowed, false), true);
+  assert.equal(creatorAuthOriginAllowed("https://www.biolio.site", allowed, false), true);
+  assert.equal(creatorAuthOriginAllowed("https://evil.biolio.site", allowed, false), false);
+  assert.equal(creatorAuthOriginAllowed("http://www.biolio.site", allowed, false), false);
+});
+
+test("AUTH-05: account deletion persists authDisabled checkpoint and server reconciliation finishes stalled closure", async () => {
+  const store = {
+    request: null,
+    authDisables: 0,
+    finalizeAttempts: 0,
+    signOuts: 0,
+    failFinalize: true,
+  };
+
+  const deps = {
+    async findLatestDeletionRequest() {
+      return store.request ? { ...store.request } : null;
+    },
+    async createProcessingDeletionRequest(entry) {
+      store.request = {
+        id: "dr-stall",
+        status: "processing",
+        completion_summary: entry.summary,
+        requester_email: entry.requesterEmail,
+      };
+      return "dr-stall";
+    },
+    async updateDeletionRequestSummary(requestId, summary) {
+      if (store.request?.id === requestId) {
+        store.request.completion_summary = summary;
+      }
+    },
+    async markDeletionRequestCompleted(requestId, requesterEmail, summary) {
+      store.finalizeAttempts += 1;
+      if (store.failFinalize) throw new Error("transient DB timeout on finalize");
+      if (store.request?.id === requestId) {
+        store.request.status = "completed";
+        store.request.requester_email = requesterEmail;
+        store.request.completion_summary = summary;
+      }
+    },
+    async insertErasureAuditEvent() {},
+    async findInstagramConnectionId() { return null; },
+    async deleteInstagramCredentials() {},
+    async revokeInstagramConnection() {},
+    async disableAutomationRules() {},
+    async unpublishAndAnonymizeBioProfile() {},
+    async closeAndAnonymizeWorkspace() {},
+    async anonymizeUserProfile() {},
+    async disableAuthIdentity() {
+      store.authDisables += 1;
+    },
+    async signOutGlobal() {
+      store.signOuts += 1;
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      executeAccountErasure(deps, {
+        userId: "user-9",
+        userEmail: "creator@example.invalid",
+        workspaceId: "ws-9",
+        workspaceSlug: "stalled-handle",
+        actorRole: "owner",
+        confirmSlug: "stalled-handle",
+      }),
+    (err) => err instanceof AccountErasureError && err.code === "ERASURE_INCOMPLETE"
+  );
+
+  // Even when Auth identity is banned and Step 8 fails transiently, authDisabled is durably saved.
+  const progress = parseErasureProgress(store.request?.completion_summary ?? null);
+  assert.equal(progress.authDisabled, true);
+  assert.equal(progress.lastFailedStep, "finalize_request");
+  assert.equal(store.authDisables, 1);
+  assert.equal(store.request?.status, "processing");
+
+  // Reconciler resumes without calling disableAuthIdentity again or needing user confirmSlug.
+  store.failFinalize = false;
+  const reconciled = await resumeStalledDeletionRequest(deps, {
+    requestId: store.request.id,
+    userId: "user-9",
+    userEmail: "creator@example.invalid",
+    workspaceId: "ws-9",
+    existingStatus: store.request.status,
+    existingSummary: store.request.completion_summary,
+  });
+
+  assert.equal(reconciled?.status, "closed_anonymized");
+  assert.equal(store.authDisables, 1);
+  assert.equal(store.request?.status, "completed");
+});
+
+test("AUTH-02, Settings, Export & Reconcile structural security invariants", () => {
+  // Single authoritative session resolver across server, guard, delete
+  const serverTs = readRel("lib/supabase/server.ts");
+  assert.match(serverTs, /resolveCreatorSessionContext/);
+  const guardTs = readRel("lib/server/http/guard.ts");
+  assert.match(guardTs, /export async function resolveCreatorSessionContext/);
+  assert.match(guardTs, /export async function requireAuthenticatedCreator/);
+  const deleteTs = readRel("app/api/account/delete/route.ts");
+  assert.match(deleteTs, /resolveCreatorSessionContext/);
+
+  // Recovery flow strictly separated from authenticated password change
+  const callbackTs = readRel("app/auth/callback/route.ts");
+  assert.match(callbackTs, /setRecoveryCookie/);
+  assert.match(callbackTs, /extractJwtAmrMethods/);
+  const resetPageTs = readRel("app/auth/reset-password/page.tsx");
+  assert.match(resetPageTs, /hasVerifiedRecoveryCookie/);
+  assert.match(resetPageTs, /signed_in_needs_settings/);
+  const resetApiTs = readRel("app/api/auth/password/reset/route.ts");
+  assert.match(resetApiTs, /hasVerifiedRecoveryCookie/);
+  assert.match(resetApiTs, /signOut\(\{\s*scope:\s*"others"\s*\}\)/);
+  assert.match(resetApiTs, /clearRecoveryCookie/);
+  const changeApiTs = readRel("app/api/auth/password/change/route.ts");
+  assert.match(changeApiTs, /requireAuthenticatedCreator/);
+  assert.match(changeApiTs, /signInWithPassword/);
+  assert.match(changeApiTs, /consume_rate_limit/);
+
+  // Export uses explicit safe projections & omits internal rate_limit_key_hmac
+  const exportTs = readRel("app/api/account/export/route.ts");
+  assert.doesNotMatch(exportTs, /\.select\(["']\*["']\)/);
+  assert.doesNotMatch(exportTs, /rate_limit_key_hmac/);
+  assert.match(exportTs, /\.from\(["']payments["']\)/);
+  assert.match(exportTs, /\.from\(["']checkout_sessions["']\)/);
+  assert.match(exportTs, /\.from\(["']data_requests["']\)/);
+
+  // Reconcile cron repairs stalled deletions alongside expiry
+  const reconcileRoute = readRel("app/api/jobs/reconcile/route.ts");
+  assert.match(reconcileRoute, /reconcileStalledAccountDeletions/);
+
+  // Settings & Password UI accessibility + zero /admin links
+  const settingsForm = readRel("app/dashboard/settings/settings-form.tsx");
+  assert.match(settingsForm, /\/api\/auth\/password\/change/);
+  assert.match(settingsForm, /\/api\/auth\/sessions\/revoke/);
+  assert.match(settingsForm, /\/api\/account\/export/);
+  assert.match(settingsForm, /\/api\/account\/delete/);
+  assert.match(settingsForm, /Agency \/ Management/);
+  assert.doesNotMatch(settingsForm, /\/admin/);
+
+  const passwordField = readRel("components/auth/password-field.tsx");
+  assert.match(passwordField, /htmlFor=\{id\}/);
+  assert.match(passwordField, /aria-pressed=\{visible\}/);
+
+  // Dual publishable/anon key compatibility
+  const keysTs = readRel("lib/supabase/keys.ts");
+  assert.match(keysTs, /NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY/);
+  assert.match(keysTs, /NEXT_PUBLIC_SUPABASE_ANON_KEY/);
+});

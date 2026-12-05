@@ -100,18 +100,25 @@ BEGIN
     RAISE EXCEPTION 'Missing reserved_handles entries for content and/or inquiries';
   END IF;
 
-  -- S16: legacy duplicate RPC overloads removed
-  IF EXISTS (
-    SELECT 1 FROM pg_proc p
-    JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'public'
-      AND (
-        (p.proname = 'process_razorpay_payment' AND p.pronargs = 5) OR
-        (p.proname = 'process_razorpay_refund' AND p.pronargs = 3) OR
-        (p.proname = 'reserve_coupon_for_checkout' AND p.pronargs = 10)
-      )
-  ) THEN
+  -- S16: legacy duplicate RPC overloads removed (and canonical overloads uniquely present)
+  IF to_regprocedure('public.reserve_coupon_for_checkout(text,text,uuid,uuid,text,text,integer,public.billing_interval,text,integer)') IS NOT NULL
+     OR EXISTS (
+       SELECT 1 FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public'
+         AND (
+           (p.proname = 'process_razorpay_payment' AND p.pronargs = 5) OR
+           (p.proname = 'process_razorpay_refund' AND p.pronargs = 3)
+         )
+     ) THEN
     RAISE EXCEPTION 'Legacy billing/coupon RPC overload still exists in public schema';
+  END IF;
+
+  IF to_regprocedure('public.reserve_coupon_for_checkout(text,text,uuid,uuid,text,text,integer,public.billing_interval,integer,text)') IS NULL
+     OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'process_razorpay_payment') <> 1
+     OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'process_razorpay_refund') <> 1
+     OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'reserve_coupon_for_checkout') <> 1 THEN
+    RAISE EXCEPTION 'Ambiguous or missing canonical billing/coupon RPC overload in public schema';
   END IF;
 
   -- S17: required RPCs exist

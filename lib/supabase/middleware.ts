@@ -33,7 +33,9 @@ export async function updateSession(request: NextRequest) {
 
   // 2. Creator Dashboard & Onboarding routes: refresh Supabase session
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const supabaseAnonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!supabaseUrl || !supabaseAnonKey) {
     return authUnavailable(pathname + request.nextUrl.search);

@@ -9,9 +9,16 @@ export function creatorAuthOriginAllowed(origin: string, allowed: readonly (stri
   try {
     const url = new URL(origin);
     if (local && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) && ["http:", "https:"].includes(url.protocol)) return true;
+    const altWwwHost = url.hostname.startsWith("www.") ? url.hostname.slice(4) : `www.${url.hostname}`;
     return allowed.some(value => {
       if (!value) return false;
-      try { return new URL(value.trim()).origin === url.origin; } catch { return false; }
+      try {
+        const candidate = new URL(value.trim());
+        if (candidate.origin === url.origin) return true;
+        return candidate.protocol === url.protocol && candidate.port === url.port && candidate.hostname === altWwwHost;
+      } catch {
+        return false;
+      }
     });
   } catch { return false; }
 }

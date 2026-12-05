@@ -133,6 +133,183 @@ async function persistStepError(
     .catch(() => undefined);
 }
 
+async function runRemainingErasureSteps(
+  deps: AccountErasureDeps,
+  input: {
+    requestId: string;
+    userId: string;
+    userEmail: string;
+    workspaceId: string;
+    actorRole: "owner";
+    anonymizedEmail: string;
+    nowIso: string;
+    state: ErasureProgressState;
+  }
+): Promise<AccountErasureResult> {
+  const {
+    requestId,
+    userId,
+    workspaceId,
+    actorRole,
+    anonymizedEmail,
+    nowIso,
+    state,
+  } = input;
+
+  // 1. Mandatory DPDP audit record before mutating PII
+  if (!state.auditLogged) {
+    try {
+      await deps.insertErasureAuditEvent({
+        userId,
+        workspaceId,
+        actorRole,
+        dataRequestId: requestId,
+      });
+      state.auditLogged = true;
+      delete state.lastFailedStep;
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
+    } catch {
+      await persistStepError(deps, requestId, state, "audit_log");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_UNAVAILABLE",
+        "Account deletion audit record could not be written. Please retry shortly."
+      );
+    }
+  }
+
+  // 2. Purge Instagram credentials & revoke connection
+  if (!state.igRevoked) {
+    try {
+      const connectionId = await deps.findInstagramConnectionId(workspaceId);
+      if (connectionId) {
+        await deps.deleteInstagramCredentials(connectionId);
+        await deps.revokeInstagramConnection(connectionId, nowIso);
+      }
+      state.igRevoked = true;
+      delete state.lastFailedStep;
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
+    } catch {
+      await persistStepError(deps, requestId, state, "instagram_revocation");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Could not purge connected integration credentials. Submit confirmation again to resume closure."
+      );
+    }
+  }
+
+  // 3. Pause any stored automation rules defensively
+  if (!state.rulesDisabled) {
+    try {
+      await deps.disableAutomationRules(workspaceId, nowIso);
+      state.rulesDisabled = true;
+      delete state.lastFailedStep;
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
+    } catch {
+      await persistStepError(deps, requestId, state, "automation_pause");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Could not pause saved automation rules during closure. Submit confirmation again to resume."
+      );
+    }
+  }
+
+  // 4. Immediately unpublish and anonymize public bio profile
+  if (!state.bioUnpublished) {
+    try {
+      await deps.unpublishAndAnonymizeBioProfile(workspaceId, nowIso);
+      state.bioUnpublished = true;
+      delete state.lastFailedStep;
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
+    } catch {
+      await persistStepError(deps, requestId, state, "bio_unpublish");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Could not unpublish and anonymize your public portfolio. Submit confirmation again to resume."
+      );
+    }
+  }
+
+  // 5. Close & anonymize workspace while preserving workspace slug and financial FK ledger
+  if (!state.workspaceClosed) {
+    try {
+      await deps.closeAndAnonymizeWorkspace(workspaceId, nowIso);
+      state.workspaceClosed = true;
+      delete state.lastFailedStep;
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
+    } catch {
+      await persistStepError(deps, requestId, state, "workspace_close");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Could not close workspace. Submit confirmation again to resume closure."
+      );
+    }
+  }
+
+  // 6. Anonymize creator profile
+  if (!state.profileAnonymized) {
+    try {
+      await deps.anonymizeUserProfile(userId, anonymizedEmail, nowIso);
+      state.profileAnonymized = true;
+      delete state.lastFailedStep;
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
+    } catch {
+      await persistStepError(deps, requestId, state, "profile_anonymize");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Could not anonymize user profile. Submit confirmation again to resume closure."
+      );
+    }
+  }
+
+  // 7. Anonymize and ban Supabase Auth identity; durably checkpoint progress before finalization.
+  if (!state.authDisabled) {
+    try {
+      await deps.disableAuthIdentity(userId, anonymizedEmail);
+      state.authDisabled = true;
+      delete state.lastFailedStep;
+      await deps
+        .updateDeletionRequestSummary(requestId, serializeErasureProgress(state))
+        .catch(() => undefined);
+    } catch {
+      await persistStepError(deps, requestId, state, "auth_disable");
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Your portfolio is unpublished and profile is closed, but disabling login credentials failed temporarily. Submit confirmation again to finish closure."
+      );
+    }
+  }
+
+  // 8. Finalize DPDP request & clear active session
+  try {
+    await deps.markDeletionRequestCompleted(requestId, anonymizedEmail, FINAL_SUMMARY, nowIso);
+  } catch {
+    await persistStepError(deps, requestId, state, "finalize_request");
+    throw new AccountErasureError(
+      503,
+      "ERASURE_INCOMPLETE",
+      "Account credentials were disabled; finalizing the closure record is queued for automatic reconciliation."
+    );
+  }
+  await deps.signOutGlobal().catch(() => undefined);
+
+  return {
+    ok: true,
+    status: "closed_anonymized",
+    alreadyCompleted: false,
+    dataRequestId: requestId,
+    message:
+      "Your Biolio workspace has been closed, your public portfolio is unpublished, connected credentials have been purged, your profile and login have been anonymized and disabled, and required audit and financial records remain preserved.",
+    steps: state,
+  };
+}
+
 /**
  * Executes DPDP account closure & anonymization as an idempotent, resumable
  * workflow tracked via `data_requests`. Public bio visibility, credentials, and
@@ -199,144 +376,55 @@ export async function executeAccountErasure(
     });
   }
 
-  // 1. Mandatory DPDP audit record before mutating PII
-  if (!state.auditLogged) {
-    try {
-      await deps.insertErasureAuditEvent({
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        actorRole: input.actorRole,
-        dataRequestId: requestId,
-      });
-      state.auditLogged = true;
-      delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "audit_log");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_UNAVAILABLE",
-        "Account deletion audit record could not be written. Please retry shortly."
-      );
-    }
+  return runRemainingErasureSteps(deps, {
+    requestId,
+    userId: input.userId,
+    userEmail: input.userEmail,
+    workspaceId: input.workspaceId,
+    actorRole: input.actorRole,
+    anonymizedEmail,
+    nowIso,
+    state,
+  });
+}
+
+/**
+ * Resumes an interrupted owner-initiated `processing` deletion request safely
+ * inside background reconciliation (e.g. if finalizing `data_requests` failed
+ * after `disableAuthIdentity` already banned the creator's login).
+ */
+export async function resumeStalledDeletionRequest(
+  deps: AccountErasureDeps,
+  input: {
+    requestId: string;
+    userId: string;
+    userEmail: string;
+    workspaceId: string;
+    existingStatus: string;
+    existingSummary: string | null;
+    nowIso?: string;
   }
+): Promise<AccountErasureResult | null> {
+  if (input.existingStatus !== "processing") return null;
+  const state = parseErasureProgress(input.existingSummary);
+  const startedIrreversibleWork =
+    state.auditLogged ||
+    state.igRevoked ||
+    state.rulesDisabled ||
+    state.bioUnpublished ||
+    state.workspaceClosed ||
+    state.profileAnonymized ||
+    state.authDisabled;
+  if (!startedIrreversibleWork) return null;
 
-  // 2. Purge Instagram credentials & revoke connection
-  if (!state.igRevoked) {
-    try {
-      const connectionId = await deps.findInstagramConnectionId(input.workspaceId);
-      if (connectionId) {
-        await deps.deleteInstagramCredentials(connectionId);
-        await deps.revokeInstagramConnection(connectionId, nowIso);
-      }
-      state.igRevoked = true;
-      delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "instagram_revocation");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_INCOMPLETE",
-        "Could not purge connected integration credentials. Submit confirmation again to resume closure."
-      );
-    }
-  }
-
-  // 3. Pause any stored automation rules defensively
-  if (!state.rulesDisabled) {
-    try {
-      await deps.disableAutomationRules(input.workspaceId, nowIso);
-      state.rulesDisabled = true;
-      delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "automation_pause");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_INCOMPLETE",
-        "Could not pause saved automation rules during closure. Submit confirmation again to resume."
-      );
-    }
-  }
-
-  // 4. Immediately unpublish and anonymize public bio profile
-  if (!state.bioUnpublished) {
-    try {
-      await deps.unpublishAndAnonymizeBioProfile(input.workspaceId, nowIso);
-      state.bioUnpublished = true;
-      delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "bio_unpublish");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_INCOMPLETE",
-        "Could not unpublish and anonymize your public portfolio. Submit confirmation again to resume."
-      );
-    }
-  }
-
-  // 5. Close & anonymize workspace while preserving workspace slug and financial FK ledger
-  if (!state.workspaceClosed) {
-    try {
-      await deps.closeAndAnonymizeWorkspace(input.workspaceId, nowIso);
-      state.workspaceClosed = true;
-      delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "workspace_close");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_INCOMPLETE",
-        "Could not close workspace. Submit confirmation again to resume closure."
-      );
-    }
-  }
-
-  // 6. Anonymize creator profile
-  if (!state.profileAnonymized) {
-    try {
-      await deps.anonymizeUserProfile(input.userId, anonymizedEmail, nowIso);
-      state.profileAnonymized = true;
-      delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "profile_anonymize");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_INCOMPLETE",
-        "Could not anonymize user profile. Submit confirmation again to resume closure."
-      );
-    }
-  }
-
-  // 7. Anonymize and ban Supabase Auth identity
-  if (!state.authDisabled) {
-    try {
-      await deps.disableAuthIdentity(input.userId, anonymizedEmail);
-      state.authDisabled = true;
-      delete state.lastFailedStep;
-    } catch {
-      await persistStepError(deps, requestId, state, "auth_disable");
-      throw new AccountErasureError(
-        503,
-        "ERASURE_INCOMPLETE",
-        "Your portfolio is unpublished and profile is closed, but disabling login credentials failed temporarily. Submit confirmation again to finish closure."
-      );
-    }
-  }
-
-  // 8. Finalize DPDP request & clear active session
-  await deps.markDeletionRequestCompleted(requestId, anonymizedEmail, FINAL_SUMMARY, nowIso);
-  await deps.signOutGlobal().catch(() => undefined);
-
-  return {
-    ok: true,
-    status: "closed_anonymized",
-    alreadyCompleted: false,
-    dataRequestId: requestId,
-    message:
-      "Your Biolio workspace has been closed, your public portfolio is unpublished, connected credentials have been purged, your profile and login have been anonymized and disabled, and required audit and financial records remain preserved.",
-    steps: state,
-  };
+  return runRemainingErasureSteps(deps, {
+    requestId: input.requestId,
+    userId: input.userId,
+    userEmail: input.userEmail,
+    workspaceId: input.workspaceId,
+    actorRole: "owner",
+    anonymizedEmail: buildAnonymizedEmail(input.userId),
+    nowIso: input.nowIso || new Date().toISOString(),
+    state,
+  });
 }

@@ -3,35 +3,55 @@
 import { useState, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AlertCircle, Lock, Mail, Loader2, Sparkles, ShieldCheck } from "lucide-react";
+import { AlertCircle, CheckCircle2, Mail, Loader2, Sparkles, ShieldCheck } from "lucide-react";
 import { sanitizeNextPath } from "@/lib/creator-navigation";
 import { continuationPath } from "@/lib/creator-auth-flow";
 import { createClient } from "@/lib/supabase/client";
+import { PasswordField } from "@/components/auth/password-field";
 
 const ERROR_MESSAGES: Record<string, string> = {
-  auth_link_failed: "This sign-in link has expired or was opened in a different browser. Request a new link or sign in again.",
-  recovery_expired: "Your password reset link has expired. Request a new one to continue.",
+  auth_link_failed:
+    "This sign-in link has expired or was opened in a different browser. Request a new link or sign in with your password.",
+  recovery_expired:
+    "Your password reset link has expired. Request a new one to continue.",
+  oauth_cancelled:
+    "Google sign-in was cancelled. You can try again whenever you're ready.",
   oauth_failed:
     "Google authentication could not be completed. Please try again.",
   suspended:
     "This creator account has been suspended by Trust & Safety.",
   unverified:
-    "Your account email must be verified to sign in to Biolio.",
+    "Your email must be confirmed before opening your workspace. Check your inbox or resend the link below.",
 };
+
+function mapSignInError(message: string | undefined): string {
+  const normalized = (message || "").toLowerCase();
+  if (normalized.includes("email not confirmed")) {
+    return "Confirm your email address before signing in, or resend your verification link below.";
+  }
+  if (normalized.includes("invalid login credentials")) {
+    return "Incorrect email or password. Try again or reset your password.";
+  }
+  if (normalized.includes("rate limit") || normalized.includes("too many")) {
+    return "Too many sign-in attempts. Please wait a few minutes before trying again.";
+  }
+  return message || "Unable to complete sign-in. Please try again.";
+}
 
 function SignInScreen() {
   const searchParams = useSearchParams();
   const nextParam =
     searchParams?.get("next") || searchParams?.get("redirectTo") || "/dashboard";
   const errorCode = searchParams?.get("error") || "";
+  const accountClosed = searchParams?.get("account") === "closed";
 
-  // Google OAuth state
   const [googleLoading, setGoogleLoading] = useState(false);
-
-  // Email / Password state
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [emailLoading, setEmailLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
+  const [showResendPrompt, setShowResendPrompt] = useState(errorCode === "unverified");
 
   const [errorMsg, setErrorMsg] = useState<string | null>(
     ERROR_MESSAGES[errorCode] || null
@@ -40,6 +60,7 @@ function SignInScreen() {
   async function handleGoogleSignIn() {
     setGoogleLoading(true);
     setErrorMsg(null);
+    setResendMessage(null);
     try {
       const supabase = createClient();
       const safeNext = sanitizeNextPath(nextParam);
@@ -70,8 +91,10 @@ function SignInScreen() {
 
   async function handleEmailSignIn(e: React.FormEvent) {
     e.preventDefault();
+    if (emailLoading || googleLoading) return;
     setEmailLoading(true);
     setErrorMsg(null);
+    setResendMessage(null);
 
     try {
       const supabase = createClient();
@@ -81,7 +104,10 @@ function SignInScreen() {
       });
 
       if (error) {
-        setErrorMsg(error.message);
+        if (error.message?.toLowerCase().includes("email not confirmed")) {
+          setShowResendPrompt(true);
+        }
+        setErrorMsg(mapSignInError(error.message));
         setEmailLoading(false);
         return;
       }
@@ -100,6 +126,34 @@ function SignInScreen() {
     }
   }
 
+  async function handleResendConfirmation() {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setErrorMsg("Enter your email address above, then click resend confirmation.");
+      return;
+    }
+    setResendLoading(true);
+    setErrorMsg(null);
+    setResendMessage(null);
+    try {
+      const res = await fetch("/api/auth/resend-confirmation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, next: nextParam }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data?.error?.message || "Could not resend confirmation email right now.");
+      } else {
+        setResendMessage(data?.message || "Confirmation email sent if your account awaits verification.");
+      }
+    } catch {
+      setErrorMsg("Could not contact the verification service. Please try again.");
+    } finally {
+      setResendLoading(false);
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col justify-center py-12 px-6 sm:px-12 bg-[#f4efe7] text-[#211b29]">
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center mb-8">
@@ -112,7 +166,7 @@ function SignInScreen() {
           </span>
         </Link>
         <div className="inline-flex items-center gap-1.5 rounded-full bg-[#f36b3f]/15 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#d44d22] mb-3">
-          <Sparkles className="h-3.5 w-3.5" />
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           Creator Identity
         </div>
         <h1 className="font-display text-3xl font-extrabold tracking-tight text-[#211b29]">
@@ -125,14 +179,27 @@ function SignInScreen() {
 
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <div className="rounded-3xl border border-[#e5dcd1] bg-[#fffdf8] p-8 shadow-xl space-y-6">
+          {accountClosed && (
+            <div role="status" className="rounded-xl border border-[#badbcc] bg-[#e4f1eb] p-3.5 text-xs text-[#277a67] flex items-start gap-2.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>Your Biolio workspace and account have been permanently closed and anonymized.</span>
+            </div>
+          )}
+
           {errorMsg && (
-            <div className="rounded-xl bg-[#fce8df] border border-[#f5c2c7] p-3.5 text-xs text-[#842029] flex items-start gap-2.5">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div role="alert" className="rounded-xl bg-[#fce8df] border border-[#f5c2c7] p-3.5 text-xs text-[#842029] flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* 1. Google OAuth — Intact & Untouched */}
+          {resendMessage && (
+            <div role="status" className="rounded-xl border border-[#badbcc] bg-[#e4f1eb] p-3.5 text-xs text-[#277a67] flex items-start gap-2.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{resendMessage}</span>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={handleGoogleSignIn}
@@ -148,7 +215,6 @@ function SignInScreen() {
             {googleLoading ? "Redirecting to Google..." : "Continue with Google"}
           </button>
 
-          {/* Elegant Divider */}
           <div className="relative flex items-center justify-center">
             <div className="border-t border-[#e5dcd1] w-full" />
             <span className="bg-[#fffdf8] px-3 text-[11px] font-bold uppercase tracking-wider text-[#9e93a4]">
@@ -157,14 +223,13 @@ function SignInScreen() {
             <div className="border-t border-[#e5dcd1] w-full" />
           </div>
 
-          {/* 2. Email & Password Form */}
           <form onSubmit={handleEmailSignIn} className="space-y-4">
             <div>
               <label htmlFor="signin-email" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
                 Email Address
               </label>
               <div className="relative flex items-center">
-                <Mail className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
+                <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#9e93a4]" aria-hidden="true" />
                 <input
                   id="signin-email"
                   name="email"
@@ -179,33 +244,20 @@ function SignInScreen() {
               </div>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="signin-password" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351]">
-                  Password
-                </label>
-                <Link
-                  href="/forgot-password"
-                  className="text-xs font-bold text-[#f36b3f] hover:underline"
-                >
+            <PasswordField
+              id="signin-password"
+              name="password"
+              label="Password"
+              labelRight={
+                <Link href="/forgot-password" className="text-xs font-bold text-[#f36b3f] hover:underline">
                   Forgot password?
                 </Link>
-              </div>
-              <div className="relative flex items-center">
-                <Lock className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
-                <input
-                  id="signin-password"
-                  name="password"
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full rounded-xl border border-[#e5dcd1] bg-[#fbf8f2] pl-10 pr-4 py-2.5 text-sm font-medium text-[#211b29] placeholder:text-[#9e93a4] focus:border-[#f36b3f] focus:outline-none"
-                />
-              </div>
-            </div>
+              }
+              value={password}
+              onChange={setPassword}
+              autoComplete="current-password"
+              disabled={emailLoading || googleLoading}
+            />
 
             <button
               type="submit"
@@ -214,7 +266,7 @@ function SignInScreen() {
             >
               {emailLoading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>Signing in...</span>
                 </>
               ) : (
@@ -223,21 +275,30 @@ function SignInScreen() {
             </button>
           </form>
 
-          {/* Security & Sign Up Link */}
+          {showResendPrompt && (
+            <div className="rounded-xl border border-[#e5dcd1] bg-[#fbf8f2] p-3.5 text-xs text-[#4b4351] flex items-center justify-between gap-3">
+              <span>Need a new verification link?</span>
+              <button
+                type="button"
+                onClick={handleResendConfirmation}
+                disabled={resendLoading}
+                className="shrink-0 font-bold text-[#f36b3f] hover:underline disabled:opacity-50 cursor-pointer"
+              >
+                {resendLoading ? "Sending..." : "Resend link"}
+              </button>
+            </div>
+          )}
+
           <div className="pt-2 border-t border-[#e5dcd1] flex flex-col sm:flex-row items-center justify-between text-xs text-[#7c727e] gap-2">
             <span className="inline-flex items-center gap-1 text-[11px]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[#277a67]" />
+              <ShieldCheck className="h-3.5 w-3.5 text-[#277a67]" aria-hidden="true" />
               Encrypted Supabase Auth
             </span>
-            <Link
-              href="/signup"
-              className="font-bold text-[#211b29] hover:text-[#f36b3f]"
-            >
+            <Link href="/signup" className="font-bold text-[#211b29] hover:text-[#f36b3f]">
               New creator? Create account &rarr;
             </Link>
           </div>
         </div>
-
       </div>
     </div>
   );

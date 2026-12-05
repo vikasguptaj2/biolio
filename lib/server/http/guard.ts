@@ -1,7 +1,13 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
+import type { User } from "@supabase/supabase-js";
 import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
-import { createClient } from "@/lib/supabase/server";
+import {
+  classifyCreatorAuthState,
+  type CreatorAuthState,
+  type WorkspaceMemberRole,
+} from "@/lib/creator-auth-state";
+import { createClient } from "@/lib/supabase/server-client";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   getVerifiedAdminSession,
@@ -14,20 +20,22 @@ import {
   EntitlementError,
 } from "@/lib/server/entitlements/guard";
 import { getServerEnv } from "@/lib/server/config/env";
-import type { EvaluatedWorkspaceEntitlements } from "@/lib/entitlements";
+import {
+  evaluateWorkspaceEntitlements,
+  type EvaluatedWorkspaceEntitlements,
+} from "@/lib/entitlements";
 
 /**
  * UNIFIED BACKEND ROUTE AUTHENTICATION & ACCESS CONTROL MATRIX (`lib/server/http/guard.ts`)
  *
- * Defines and enforces the 5 distinct access levels across all Biolio routes:
- * 1. `requireAuthenticatedCreator()`: Verifies Supabase JWT session + `user_profiles.account_status === 'active'`.
- * 2. `requireWorkspaceAccess({ minRole, module })`: Resolves active workspace from session (never from client body),
- *    checks `workspace_members.role` (`owner | admin | editor`), checks `workspaces.status` (`active | past_due`),
- *    and enforces 5-Layer Module Locking (`requireEntitlement`).
- * 3. `requireSuperAdmin({ requireStepUp })`: Verifies isolated `__Host-biolio_admin` / `biolio_admin_session`
- *    session cookie against `public.admin_sessions` and `ADMIN_SESSION_EPOCH`.
- * 4. `requireCronWorker(request)`: Verifies `x-cron-secret` header in constant time.
- * 5. `verifySameOrigin(request)`: Protects cookie-authenticated `POST/PUT/PATCH/DELETE` routes against CSRF.
+ * Single authoritative creator session & workspace resolver shared across SSR,
+ * /auth/continue, /onboarding, creator APIs, and DPDP account lifecycle handlers:
+ * 1. `resolveCreatorSessionContext()`: Resolves the 8 explicit creator auth states.
+ * 2. `requireAuthenticatedCreator()`: Verifies confirmed active creator session.
+ * 3. `requireWorkspaceAccess({ minRole, module })`: Enforces unambiguous workspace role + module entitlements.
+ * 4. `requireSuperAdmin({ requireStepUp })`: Isolated single-admin session verification.
+ * 5. `requireCronWorker(request)`: Fail-closed constant-time CRON_SECRET verification.
+ * 6. `verifySameOrigin(request)`: Cookie-authenticated CSRF protection.
  */
 
 export class RouteAccessError extends Error {
@@ -41,13 +49,65 @@ export class RouteAccessError extends Error {
   }
 }
 
+export interface SessionProfileRow {
+  id: string;
+  email: string;
+  full_name: string | null;
+  avatar_url: string | null;
+  account_status: string;
+  suspended_reason?: string | null;
+  created_at?: string;
+}
+
+export interface SessionWorkspaceRow {
+  id: string;
+  name: string;
+  slug: string;
+  creator_role?: string | null;
+  status: string;
+  suspended_reason?: string | null;
+  owner_id?: string;
+  intended_modules?: string[] | null;
+  workspace_entitlements?:
+    | Record<string, unknown>
+    | Array<Record<string, unknown>>
+    | null;
+}
+
+export interface SessionMembershipRow {
+  workspace_id: string;
+  role: WorkspaceMemberRole;
+  status: string;
+}
+
+export interface CreatorSessionContext {
+  authState: CreatorAuthState;
+  inconsistentReason: string | null;
+  user: User | null;
+  profile: SessionProfileRow | null;
+  workspace: SessionWorkspaceRow | null;
+  resolvedWorkspace: SessionWorkspaceRow | null;
+  membership: SessionMembershipRow | null;
+  resolvedMembership: SessionMembershipRow | null;
+  entitlements: EvaluatedWorkspaceEntitlements | null;
+  isSuspended: boolean;
+  isAccessUnavailable: boolean;
+}
+
+export interface AuthenticatedCreatorContext {
+  user: User;
+  profile: SessionProfileRow;
+  authState: Extract<CreatorAuthState, "active_no_workspace" | "active_with_workspace">;
+  workspace: SessionWorkspaceRow | null;
+}
+
 export interface WorkspaceAccessContext {
   userId: string;
   userEmail: string;
   workspaceId: string;
   workspaceSlug: string;
   workspaceName: string;
-  role: "owner" | "admin" | "editor";
+  role: WorkspaceMemberRole;
   entitlements: EvaluatedWorkspaceEntitlements;
 }
 
@@ -59,10 +119,7 @@ export function verifySameOrigin(request: NextRequest): void {
   const secFetchSite = request.headers.get("sec-fetch-site");
   const referer = request.headers.get("referer");
 
-  if (
-    secFetchSite &&
-    secFetchSite !== "same-origin"
-  ) {
+  if (secFetchSite && secFetchSite !== "same-origin") {
     throw new RouteAccessError(
       403,
       "CSRF_REJECTED",
@@ -72,10 +129,16 @@ export function verifySameOrigin(request: NextRequest): void {
 
   if (origin) {
     try {
-      if (new URL(origin).origin !== request.nextUrl.origin) throw new Error("Origin mismatch");
+      if (new URL(origin).origin !== request.nextUrl.origin) {
+        throw new Error("Origin mismatch");
+      }
       return;
     } catch {
-      throw new RouteAccessError(403, "CSRF_REJECTED", "Request origin could not be verified.");
+      throw new RouteAccessError(
+        403,
+        "CSRF_REJECTED",
+        "Request origin could not be verified."
+      );
     }
   }
 
@@ -89,78 +152,151 @@ export function verifySameOrigin(request: NextRequest): void {
     }
   }
 
-  throw new RouteAccessError(403, "CSRF_REJECTED", "Same-origin headers are required for mutations.");
+  throw new RouteAccessError(
+    403,
+    "CSRF_REJECTED",
+    "Same-origin headers are required for mutations."
+  );
 }
 
-export async function requireWorkspaceAccess(options?: {
-  minRole?: "owner" | "admin" | "editor";
-  module?: "bio" | "instagram_automation" | "none";
-}): Promise<WorkspaceAccessContext> {
+/**
+ * Resolves the verified Supabase Auth identity, `user_profiles`, admin-separation
+ * check, `workspace_members` (with explicit non-active check & multi-workspace
+ * ambiguity detection), and workspace record into an 8-state contract.
+ */
+export async function resolveCreatorSessionContext(): Promise<CreatorSessionContext> {
   const supabase = await createClient();
   const {
     data: { user },
-    error: authErr,
+    error: authError,
   } = await supabase.auth.getUser();
 
-  if (authTemporarilyUnavailable(authErr)) {
-    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Sign-in could not be verified. Please try again.");
-  }
-  if (authErr || !user) {
-    throw new RouteAccessError(
-      401,
-      "UNAUTHENTICATED",
-      "Creator session required. Please sign in."
-    );
+  const authUnavailable = authTemporarilyUnavailable(authError);
+  if (authUnavailable || authError || !user) {
+    const empty = classifyCreatorAuthState({
+      authUnavailable,
+      hasUser: false,
+      emailConfirmed: false,
+    });
+    return {
+      ...empty,
+      user: null,
+      profile: null,
+      workspace: null,
+      resolvedWorkspace: null,
+      membership: null,
+      resolvedMembership: null,
+      entitlements: null,
+    };
   }
 
   if (!user.email_confirmed_at) {
-    throw new RouteAccessError(403, "EMAIL_UNVERIFIED", "Confirm your account email to access this workspace.");
+    const unverified = classifyCreatorAuthState({
+      hasUser: true,
+      emailConfirmed: false,
+    });
+    return {
+      ...unverified,
+      user,
+      profile: null,
+      workspace: null,
+      resolvedWorkspace: null,
+      membership: null,
+      resolvedMembership: null,
+      entitlements: null,
+    };
   }
 
   const adminDb = createAdminClient();
-
-  // Check user_profiles account_status
-  const { data: profile, error: profileError } = await adminDb
-    .from("user_profiles")
-    .select("account_status")
-    .eq("id", user.id)
-    .maybeSingle();
+  const [
+    { data: profile, error: profileError },
+    { data: adminRoles, error: adminRoleError },
+    { data: memberships, error: membershipError },
+  ] = await Promise.all([
+    adminDb
+      .from("user_profiles")
+      .select("id, email, full_name, avatar_url, account_status, suspended_reason, created_at")
+      .eq("id", user.id)
+      .maybeSingle(),
+    adminDb
+      .from("admin_user_roles")
+      .select("role_id")
+      .eq("user_id", user.id)
+      .eq("is_active", true)
+      .is("revoked_at", null)
+      .limit(1),
+    adminDb
+      .from("workspace_members")
+      .select("workspace_id, role, status")
+      .eq("user_id", user.id)
+      .eq("status", "active")
+      .order("created_at", { ascending: true })
+      .limit(2),
+  ]);
 
   if (profileError) {
-    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Creator access could not be verified. Please retry shortly.");
-  }
-  if (!profile || profile.account_status !== "active") {
-    throw new RouteAccessError(
-      403,
-      "ACCOUNT_SUSPENDED",
-      "Your creator account is not active."
-    );
+    const failed = classifyCreatorAuthState({
+      hasUser: true,
+      emailConfirmed: true,
+      profileError: true,
+    });
+    return {
+      ...failed,
+      user,
+      profile: null,
+      workspace: null,
+      resolvedWorkspace: null,
+      membership: null,
+      resolvedMembership: null,
+      entitlements: null,
+    };
   }
 
-  // Resolve active workspace membership from session
-  const { data: memberships, error: membershipError } = await adminDb
-    .from("workspace_members")
-    .select("workspace_id, role, status")
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .order("created_at", { ascending: true })
-    .limit(2);
+  if (adminRoleError) {
+    const failed = classifyCreatorAuthState({
+      hasUser: true,
+      emailConfirmed: true,
+      profileError: true,
+    });
+    return {
+      ...failed,
+      user,
+      profile: profile || null,
+      workspace: null,
+      resolvedWorkspace: null,
+      membership: null,
+      resolvedMembership: null,
+      entitlements: null,
+    };
+  }
 
   if (membershipError) {
-    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace access could not be verified. Please retry shortly.");
+    const failed = classifyCreatorAuthState({
+      hasUser: true,
+      emailConfirmed: true,
+      profile,
+      isAdminIdentity: (adminRoles?.length || 0) > 0,
+      membershipError: true,
+    });
+    return {
+      ...failed,
+      user,
+      profile: profile || null,
+      workspace: null,
+      resolvedWorkspace: null,
+      membership: null,
+      resolvedMembership: null,
+      entitlements: null,
+    };
   }
-  if ((memberships?.length || 0) > 1) {
-    throw new RouteAccessError(
-      409,
-      "WORKSPACE_AMBIGUOUS",
-      "Multiple active workspace memberships exist for this account. Contact support to resolve workspace selection."
-    );
-  }
-  let membership = memberships?.[0];
 
-  // Fallback: check if user owns a workspace directly
-  if (!membership) {
-    const { data: ownedWs, error: ownershipError } = await adminDb
+  let ownedWorkspaces: Array<{ id: string }> | null = null;
+  let hasOwnershipError = false;
+  let nonActiveMembershipForOwnedWorkspace = false;
+  let extraMembershipError = false;
+
+  if (!memberships?.length) {
+    const { data: ownedRows, error: ownershipError } = await adminDb
       .from("workspaces")
       .select("id")
       .eq("owner_id", user.id)
@@ -168,26 +304,214 @@ export async function requireWorkspaceAccess(options?: {
       .limit(2);
 
     if (ownershipError) {
-      throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace ownership could not be verified. Please retry shortly.");
-    }
-    if ((ownedWs?.length || 0) > 1) {
-      throw new RouteAccessError(
-        409,
-        "WORKSPACE_AMBIGUOUS",
-        "Multiple owned workspaces exist for this account. Contact support to resolve workspace selection."
-      );
-    }
-
-    if (ownedWs?.[0]?.id) {
-      membership = {
-        workspace_id: ownedWs[0].id,
-        role: "owner",
-        status: "active",
-      };
+      hasOwnershipError = true;
+    } else {
+      ownedWorkspaces = ownedRows || [];
+      if (ownedWorkspaces.length === 1) {
+        const { data: inactiveRows, error: inactiveError } = await adminDb
+          .from("workspace_members")
+          .select("status")
+          .eq("workspace_id", ownedWorkspaces[0].id)
+          .eq("user_id", user.id)
+          .neq("status", "active")
+          .limit(1);
+        if (inactiveError) {
+          extraMembershipError = true;
+        } else if ((inactiveRows?.length || 0) > 0) {
+          nonActiveMembershipForOwnedWorkspace = true;
+        }
+      }
     }
   }
 
-  if (!membership?.workspace_id) {
+  const candidateWorkspaceId =
+    memberships?.length === 1
+      ? memberships[0].workspace_id
+      : !memberships?.length &&
+          ownedWorkspaces?.length === 1 &&
+          !nonActiveMembershipForOwnedWorkspace
+        ? ownedWorkspaces[0].id
+        : null;
+
+  let resolvedWorkspaceRow: SessionWorkspaceRow | null = null;
+  let hasWorkspaceError = false;
+
+  if (candidateWorkspaceId && profile && (adminRoles?.length || 0) === 0 && !hasOwnershipError && !extraMembershipError) {
+    const { data: wsData, error: workspaceError } = await adminDb
+      .from("workspaces")
+      .select("id, name, slug, creator_role, status, suspended_reason, owner_id, intended_modules, workspace_entitlements(*)")
+      .eq("id", candidateWorkspaceId)
+      .maybeSingle();
+
+    if (workspaceError) {
+      hasWorkspaceError = true;
+    } else {
+      resolvedWorkspaceRow = (wsData as unknown as SessionWorkspaceRow | null) ?? null;
+    }
+  }
+
+  const classified = classifyCreatorAuthState({
+    hasUser: true,
+    emailConfirmed: true,
+    isAdminIdentity: (adminRoles?.length || 0) > 0,
+    profileError: false,
+    profile,
+    membershipError: extraMembershipError,
+    activeMemberships: memberships || [],
+    ownershipError: hasOwnershipError,
+    ownedWorkspaces,
+    nonActiveMembershipForOwnedWorkspace,
+    workspaceError: hasWorkspaceError,
+    workspace: resolvedWorkspaceRow,
+  });
+
+  const activeWorkspace =
+    classified.authState === "active_with_workspace" ? resolvedWorkspaceRow : null;
+  const activeMembership =
+    classified.authState === "active_with_workspace" ? classified.membership : null;
+
+  let entitlements: EvaluatedWorkspaceEntitlements | null = null;
+  if (activeWorkspace) {
+    const rawEnt = Array.isArray(activeWorkspace.workspace_entitlements)
+      ? activeWorkspace.workspace_entitlements[0]
+      : activeWorkspace.workspace_entitlements;
+    entitlements = evaluateWorkspaceEntitlements(
+      rawEnt as Record<string, unknown> | undefined,
+      activeWorkspace.intended_modules
+    );
+  }
+
+  return {
+    authState: classified.authState,
+    inconsistentReason: classified.inconsistentReason,
+    user,
+    profile: profile || null,
+    workspace: activeWorkspace,
+    resolvedWorkspace: resolvedWorkspaceRow,
+    membership: activeMembership,
+    resolvedMembership: classified.membership,
+    entitlements,
+    isSuspended: classified.isSuspended,
+    isAccessUnavailable: classified.isAccessUnavailable,
+  };
+}
+
+function throwInconsistentAccessError(reason: string | null): never {
+  if (reason === "WORKSPACE_AMBIGUOUS") {
+    throw new RouteAccessError(
+      409,
+      "WORKSPACE_AMBIGUOUS",
+      "Multiple active workspace memberships exist for this account. Contact support to resolve workspace selection."
+    );
+  }
+  if (reason === "ADMIN_IDENTITY_CANNOT_BE_CREATOR") {
+    throw new RouteAccessError(
+      403,
+      "ADMIN_IDENTITY_CANNOT_BE_CREATOR",
+      "Administrator identities cannot access creator workspaces."
+    );
+  }
+  if (reason === "INVALID_ROLE") {
+    throw new RouteAccessError(
+      403,
+      "FORBIDDEN",
+      "Workspace role assignment is invalid."
+    );
+  }
+  throw new RouteAccessError(
+    409,
+    "ACCOUNT_STATE_INCONSISTENT",
+    "Your creator account configuration needs attention before continuing. Contact support if this persists."
+  );
+}
+
+/**
+ * Verifies an active, email-confirmed creator session (both pre-onboarding and
+ * workspace-provisioned) for account security routes like password change and session revocation.
+ */
+export async function requireAuthenticatedCreator(): Promise<AuthenticatedCreatorContext> {
+  const ctx = await resolveCreatorSessionContext();
+
+  if (ctx.authState === "service_unavailable") {
+    throw new RouteAccessError(
+      503,
+      "AUTHORIZATION_UNAVAILABLE",
+      "Sign-in could not be verified. Please try again."
+    );
+  }
+  if (ctx.authState === "anonymous" || !ctx.user) {
+    throw new RouteAccessError(
+      401,
+      "UNAUTHENTICATED",
+      "Creator session required. Please sign in."
+    );
+  }
+  if (ctx.authState === "unverified") {
+    throw new RouteAccessError(
+      403,
+      "EMAIL_UNVERIFIED",
+      "Confirm your account email to continue."
+    );
+  }
+  if (ctx.authState === "inconsistent_state") {
+    throwInconsistentAccessError(ctx.inconsistentReason);
+  }
+  if (ctx.authState === "suspended" || ctx.authState === "workspace_unavailable" || !ctx.profile) {
+    throw new RouteAccessError(
+      403,
+      "ACCOUNT_SUSPENDED",
+      "Your creator account is not active."
+    );
+  }
+
+  return {
+    user: ctx.user,
+    profile: ctx.profile,
+    authState: ctx.authState,
+    workspace: ctx.workspace,
+  };
+}
+
+export async function requireWorkspaceAccess(options?: {
+  minRole?: WorkspaceMemberRole;
+  module?: "bio" | "instagram_automation" | "none";
+}): Promise<WorkspaceAccessContext> {
+  const ctx = await resolveCreatorSessionContext();
+
+  if (ctx.authState === "service_unavailable") {
+    throw new RouteAccessError(
+      503,
+      "AUTHORIZATION_UNAVAILABLE",
+      "Creator access could not be verified. Please retry shortly."
+    );
+  }
+  if (ctx.authState === "anonymous" || !ctx.user) {
+    throw new RouteAccessError(
+      401,
+      "UNAUTHENTICATED",
+      "Creator session required. Please sign in."
+    );
+  }
+  if (ctx.authState === "unverified") {
+    throw new RouteAccessError(
+      403,
+      "EMAIL_UNVERIFIED",
+      "Confirm your account email to access this workspace."
+    );
+  }
+  if (ctx.authState === "inconsistent_state") {
+    throwInconsistentAccessError(ctx.inconsistentReason);
+  }
+  if (ctx.authState === "suspended" || ctx.authState === "workspace_unavailable") {
+    throw new RouteAccessError(
+      403,
+      "ACCOUNT_SUSPENDED",
+      ctx.authState === "workspace_unavailable"
+        ? "This workspace is currently suspended or closed."
+        : "Your creator account is not active."
+    );
+  }
+  if (ctx.authState === "active_no_workspace" || !ctx.workspace || !ctx.membership) {
     throw new RouteAccessError(
       403,
       "WORKSPACE_REQUIRED",
@@ -195,10 +519,9 @@ export async function requireWorkspaceAccess(options?: {
     );
   }
 
-  const role = membership.role;
+  const role = ctx.membership.role;
   const minRole = options?.minRole || "editor";
-
-  const roleRank: Record<"editor" | "admin" | "owner", number> = {
+  const roleRank: Record<WorkspaceMemberRole, number> = {
     editor: 1,
     admin: 2,
     owner: 3,
@@ -206,7 +529,7 @@ export async function requireWorkspaceAccess(options?: {
 
   if (
     !Object.prototype.hasOwnProperty.call(roleRank, role) ||
-    roleRank[role as keyof typeof roleRank] < roleRank[minRole]
+    roleRank[role] < roleRank[minRole]
   ) {
     throw new RouteAccessError(
       403,
@@ -214,30 +537,11 @@ export async function requireWorkspaceAccess(options?: {
       `This action requires '${minRole}' workspace permissions.`
     );
   }
-  const validatedRole = role as WorkspaceAccessContext["role"];
 
-  const { data: ws, error: workspaceError } = await adminDb
-    .from("workspaces")
-    .select("id, name, slug, status")
-    .eq("id", membership.workspace_id)
-    .maybeSingle();
-
-  if (workspaceError) {
-    throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Workspace status could not be verified. Please retry shortly.");
-  }
-  if (!ws || !["active", "past_due"].includes(ws.status)) {
-    throw new RouteAccessError(
-      403,
-      "ACCOUNT_SUSPENDED",
-      "This workspace is currently suspended or closed."
-    );
-  }
-
-  // Enforce 5-Layer Module Entitlement Lock
   const targetModule = options?.module || "bio";
   let entitlements: EvaluatedWorkspaceEntitlements;
   try {
-    entitlements = await requireEntitlement(ws.id, targetModule);
+    entitlements = await requireEntitlement(ctx.workspace.id, targetModule);
   } catch (err) {
     if (err instanceof EntitlementError) {
       throw new RouteAccessError(err.status, err.code, err.message);
@@ -246,12 +550,12 @@ export async function requireWorkspaceAccess(options?: {
   }
 
   return {
-    userId: user.id,
-    userEmail: user.email || "",
-    workspaceId: ws.id,
-    workspaceSlug: ws.slug,
-    workspaceName: ws.name,
-    role: validatedRole,
+    userId: ctx.user.id,
+    userEmail: ctx.user.email || "",
+    workspaceId: ctx.workspace.id,
+    workspaceSlug: ctx.workspace.slug,
+    workspaceName: ctx.workspace.name,
+    role,
     entitlements,
   };
 }
@@ -311,7 +615,8 @@ export function handleRouteError(err: unknown): NextResponse {
       { status: err.status, headers: { "Cache-Control": "no-store" } }
     );
   }
-  const message = "The server could not complete this request. Please try again.";
+  const message =
+    "The server could not complete this request. Please try again.";
   return NextResponse.json(
     { error: { code: "INTERNAL_ERROR", message } },
     { status: 500, headers: { "Cache-Control": "no-store" } }

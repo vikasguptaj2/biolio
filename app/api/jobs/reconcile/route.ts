@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
+import { reconcileStalledAccountDeletions } from "@/lib/server/account/reconcile";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -70,12 +71,23 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let deletionReconciliation;
+  try {
+    deletionReconciliation = await reconcileStalledAccountDeletions(db);
+  } catch {
+    return NextResponse.json(
+      { error: { code: "DELETION_RECONCILIATION_FAILED", message: "Stalled account deletions could not be reconciled." } },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
     return NextResponse.json({
       ok: true,
-      message: "Subscription expiry was processed. Razorpay payment reconciliation was skipped because provider keys are not configured.",
+      message: "Subscription expiry and account closure reconciliation were processed. Razorpay payment reconciliation was skipped because provider keys are not configured.",
       payment_reconciliation: "not_configured",
       subscription_expiry: expiry.data,
+      deletion_reconciliation: deletionReconciliation,
     }, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -176,6 +188,7 @@ export async function GET(request: NextRequest) {
     expired: expiredCount,
     provider_errors: providerErrors,
     subscription_expiry: expiry.data,
+    deletion_reconciliation: deletionReconciliation,
     timestamp: new Date().toISOString(),
   }, { headers: { "Cache-Control": "no-store" } });
 }

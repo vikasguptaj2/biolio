@@ -59,25 +59,31 @@ async function DashboardSessionLayout({
   // a request exists so Next's Cache Components prerender never runs auth code.
   await connection();
   const {
+    authState,
+    inconsistentReason,
     user,
     profile,
     workspace,
+    resolvedWorkspace,
     membership,
     entitlements: sessionEntitlements,
     isSuspended,
     isAccessUnavailable,
-  } =
-    await getSessionContext();
+  } = await getSessionContext();
 
-  if (isSuspended) {
+  if (authState === "suspended" || authState === "workspace_unavailable" || isSuspended) {
+    const isClosed = resolvedWorkspace?.status === "closed_anonymized";
     return (
-      <div className="min-h-screen bg-[#211b29] text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl border border-red-500/30 bg-red-950/20 p-8 text-center space-y-4">
+      <main className="min-h-screen bg-[#211b29] text-white flex items-center justify-center p-6">
+        <section className="max-w-md w-full rounded-2xl border border-red-500/30 bg-red-950/20 p-8 text-center space-y-4">
           <ShieldAlert className="h-12 w-12 text-red-400 mx-auto" />
-          <h1 className="text-xl font-bold text-white">Account Suspended</h1>
+          <h1 className="text-xl font-bold text-white">
+            {isClosed ? "Account Closed" : "Account Suspended"}
+          </h1>
           <p className="text-xs text-[#b9aebb] leading-relaxed">
-            Your creator account has been suspended due to a moderation or policy action.
-            Please reach out to support@biolio.site if you believe this is in error.
+            {isClosed
+              ? "This creator workspace has been permanently closed and anonymized. Contact support@biolio.site for compliance records."
+              : "Your creator account or workspace has been suspended due to a moderation or policy action. Please reach out to support@biolio.site if you believe this is in error."}
           </p>
           <form action="/auth/signout" method="POST">
             <button
@@ -87,12 +93,12 @@ async function DashboardSessionLayout({
               <LogOut className="h-3.5 w-3.5" /> Sign out
             </button>
           </form>
-        </div>
-      </div>
+        </section>
+      </main>
     );
   }
 
-  if (isAccessUnavailable) {
+  if (authState === "service_unavailable" || isAccessUnavailable) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#f4efe7] px-6 text-[#211b29]">
         <section className="w-full max-w-md rounded-2xl border border-[#e7ded3] bg-[#fffdf8] p-8 text-center shadow-sm">
@@ -107,9 +113,36 @@ async function DashboardSessionLayout({
     );
   }
 
-  if (!user) redirect("/signin");
-  if (!user.email_confirmed_at) redirect("/signin?error=unverified");
-  if (!workspace) redirect("/onboarding");
+  if (authState === "inconsistent_state") {
+    const isAdminIdentity = inconsistentReason === "ADMIN_IDENTITY_CANNOT_BE_CREATOR";
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#f4efe7] px-6 text-[#211b29]">
+        <section className="w-full max-w-md rounded-2xl border border-[#e7ded3] bg-[#fffdf8] p-8 text-center shadow-sm space-y-4">
+          <ShieldAlert className="mx-auto h-10 w-10 text-[#f36b3f]" />
+          <h1 className="text-xl font-bold">
+            {isAdminIdentity ? "Administrator session isolated" : "Account setup needs attention"}
+          </h1>
+          <p className="text-sm text-[#7c727e] leading-relaxed">
+            {isAdminIdentity
+              ? "Platform administrator accounts cannot provision or manage creator workspaces. Sign out to continue with a creator account."
+              : `Your creator workspace state could not be resolved cleanly (${inconsistentReason || "ACCOUNT_STATE_INCONSISTENT"}). Contact support@biolio.site before making changes.`}
+          </p>
+          <form action="/auth/signout" method="POST">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] transition-all"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Sign out
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
+  if (authState === "anonymous" || !user) redirect("/signin");
+  if (authState === "unverified" || !user.email_confirmed_at) redirect("/signin?error=unverified");
+  if (authState === "active_no_workspace" || !workspace) redirect("/onboarding");
 
   const { liveHandle, profile: site } = await getDashboardPortfolio(workspace.id);
   const nav = [

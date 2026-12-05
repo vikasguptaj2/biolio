@@ -5,7 +5,14 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { resolveBioTemplate } from "@/lib/design-tokens";
 import { continuationPath } from "@/lib/creator-auth-flow";
+import { validatePasswordPolicy } from "@/lib/password-policy";
 import { createClient } from "@/lib/supabase/client";
+import { PasswordField } from "@/components/auth/password-field";
+import { PasswordRequirements } from "@/components/auth/password-requirements";
+import {
+  CREATOR_HANDLE_REGEX,
+  useHandleAvailability,
+} from "@/components/auth/use-handle-availability";
 import {
   Sparkles,
   ShieldCheck,
@@ -13,9 +20,19 @@ import {
   CheckCircle2,
   User,
   Mail,
-  Lock,
   Loader2,
 } from "lucide-react";
+
+function mapSignUpError(message: string | undefined): string {
+  const normalized = (message || "").toLowerCase();
+  if (normalized.includes("rate limit") || normalized.includes("too many")) {
+    return "Too many sign-up attempts right now. Please wait a few minutes and try again.";
+  }
+  if (normalized.includes("password")) {
+    return "Please choose a password that meets all security requirements.";
+  }
+  return "Could not create your Biolio account right now. Please verify your details and try again.";
+}
 
 function SignUpScreen() {
   const searchParams = useSearchParams();
@@ -24,26 +41,33 @@ function SignUpScreen() {
     .replace(/[^a-z0-9_-]/g, "");
 
   const [handleInput, setHandleInput] = useState(desiredHandle);
+  const { cleanHandle, status: handleStatus } = useHandleAvailability(
+    handleInput.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 30)
+  );
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
   const [googleLoading, setGoogleLoading] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendMsg, setResendMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const requestedTemplate = searchParams?.get("template");
   const onboardingParams = new URLSearchParams();
-  const cleanHandle = handleInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 30);
   if (cleanHandle) onboardingParams.set("handle", cleanHandle);
   if (requestedTemplate) onboardingParams.set("template", resolveBioTemplate(requestedTemplate).id);
   const onboardingPath = onboardingParams.size ? `/onboarding?${onboardingParams}` : "/onboarding";
+
   async function handleContinueWithGoogle(e: React.FormEvent) {
     e.preventDefault();
+    if (googleLoading || emailLoading) return;
     setGoogleLoading(true);
     setError(null);
     setSuccessMsg(null);
+    setResendMsg(null);
 
     try {
       const supabase = createClient();
@@ -72,29 +96,35 @@ function SignUpScreen() {
     }
   }
 
-  // 2. Email & Password Sign-Up
   async function handleEmailSignUp(e: React.FormEvent) {
     e.preventDefault();
-    setEmailLoading(true);
+    if (emailLoading || googleLoading) return;
     setError(null);
     setSuccessMsg(null);
+    setResendMsg(null);
 
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters long.");
-      setEmailLoading(false);
+    if (cleanHandle && !CREATOR_HANDLE_REGEX.test(cleanHandle)) {
+      setError("Desired handle must be 3–30 characters starting with a letter or number.");
       return;
     }
 
+    const policy = validatePasswordPolicy(password, { email: email.trim() });
+    if (!policy.valid) {
+      setError(policy.message || "Choose a stronger password.");
+      return;
+    }
+
+    setEmailLoading(true);
+
     try {
       const supabase = createClient();
-
       const { data, error: signUpErr } = await supabase.auth.signUp({
         email: email.trim(),
         password,
         options: {
           data: {
             full_name: fullName.trim() || undefined,
-            preferred_handle: cleanHandle || undefined,
+            preferred_handle: CREATOR_HANDLE_REGEX.test(cleanHandle) ? cleanHandle : undefined,
           },
           emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
             onboardingPath
@@ -103,26 +133,55 @@ function SignUpScreen() {
       });
 
       if (signUpErr) {
-        setError(signUpErr.message);
+        setError(mapSignUpError(signUpErr.message));
         setEmailLoading(false);
         return;
       }
 
-      // If session is immediately returned (e.g. email confirmations disabled)
       if (data?.session && data.user) {
         window.location.replace(continuationPath(onboardingPath));
-      } else {
-        // Confirmation email sent
-        setSuccessMsg(
-          `Verification email sent to ${email.trim()}! Please check your inbox and click the activation link to finish setting up your Biolio workspace.`
-        );
-        setEmailLoading(false);
+        return;
       }
+
+      // Guard against duplicate signup enumeration: empty `identities` happens on existing confirmed accounts.
+      const existingObfuscated =
+        data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0;
+      setSuccessMsg(
+        existingObfuscated
+          ? "Check your inbox — if this email is new to Biolio, an activation link is on the way. Already registered? Sign in with your password or reset it."
+          : `Verification email sent to ${email.trim()}. Click the activation link in your inbox to finish opening your Biolio workspace.`
+      );
+      setEmailLoading(false);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Failed to create Biolio account."
       );
       setEmailLoading(false);
+    }
+  }
+
+  async function handleResend() {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || resendLoading) return;
+    setResendLoading(true);
+    setError(null);
+    setResendMsg(null);
+    try {
+      const res = await fetch("/api/auth/resend-confirmation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, next: onboardingPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error?.message || "Could not resend confirmation right now.");
+      } else {
+        setResendMsg(data?.message || "Fresh verification email requested.");
+      }
+    } catch {
+      setError("Could not reach the confirmation service. Please try again.");
+    } finally {
+      setResendLoading(false);
     }
   }
 
@@ -142,7 +201,7 @@ function SignUpScreen() {
       <div className="mx-auto w-full max-w-md rounded-3xl border border-[#e5dcd1] bg-[#fffdf8] p-8 md:p-10 shadow-xl space-y-6">
         <div className="text-center">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-[#f36b3f]/10 border border-[#f36b3f]/25 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-[#d44d22] mb-3">
-            <Sparkles className="h-3.5 w-3.5" />
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
             Claim Your Creator Handle
           </div>
           <h1 className="font-display text-3xl font-extrabold text-[#211b29] tracking-tight mb-2">
@@ -154,23 +213,38 @@ function SignUpScreen() {
         </div>
 
         {error && (
-          <div className="rounded-xl border border-[#f5c2c7] bg-[#f8d7da] p-3.5 text-xs text-[#842029] flex items-start gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div role="alert" className="rounded-xl border border-[#f5c2c7] bg-[#f8d7da] p-3.5 text-xs text-[#842029] flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{error}</span>
           </div>
         )}
 
         {successMsg && (
-          <div className="rounded-xl border border-[#badbcc] bg-[#d1e7dd] p-4 text-xs text-[#0f5132] flex items-start gap-2.5">
-            <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5 text-[#0f5132]" />
-            <div>
-              <p className="font-bold mb-1">Check your inbox</p>
-              <p>{successMsg}</p>
+          <div role="status" className="rounded-xl border border-[#badbcc] bg-[#d1e7dd] p-4 text-xs text-[#0f5132] space-y-3">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5 text-[#0f5132]" aria-hidden="true" />
+              <div>
+                <p className="font-bold mb-1">Check your inbox</p>
+                <p>{successMsg}</p>
+              </div>
             </div>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#badbcc]">
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resendLoading}
+                className="font-bold underline disabled:opacity-50 cursor-pointer"
+              >
+                {resendLoading ? "Sending..." : "Resend confirmation email"}
+              </button>
+              <Link href="/signin" className="font-bold underline">
+                Go to sign in
+              </Link>
+            </div>
+            {resendMsg && <p className="text-[11px] font-semibold">{resendMsg}</p>}
           </div>
         )}
 
-        {/* 1. Google 1-Click OAuth */}
         <form onSubmit={handleContinueWithGoogle} className="space-y-3">
           <div>
             <label htmlFor="signup-handle" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
@@ -184,6 +258,7 @@ function SignUpScreen() {
                 id="signup-handle"
                 name="handle"
                 type="text"
+                maxLength={30}
                 value={handleInput}
                 onChange={(e) =>
                   setHandleInput(
@@ -194,6 +269,24 @@ function SignUpScreen() {
                 className="w-full bg-transparent text-sm font-bold text-[#211b29] focus:outline-none"
               />
             </div>
+            {handleStatus !== "idle" && (
+              <p
+                className={`mt-1.5 text-[11px] font-medium ${
+                  handleStatus === "available"
+                    ? "text-[#277a67]"
+                    : handleStatus === "checking" || handleStatus === "unavailable"
+                      ? "text-[#7c727e]"
+                      : "text-[#c45a3a]"
+                }`}
+              >
+                {handleStatus === "checking" && "Checking availability..."}
+                {handleStatus === "available" && `@${cleanHandle} is available — you can claim it in onboarding.`}
+                {handleStatus === "taken" && `@${cleanHandle} is already taken. You can pick another handle in onboarding.`}
+                {handleStatus === "reserved" && `@${cleanHandle} is a reserved address. Pick a different handle.`}
+                {handleStatus === "invalid" && "Use 3–30 characters starting with a letter or number (a–z, 0–9, _, -)."}
+                {handleStatus === "unavailable" && "Handle availability will be checked again during onboarding."}
+              </p>
+            )}
           </div>
 
           <button
@@ -211,7 +304,6 @@ function SignUpScreen() {
           </button>
         </form>
 
-        {/* Elegant Divider */}
         <div className="relative flex items-center justify-center">
           <div className="border-t border-[#e5dcd1] w-full" />
           <span className="bg-[#fffdf8] px-3 text-[11px] font-bold uppercase tracking-wider text-[#9e93a4]">
@@ -220,19 +312,19 @@ function SignUpScreen() {
           <div className="border-t border-[#e5dcd1] w-full" />
         </div>
 
-        {/* 2. Email & Password Sign Up Form */}
         <form onSubmit={handleEmailSignUp} className="space-y-3.5">
           <div>
             <label htmlFor="signup-full-name" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
               Full Name
             </label>
             <div className="relative flex items-center">
-              <User className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
+              <User className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#9e93a4]" aria-hidden="true" />
               <input
                 id="signup-full-name"
                 name="fullName"
                 type="text"
                 autoComplete="name"
+                maxLength={100}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Aria Jenkins"
@@ -246,7 +338,7 @@ function SignUpScreen() {
               Email Address
             </label>
             <div className="relative flex items-center">
-              <Mail className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
+              <Mail className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#9e93a4]" aria-hidden="true" />
               <input
                 id="signup-email"
                 name="email"
@@ -262,24 +354,18 @@ function SignUpScreen() {
           </div>
 
           <div>
-            <label htmlFor="signup-password" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
-              Password (min. 8 characters)
-            </label>
-            <div className="relative flex items-center">
-              <Lock className="absolute left-3.5 h-4 w-4 text-[#9e93a4]" />
-              <input
-                id="signup-password"
-                name="password"
-                type="password"
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full rounded-xl border border-[#e5dcd1] bg-[#fbf8f2] pl-10 pr-4 py-2.5 text-sm font-medium text-[#211b29] placeholder:text-[#9e93a4] focus:border-[#f36b3f] focus:outline-none"
-              />
-            </div>
+            <PasswordField
+              id="signup-password"
+              name="password"
+              label="Password"
+              value={password}
+              onChange={setPassword}
+              autoComplete="new-password"
+              minLength={8}
+              describedBy="signup-password-rules"
+              disabled={emailLoading || googleLoading}
+            />
+            <PasswordRequirements id="signup-password-rules" password={password} email={email} />
           </div>
 
           <button
@@ -289,7 +375,7 @@ function SignUpScreen() {
           >
             {emailLoading ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 <span>Creating Account...</span>
               </>
             ) : (
@@ -300,7 +386,7 @@ function SignUpScreen() {
 
         <div className="pt-4 border-t border-[#e5dcd1] flex items-center justify-between text-xs text-[#7c727e]">
           <span className="inline-flex items-center gap-1">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#277a67]" />
+            <ShieldCheck className="h-3.5 w-3.5 text-[#277a67]" aria-hidden="true" />
             Encrypted Supabase Auth
           </span>
           <Link

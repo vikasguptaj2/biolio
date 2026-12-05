@@ -10,8 +10,10 @@ import { createAdminClient } from "@/lib/supabase/admin";
  * DPDP DATA PORTABILITY EXPORT (`POST /api/account/export`)
  * Reference: SECURITY.md §10, ROUTES_AND_ACCESS.md §4
  *
- * Exports all creator personal data, bio content, blog entries, and automation configurations
- * in portable JSON format.
+ * Exports creator identity, workspace metadata, portfolio content, media asset
+ * descriptors, visitor inquiries (excluding internal rate-limit HMACs),
+ * automation rules, billing summaries, and privacy request records using explicit
+ * non-secret column projections and bounded query limits.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -22,6 +24,7 @@ export async function POST(request: NextRequest) {
 
     const [
       profileResult,
+      membershipsResult,
       bioProfileResult,
       linksResult,
       galleryResult,
@@ -32,29 +35,123 @@ export async function POST(request: NextRequest) {
       inquiriesResult,
       rulesResult,
       subscriptionsResult,
+      paymentsResult,
+      checkoutSessionsResult,
+      dataRequestsResult,
     ] = await Promise.all([
-      db.from("user_profiles").select("*").eq("id", ctx.userId).maybeSingle(),
-      db.from("bio_profiles").select("*").eq("workspace_id", ctx.workspaceId).maybeSingle(),
-      db.from("bio_links").select("*").eq("workspace_id", ctx.workspaceId),
-      db.from("bio_gallery_items").select("*").eq("workspace_id", ctx.workspaceId),
-      db.from("bio_collaborations").select("*").eq("workspace_id", ctx.workspaceId),
-      db.from("bio_blog_posts").select("*").eq("workspace_id", ctx.workspaceId),
+      db
+        .from("user_profiles")
+        .select("id, email, full_name, avatar_url, account_status, created_at, updated_at")
+        .eq("id", ctx.userId)
+        .maybeSingle(),
+      db
+        .from("workspace_members")
+        .select("workspace_id, role, status, created_at")
+        .eq("workspace_id", ctx.workspaceId)
+        .eq("user_id", ctx.userId)
+        .limit(10),
+      db
+        .from("bio_profiles")
+        .select(
+          "id, workspace_id, handle, display_name, tagline, short_bio, about_story, category, location, avatar_media_id, cover_media_id, template_id, theme_config, section_order, sections_visibility, creator_metrics, seo_title, seo_description, allow_indexing, is_published, published_at, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .maybeSingle(),
+      db
+        .from("bio_links")
+        .select(
+          "id, title, url, icon, link_type, platform, is_visible, is_featured, position, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("position", { ascending: true })
+        .limit(500),
+      db
+        .from("bio_gallery_items")
+        .select(
+          "id, title, caption, category, status, media_type, external_url, media_asset_id, is_featured, position, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("position", { ascending: true })
+        .limit(500),
+      db
+        .from("bio_collaborations")
+        .select(
+          "id, brand_name, category, collab_year, campaign_title, campaign_summary, case_study_url, logo_media_id, status, is_featured, position, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("position", { ascending: true })
+        .limit(500),
+      db
+        .from("bio_blog_posts")
+        .select(
+          "id, title, slug, category, excerpt, content_json, sanitized_html, cover_media_id, reading_time_minutes, seo_title, seo_description, status, published_at, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(500),
       db
         .from("bio_published_versions")
         .select("id, version_number, handle_at_publish, published_at, created_at")
-        .eq("workspace_id", ctx.workspaceId),
+        .eq("workspace_id", ctx.workspaceId)
+        .order("version_number", { ascending: false })
+        .limit(200),
       db
         .from("media_assets")
-        .select("id, purpose, resource_type, delivery_type, format, bytes, width, height, alt_text, lifecycle_state, created_at")
-        .eq("workspace_id", ctx.workspaceId),
-      db.from("bio_contact_submissions").select("*").eq("workspace_id", ctx.workspaceId),
-      db.from("automation_rules").select("*").eq("workspace_id", ctx.workspaceId),
-      db.from("subscriptions").select("*").eq("workspace_id", ctx.workspaceId),
+        .select(
+          "id, purpose, resource_type, delivery_type, format, bytes, width, height, alt_text, lifecycle_state, created_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(500),
+      db
+        .from("bio_contact_submissions")
+        .select(
+          "id, sender_name, sender_email, sender_company, inquiry_type, budget_range, message, status, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(500),
+      db
+        .from("automation_rules")
+        .select(
+          "id, name, match_mode, keywords, target_scope, is_enabled, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .limit(100),
+      db
+        .from("subscriptions")
+        .select(
+          "id, plan_id, module, billing_interval, status, current_period_start, current_period_end, cancel_at_period_end, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      db
+        .from("payments")
+        .select(
+          "id, subscription_id, currency, amount_minor, refunded_amount_minor, status, receipt_number, created_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(200),
+      db
+        .from("checkout_sessions")
+        .select("id, plan_id, status, amount_minor, currency, created_at, completed_at")
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(200),
+      db
+        .from("data_requests")
+        .select("id, request_type, status, requester_email, created_at, completed_at")
+        .eq("user_id", ctx.userId)
+        .order("created_at", { ascending: false })
+        .limit(50),
     ]);
 
     if (
       [
         profileResult,
+        membershipsResult,
         bioProfileResult,
         linksResult,
         galleryResult,
@@ -65,53 +162,53 @@ export async function POST(request: NextRequest) {
         inquiriesResult,
         rulesResult,
         subscriptionsResult,
+        paymentsResult,
+        checkoutSessionsResult,
+        dataRequestsResult,
       ].some((result) => result.error)
     ) {
       throw new Error("Could not generate DPDP data export.");
     }
 
     const profile = profileResult.data;
-    const bioProfile = bioProfileResult.data;
-    const links = linksResult.data;
-    const gallery = galleryResult.data;
-    const collaborations = collaborationsResult.data;
-    const blogPosts = blogPostsResult.data;
-    const publishedVersions = publishedVersionsResult.data;
-    const mediaAssets = mediaAssetsResult.data;
-    const inquiries = inquiriesResult.data;
-    const rules = rulesResult.data;
-    const subscriptions = subscriptionsResult.data;
 
     const exportBundle = {
-      export_version: "1.1",
+      export_version: "1.2",
       generated_at: new Date().toISOString(),
       creator: {
-        id: profile?.id,
-        email: profile?.email,
-        full_name: profile?.full_name,
-        created_at: profile?.created_at,
+        id: profile?.id ?? ctx.userId,
+        email: profile?.email ?? ctx.userEmail,
+        full_name: profile?.full_name ?? null,
+        avatar_url: profile?.avatar_url ?? null,
+        account_status: profile?.account_status ?? "active",
+        created_at: profile?.created_at ?? null,
+        updated_at: profile?.updated_at ?? null,
       },
       workspace: {
         id: ctx.workspaceId,
         slug: ctx.workspaceSlug,
         name: ctx.workspaceName,
+        memberships: membershipsResult.data || [],
       },
       bio_studio: {
-        profile: bioProfile,
-        links: links || [],
-        gallery: gallery || [],
-        collaborations: collaborations || [],
-        blog_posts: blogPosts || [],
-        published_versions: publishedVersions || [],
-        media_assets: mediaAssets || [],
-        inquiries: inquiries || [],
+        profile: bioProfileResult.data || null,
+        links: linksResult.data || [],
+        gallery: galleryResult.data || [],
+        collaborations: collaborationsResult.data || [],
+        blog_posts: blogPostsResult.data || [],
+        published_versions: publishedVersionsResult.data || [],
+        media_assets: mediaAssetsResult.data || [],
+        inquiries: inquiriesResult.data || [],
       },
       automation: {
-        rules: rules || [],
+        rules: rulesResult.data || [],
       },
       billing: {
-        subscriptions: subscriptions || [],
+        subscriptions: subscriptionsResult.data || [],
+        payments: paymentsResult.data || [],
+        checkout_sessions: checkoutSessionsResult.data || [],
       },
+      privacy_requests: dataRequestsResult.data || [],
     };
 
     return new NextResponse(JSON.stringify(exportBundle, null, 2), {
@@ -126,4 +223,3 @@ export async function POST(request: NextRequest) {
     return handleRouteError(error);
   }
 }
-

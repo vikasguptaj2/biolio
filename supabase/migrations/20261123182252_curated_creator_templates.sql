@@ -51,33 +51,49 @@ SET template_id = CASE
     updated_at = now()
 WHERE template_id NOT IN ('sunday-studio', 'tokyo-cyber', 'brutalist-raw');
 
-ALTER TABLE public.bio_profiles ADD CONSTRAINT bio_profiles_selectable_template
-  CHECK (template_id IN ('sunday-studio', 'tokyo-cyber', 'brutalist-raw'));
-
--- Existing clients can still call the original provisioning function for the
--- default design. This entry point commits the selected template with the claim.
-CREATE FUNCTION public.provision_bio_workspace(p_handle text, p_display_name text, p_creator_role text, p_template_id text)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY INVOKER
-SET search_path = ''
-AS $function$
-DECLARE
-  v_result jsonb;
+DO $compat$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.bio_templates WHERE id = p_template_id AND is_active) THEN
-    RETURN jsonb_build_object('ok', false, 'code', 'INVALID_TEMPLATE', 'message', 'Choose a supported website template.');
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conrelid = 'public.bio_profiles'::regclass
+      AND conname = 'bio_profiles_selectable_template'
+  ) THEN
+    ALTER TABLE public.bio_profiles ADD CONSTRAINT bio_profiles_selectable_template
+      CHECK (template_id IN ('sunday-studio', 'tokyo-cyber', 'brutalist-raw'));
   END IF;
 
-  v_result := public.provision_workspace_and_claim_handle(p_handle, p_display_name, p_creator_role, ARRAY['bio']::text[]);
-  IF (v_result->>'ok')::boolean IS DISTINCT FROM true THEN RETURN v_result; END IF;
+  -- `035_provision_template_and_public_projects.sql` sorts lexicographically
+  -- before this timestamped file in fresh CLI resets and already supplies the
+  -- hardened SECURITY DEFINER `provision_bio_workspace` overload.
+  IF to_regprocedure('public.provision_bio_workspace(text,text,text,text)') IS NULL THEN
+    EXECUTE $ddl$
+      CREATE FUNCTION public.provision_bio_workspace(p_handle text, p_display_name text, p_creator_role text, p_template_id text)
+      RETURNS jsonb
+      LANGUAGE plpgsql
+      SECURITY INVOKER
+      SET search_path = ''
+      AS $function$
+      DECLARE
+        v_result jsonb;
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM public.bio_templates WHERE id = p_template_id AND is_active) THEN
+          RETURN jsonb_build_object('ok', false, 'code', 'INVALID_TEMPLATE', 'message', 'Choose a supported website template.');
+        END IF;
 
-  UPDATE public.bio_profiles SET template_id = p_template_id
-  WHERE id = (v_result->>'bio_profile_id')::uuid AND workspace_id = (v_result->>'workspace_id')::uuid;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Could not assign the selected template to the new profile.'; END IF;
-  RETURN v_result;
+        v_result := public.provision_workspace_and_claim_handle(p_handle, p_display_name, p_creator_role, ARRAY['bio']::text[]);
+        IF (v_result->>'ok')::boolean IS DISTINCT FROM true THEN RETURN v_result; END IF;
+
+        UPDATE public.bio_profiles SET template_id = p_template_id
+        WHERE id = (v_result->>'bio_profile_id')::uuid AND workspace_id = (v_result->>'workspace_id')::uuid;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Could not assign the selected template to the new profile.'; END IF;
+        RETURN v_result;
+      END
+      $function$;
+
+      REVOKE ALL ON FUNCTION public.provision_bio_workspace(text,text,text,text) FROM PUBLIC, anon;
+      GRANT EXECUTE ON FUNCTION public.provision_bio_workspace(text,text,text,text) TO authenticated, service_role;
+    $ddl$;
+  END IF;
 END
-$function$;
-
-REVOKE ALL ON FUNCTION public.provision_bio_workspace(text,text,text,text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.provision_bio_workspace(text,text,text,text) TO authenticated, service_role;
+$compat$;

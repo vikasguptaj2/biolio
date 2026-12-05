@@ -3,7 +3,10 @@ import type { NextConfig } from "next";
 const isDevelopment = process.env.NODE_ENV !== "production";
 const LOCALHOST_HOST_PATTERN = "(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?";
 
-function buildContentSecurityPolicy(upgradeInsecure: boolean): string {
+function buildContentSecurityPolicy(upgradeInsecure: boolean, allowLocalSupabase = false): string {
+  const localSupabaseConnect = allowLocalSupabase
+    ? " http://127.0.0.1:54321 http://localhost:54321 ws://127.0.0.1:54321 ws://localhost:54321"
+    : "";
   return [
     "default-src 'self'",
     "base-uri 'self'",
@@ -15,7 +18,7 @@ function buildContentSecurityPolicy(upgradeInsecure: boolean): string {
     "img-src 'self' data: blob: https:",
     "media-src 'self' https:",
     "font-src 'self' data:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.razorpay.com https://api.cloudinary.com",
+    `connect-src 'self'${localSupabaseConnect} https://*.supabase.co wss://*.supabase.co https://api.razorpay.com https://api.cloudinary.com`,
     "frame-src 'self' https://checkout.razorpay.com https://www.youtube-nocookie.com https://player.vimeo.com https://drive.google.com",
     ...(upgradeInsecure ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
@@ -68,7 +71,7 @@ const nextConfig: NextConfig = {
             ...baseSecurityHeaders,
             {
               key: "Content-Security-Policy",
-              value: buildContentSecurityPolicy(false),
+              value: buildContentSecurityPolicy(false, true),
             },
           ],
         },
@@ -83,7 +86,7 @@ const nextConfig: NextConfig = {
           ...baseSecurityHeaders,
           {
             key: "Content-Security-Policy",
-            value: buildContentSecurityPolicy(false),
+            value: buildContentSecurityPolicy(false, true),
           },
         ],
       },

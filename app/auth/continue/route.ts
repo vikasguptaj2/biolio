@@ -9,11 +9,26 @@ export async function GET(request: NextRequest) {
   const retry = continuationPath(next);
   try {
     const ctx = await getSessionContext();
-    if (ctx.isAccessUnavailable) return authUnavailable(retry);
-    if (!ctx.user) return creatorRedirect("/signin?next=" + encodeURIComponent(next));
-    if (!ctx.user.email_confirmed_at) return creatorRedirect("/signin?error=unverified");
-    if (ctx.isSuspended) return creatorRedirect("/dashboard");
-    if (next === "/auth/reset-password" || next === "/reset-password") return creatorRedirect("/auth/reset-password");
+    if (ctx.authState === "service_unavailable" || ctx.isAccessUnavailable) {
+      return authUnavailable(retry);
+    }
+    if (ctx.authState === "anonymous" || !ctx.user) {
+      return creatorRedirect("/signin?next=" + encodeURIComponent(next));
+    }
+    if (ctx.authState === "unverified" || !ctx.user.email_confirmed_at) {
+      return creatorRedirect("/signin?error=unverified");
+    }
+    if (
+      ctx.authState === "suspended" ||
+      ctx.authState === "workspace_unavailable" ||
+      ctx.authState === "inconsistent_state" ||
+      ctx.isSuspended
+    ) {
+      return creatorRedirect("/dashboard");
+    }
+    if (next === "/auth/reset-password" || next === "/reset-password") {
+      return creatorRedirect("/auth/reset-password");
+    }
     return creatorRedirect(creatorDestination(next, Boolean(ctx.workspace)));
   } catch {
     return authUnavailable(retry);
