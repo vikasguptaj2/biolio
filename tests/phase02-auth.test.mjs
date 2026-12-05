@@ -294,7 +294,9 @@ test("AUTH-02, Settings, Export & Reconcile structural security invariants", () 
   assert.match(changeApiTs, /otherSessionsRevoked/);
   assert.match(changeApiTs, /consume_rate_limit/);
   const adminAuthTs = readRel("lib/admin-auth.ts");
-  assert.match(adminAuthTs, /signOut\(\{\s*scope:\s*"local"\s*\}\)/);
+  assert.doesNotMatch(adminAuthTs, /signInWithPassword/);
+  const changeAuthRouteTs = readRel("app/api/auth/password/change/route.ts");
+  assert.match(changeAuthRouteTs, /signOut\(\{\s*scope:\s*"local"\s*\}\)/);
   const deleteApiTs = readRel("app/api/account/delete/route.ts");
   assert.match(deleteApiTs, /claimAccountDeletionLeaseWithDb/);
   assert.match(deleteApiTs, /updateAccountDeletionProgressWithDb/);
@@ -576,5 +578,144 @@ test("DPDP account export column projections match database.types.ts schema pari
         `Export query column "${tableName}.${col}" does not exist in database.types.ts Row definition`
       );
     }
+  }
+});
+
+test("Admin scrypt hash survives Next.js @next/env loading when $-escaped, and fails closed otherwise", async () => {
+  const os = await import("node:os");
+  const { createRequire } = await import("node:module");
+  const {
+    createScryptPasswordHash,
+    escapeDollarsForNextDotenv,
+    formatAdminPasswordHashForDotenv,
+    verifyAdminCredentialsFromEnv,
+  } = await import("../lib/admin-credentials.ts");
+
+  const req = createRequire(import.meta.url);
+  const nextPkgDir = path.dirname(req.resolve("next/package.json"));
+  const nextEnvPath = req.resolve("@next/env", { paths: [nextPkgDir] });
+  const { loadEnvConfig, resetEnv, updateInitialEnv } = req(nextEnvPath);
+
+  const syntheticEmail = "founder-test@example.invalid";
+  const syntheticPassword = "FounderOnly!2026#SafePass";
+  const rawHash = createScryptPasswordHash(syntheticPassword);
+  const dotenvLine = formatAdminPasswordHashForDotenv(rawHash);
+
+  assert.match(dotenvLine, /^ADMIN_PASSWORD_HASH="scrypt\\\$16384\\\$8\\\$1\\\$/);
+
+  // 1. Raw process environment verification (e.g., Vercel host env without dotenv file)
+  assert.deepEqual(
+    verifyAdminCredentialsFromEnv(
+      { ADMIN_EMAIL: syntheticEmail, ADMIN_PASSWORD_HASH: rawHash },
+      syntheticEmail,
+      syntheticPassword
+    ),
+    { ok: true, configured: true }
+  );
+  assert.deepEqual(
+    verifyAdminCredentialsFromEnv(
+      { ADMIN_EMAIL: syntheticEmail, ADMIN_PASSWORD_HASH: rawHash },
+      syntheticEmail,
+      "WrongPassword!123"
+    ),
+    { ok: false, configured: true }
+  );
+
+  // 2. Missing / malformed configuration always fails closed
+  for (const badEnv of [
+    {},
+    { ADMIN_EMAIL: syntheticEmail, ADMIN_PASSWORD_HASH: "" },
+    { ADMIN_EMAIL: syntheticEmail, ADMIN_PASSWORD_HASH: "scrypt" },
+    { ADMIN_EMAIL: "", ADMIN_PASSWORD_HASH: rawHash },
+    { ADMIN_EMAIL: syntheticEmail, ADMIN_PASSWORD_HASH: "scrypt$1024$8$1$00$00" },
+  ]) {
+    assert.deepEqual(
+      verifyAdminCredentialsFromEnv(badEnv, syntheticEmail, syntheticPassword),
+      { ok: false, configured: false }
+    );
+  }
+
+  // 3. Real Next.js 16 @next/env loadEnvConfig tests on an isolated temp directory
+  const savedKeys = [
+    "ADMIN_EMAIL",
+    "ADMIN_PASSWORD_HASH",
+    "__NEXT_PROCESSED_ENV",
+  ];
+  const prevEnv = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "biolio-next-env-"));
+
+  try {
+    // 3a. Escaped $-signs in .env.local survive @next/env expansion
+    delete process.env.ADMIN_EMAIL;
+    delete process.env.ADMIN_PASSWORD_HASH;
+    delete process.env.__NEXT_PROCESSED_ENV;
+    fs.writeFileSync(
+      path.join(tmpDir, ".env.local"),
+      `ADMIN_EMAIL="${syntheticEmail}"\n${dotenvLine}\n`,
+      "utf8"
+    );
+    const escapedLoaded = loadEnvConfig(tmpDir, true, { info() {}, warn() {}, error() {} }, true);
+    assert.equal(escapedLoaded.combinedEnv.ADMIN_PASSWORD_HASH, rawHash);
+    assert.deepEqual(
+      verifyAdminCredentialsFromEnv(escapedLoaded.combinedEnv, syntheticEmail, syntheticPassword),
+      { ok: true, configured: true }
+    );
+
+    // 3b. Unescaped $-signs in .env.local collapse under @next/env and fail closed
+    delete process.env.ADMIN_EMAIL;
+    delete process.env.ADMIN_PASSWORD_HASH;
+    delete process.env.__NEXT_PROCESSED_ENV;
+    fs.writeFileSync(
+      path.join(tmpDir, ".env.local"),
+      `ADMIN_EMAIL="${syntheticEmail}"\nADMIN_PASSWORD_HASH="${rawHash}"\n`,
+      "utf8"
+    );
+    const unescapedLoaded = loadEnvConfig(tmpDir, true, { info() {}, warn() {}, error() {} }, true);
+    assert.notEqual(unescapedLoaded.combinedEnv.ADMIN_PASSWORD_HASH, rawHash);
+    assert.equal(unescapedLoaded.combinedEnv.ADMIN_PASSWORD_HASH.startsWith("scrypt$"), false);
+    assert.match(unescapedLoaded.combinedEnv.ADMIN_PASSWORD_HASH, /^scrypt6384/);
+    assert.deepEqual(
+      verifyAdminCredentialsFromEnv(unescapedLoaded.combinedEnv, syntheticEmail, syntheticPassword),
+      { ok: false, configured: false }
+    );
+
+    // 3c. Inherited isolated test credentials using escapeDollarsForNextDotenv survive when .env.local also defines ADMIN_PASSWORD_HASH
+    const isolatedEmail = "e2e-isolated@example.invalid";
+    const isolatedPass = "IsolatedE2E!2026#AdminPass";
+    const isolatedHash = createScryptPasswordHash(isolatedPass);
+    updateInitialEnv({
+      ADMIN_EMAIL: isolatedEmail,
+      ADMIN_PASSWORD_HASH: escapeDollarsForNextDotenv(isolatedHash),
+    });
+    process.env.ADMIN_EMAIL = isolatedEmail;
+    process.env.ADMIN_PASSWORD_HASH = escapeDollarsForNextDotenv(isolatedHash);
+    delete process.env.__NEXT_PROCESSED_ENV;
+    const overrideLoaded = loadEnvConfig(tmpDir, true, { info() {}, warn() {}, error() {} }, true);
+    assert.equal(overrideLoaded.combinedEnv.ADMIN_EMAIL, isolatedEmail);
+    assert.equal(overrideLoaded.combinedEnv.ADMIN_PASSWORD_HASH, isolatedHash);
+    assert.deepEqual(
+      verifyAdminCredentialsFromEnv(overrideLoaded.combinedEnv, isolatedEmail, isolatedPass),
+      { ok: true, configured: true }
+    );
+    assert.deepEqual(
+      verifyAdminCredentialsFromEnv(overrideLoaded.combinedEnv, syntheticEmail, syntheticPassword),
+      { ok: false, configured: true }
+    );
+
+    // 3d. .env.example documents escaped placeholder
+    const envExample = readRel(".env.example");
+    assert.match(envExample, /ADMIN_PASSWORD_HASH="scrypt\\\$/);
+  } finally {
+    updateInitialEnv({
+      ADMIN_EMAIL: prevEnv.ADMIN_EMAIL,
+      ADMIN_PASSWORD_HASH: prevEnv.ADMIN_PASSWORD_HASH,
+      __NEXT_PROCESSED_ENV: prevEnv.__NEXT_PROCESSED_ENV,
+    });
+    resetEnv();
+    for (const k of savedKeys) {
+      if (prevEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = prevEnv[k];
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

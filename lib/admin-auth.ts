@@ -3,10 +3,14 @@ import "server-only";
 import crypto from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { createClient } from "@supabase/supabase-js";
 import { getServerEnv } from "@/lib/server/config/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveClientIp } from "@/lib/server/http/client-ip";
+import {
+  constantTimeCompare,
+  createScryptPasswordHash,
+  verifyAdminCredentialsFromEnv,
+} from "@/lib/admin-credentials";
 
 export const ADMIN_COOKIE_NAME =
   process.env.NODE_ENV === "production"
@@ -47,70 +51,14 @@ export function sha256Hex(input: string): string {
   return crypto.createHash("sha256").update(input, "utf8").digest("hex");
 }
 
-export { resolveClientIp };
-
-export function constantTimeCompare(a: string, b: string): boolean {
-  const left = Buffer.from(a, "utf8");
-  const right = Buffer.from(b, "utf8");
-  if (left.length !== right.length) {
-    crypto.timingSafeEqual(left, left);
-    return false;
-  }
-  return crypto.timingSafeEqual(left, right);
-}
-
-function verifyScryptHash(password: string, formattedHash: string): boolean {
-  const parts = formattedHash.split("$");
-  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
-
-  const N = Number(parts[1]);
-  const r = Number(parts[2]);
-  const p = Number(parts[3]);
-  const salt = Buffer.from(parts[4], "hex");
-  const expected = Buffer.from(parts[5], "hex");
-  if (
-    !Number.isSafeInteger(N) || N < 8192 || N > 262144 || (N & (N - 1)) !== 0 ||
-    !Number.isSafeInteger(r) || r < 1 || r > 16 ||
-    !Number.isSafeInteger(p) || p < 1 || p > 4 ||
-    salt.length < 16 || expected.length !== 64
-  ) return false;
-
-  const derived = crypto.scryptSync(password, salt, expected.length, { N, r, p });
-  return crypto.timingSafeEqual(derived, expected);
-}
-
-export function createScryptPasswordHash(password: string): string {
-  const salt = crypto.randomBytes(16);
-  const derived = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
-  return `scrypt$16384$8$1$${salt.toString("hex")}$${derived.toString("hex")}`;
-}
+export { resolveClientIp, constantTimeCompare, createScryptPasswordHash };
 
 export function verifyAdminCredentials(
   inputEmail: string,
   inputPassword: string
 ): { ok: boolean; configured: boolean } {
   const env = getServerEnv();
-  const email = env.ADMIN_EMAIL;
-  const passwordHash = env.ADMIN_PASSWORD_HASH;
-  const configured = Boolean(email && passwordHash.startsWith("scrypt$"));
-
-  let passwordMatch = false;
-  try {
-    passwordMatch = configured
-      ? verifyScryptHash(inputPassword || "", passwordHash)
-      : verifyScryptHash(
-          inputPassword || "",
-          "scrypt$16384$8$1$62696f6c696f2d64756d6d792d73616c74$" + "00".repeat(64)
-        );
-  } catch {
-    passwordMatch = false;
-  }
-
-  const emailMatch = constantTimeCompare(
-    (inputEmail || "").trim().toLowerCase(),
-    email || "operator-not-configured"
-  );
-  return { ok: configured && emailMatch && passwordMatch, configured };
+  return verifyAdminCredentialsFromEnv(env, inputEmail, inputPassword);
 }
 
 function digestSessionToken(token: string, secret: string): string {
@@ -121,16 +69,6 @@ function requireSessionSecret(): string {
   const secret = getServerEnv().ADMIN_SESSION_SECRET;
   if (secret.length < 32) throw new Error("ADMIN_SESSION_SECRET must contain at least 32 characters.");
   return secret;
-}
-
-function getAuthClient() {
-  const env = getServerEnv();
-  if (!env.NEXT_PUBLIC_SUPABASE_URL || !env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-    throw new Error("Supabase Auth is not configured.");
-  }
-  return createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
 }
 
 async function resolveAdminIdentity(userId: string, roleId?: string) {
@@ -347,28 +285,14 @@ export async function requireAdminPagePermission(permission: string): Promise<Ad
 }
 
 export async function verifyAdminReauthentication(
-  userId: string,
+  _userId: string,
   email: string,
   password: string
 ): Promise<boolean> {
   const bootstrap = verifyAdminCredentials(email, password);
-  if (bootstrap.ok) return true;
-  // When scrypt operator credentials are configured, never fall back to stale Supabase Auth passwords.
-  if (bootstrap.configured) return false;
-  try {
-    const auth = getAuthClient();
-    const { data, error } = await auth.auth.signInWithPassword({ email, password });
-    const matched =
-      !error &&
-      data.user?.id === userId &&
-      data.user.email?.toLowerCase() === email.toLowerCase();
-    if (data?.session) {
-      await auth.auth.signOut({ scope: "local" }).catch(() => undefined);
-    }
-    return matched;
-  } catch {
-    return false;
-  }
+  // Fail closed: step-up relies solely on the configured founder scrypt credentials
+  // and never falls back to Supabase Auth passwords.
+  return bootstrap.configured && bootstrap.ok;
 }
 
 export async function updateAdminSessionStepUp(sessionId: string): Promise<void> {
@@ -390,16 +314,6 @@ export async function revokeAdminSession(sessionId: string): Promise<void> {
   if (error) throw new Error("Could not revoke administrator session.");
 }
 
-export async function authenticateSupabaseAdmin(email: string, password: string) {
-  const auth = getAuthClient();
-  const { data, error } = await auth.auth.signInWithPassword({ email, password });
-  if (data?.session) {
-    await auth.auth.signOut({ scope: "local" }).catch(() => undefined);
-  }
-  if (error || !data.user?.id || !data.user.email) return null;
-  return { userId: data.user.id, email: data.user.email.toLowerCase() };
-}
-
 export async function getAdminRoleForUser(userId: string) {
   const adminDb = createAdminClient();
   const { data, error } = await adminDb
@@ -411,8 +325,4 @@ export async function getAdminRoleForUser(userId: string) {
     .limit(2);
   if (error || !data || data.length !== 1) return null;
   return resolveAdminIdentity(userId, data[0].role_id);
-}
-
-export function getAdminAuthClient() {
-  return getAuthClient();
 }

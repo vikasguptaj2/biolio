@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   ADMIN_ABSOLUTE_TTL_MS,
   ADMIN_COOKIE_NAME,
-  authenticateSupabaseAdmin,
   getAdminRoleForUser,
   getVerifiedAdminSession,
   issueAdminSession,
@@ -145,21 +144,25 @@ export async function POST(request: NextRequest) {
   const emailHash = sha256Hex(email || "empty");
   let identity: { userId: string; email: string } | null = null;
   const bootstrap = verifyAdminCredentials(email, password);
-  if (bootstrap.ok) {
+  if (!bootstrap.configured) {
+    console.error("[admin/auth] founder credentials unconfigured or malformed", {
+      hasEmail: Boolean(env.ADMIN_EMAIL),
+      hashPrefixOk: env.ADMIN_PASSWORD_HASH.startsWith("scrypt$"),
+      hashParts: env.ADMIN_PASSWORD_HASH ? env.ADMIN_PASSWORD_HASH.split("$").length : 0,
+    });
+  } else if (bootstrap.ok) {
     try {
       const userId = await findOrCreateBootstrapIdentity(email);
       const { error } = await adminDb.rpc("admin_bootstrap_super_admin", { p_user_id: userId });
-    if (error) {
-      console.error("[admin/auth] bootstrap rpc failed", { pgCode: error.code || null });
-      throw new Error("Bootstrap admin identity could not be authorized.");
-    }
-    identity = { userId, email };
+      if (error) {
+        console.error("[admin/auth] bootstrap rpc failed", { pgCode: error.code || null });
+        throw new Error("Bootstrap admin identity could not be authorized.");
+      }
+      identity = { userId, email };
     } catch (err) {
       console.error("[admin/auth] bootstrap catch", { reason: err instanceof Error ? err.message : "unknown" });
       return NextResponse.json({ error: { code: "ADMIN_BOOTSTRAP_FAILED", message: "Bootstrap administrator authorization failed." } }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
-  } else if (!bootstrap.configured) {
-    identity = await authenticateSupabaseAdmin(email, password);
   }
 
   const role = identity ? await getAdminRoleForUser(identity.userId) : null;

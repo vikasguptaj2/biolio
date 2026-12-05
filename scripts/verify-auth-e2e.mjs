@@ -196,6 +196,22 @@ async function run() {
     await page.waitForSelector('nav[aria-label="Creator navigation"]');
     assert.equal(await page.locator('a[href*="/admin"]').count(), 0, "Creator dashboard must not expose /admin links");
 
+    // Creator session must be denied administrator pages and step-up APIs.
+    await page.goto(`${appUrl}/admin`, { waitUntil: "networkidle" });
+    await page.waitForURL((url) => url.pathname === "/admin/login", { timeout: 20000 });
+    const creatorStepUpAttempt = await page.evaluate(async () => {
+      const res = await fetch("/api/admin/step-up", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: "NotAnAdminPassword!1" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      return { status: res.status, code: json?.error?.code || "" };
+    });
+    assert.equal(creatorStepUpAttempt.status, 401);
+    assert.equal(creatorStepUpAttempt.code, "ADMIN_UNAUTHENTICATED");
+    await page.goto(`${appUrl}/dashboard`, { waitUntil: "networkidle" });
+
     console.log("5. AUTH-02 separation & negative checks: direct /auth/reset-password, callback ?type=recovery spoofing, and API reset blocked while signed in...");
     await page.goto(`${appUrl}/auth/reset-password`, { waitUntil: "networkidle" });
     await page.waitForSelector("text=Use Account Settings while signed in", { timeout: 15000 });
@@ -600,10 +616,45 @@ async function run() {
       await adminPage.waitForURL((url) => url.pathname === "/admin", { timeout: 25000 });
       await adminPage.waitForSelector('h1:has-text("Platform overview")', { timeout: 20000 });
 
+      const adminDbCheck = createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL,
+        process.env.SUPABASE_SERVICE_ROLE_KEY,
+        { auth: { persistSession: false, autoRefreshToken: false } }
+      );
+      const { data: activeAdmins, error: activeAdminsErr } = await adminDbCheck
+        .from("admin_user_roles")
+        .select("user_id, role_id, is_active, mfa_enforced, revoked_at")
+        .eq("is_active", true)
+        .is("revoked_at", null);
+      assert.ifError(activeAdminsErr);
+      assert.equal(activeAdmins?.length, 1, `Expected exactly 1 active admin assignment, got ${activeAdmins?.length}`);
+      assert.equal(activeAdmins[0].role_id, "super_admin");
+      assert.equal(activeAdmins[0].mfa_enforced, false);
+
+      const { data: activeSessions, error: activeSessionsErr } = await adminDbCheck
+        .from("admin_sessions")
+        .select("id")
+        .eq("admin_user_id", activeAdmins[0].user_id)
+        .is("revoked_at", null);
+      assert.ifError(activeSessionsErr);
+      assert.ok((activeSessions?.length || 0) >= 1, "Expected at least 1 active admin_sessions row");
+
+      const issuedAdminCookies = (await adminContext.cookies()).filter(
+        (c) => c.name === "biolio_admin_session" || c.name === "__Host-biolio_admin"
+      );
+      assert.ok(issuedAdminCookies.length >= 1, "Admin auth cookie must be issued");
+
       await adminPage.click('button:has-text("Re-verify privileged access")');
       await adminPage.waitForSelector("#admin-step-up-title", { timeout: 15000 });
       await adminPage.fill('div[role="dialog"] input[type="password"]', "WrongStepUp!123");
-      await adminPage.click('div[role="dialog"] button:has-text("Verify")');
+      const [badStepUpRes] = await Promise.all([
+        adminPage.waitForResponse(
+          (res) => res.url().includes("/api/admin/step-up") && res.request().method() === "POST",
+          { timeout: 20000 }
+        ),
+        adminPage.click('div[role="dialog"] button:has-text("Verify")'),
+      ]);
+      assert.equal(badStepUpRes.status(), 401, `Expected invalid step-up 401, got ${badStepUpRes.status()}`);
       await adminPage.waitForSelector('div[role="dialog"] div[role="alert"]', { timeout: 15000 });
 
       await adminPage.fill('div[role="dialog"] input[type="password"]', process.env.E2E_ADMIN_PASSWORD);
@@ -626,6 +677,24 @@ async function run() {
       ]);
       assert.equal(signOutRes.status(), 200, `Expected DELETE /api/admin/auth 200, got ${signOutRes.status()}`);
       await adminPage.waitForURL((url) => url.pathname === "/admin/login", { timeout: 20000 });
+
+      // Revoked session cookie must no longer grant /admin or /api/admin/step-up access.
+      const revokedContext = await browser.newContext();
+      await revokedContext.addCookies(issuedAdminCookies);
+      const revokedPage = await revokedContext.newPage();
+      attachDiagnostics(revokedPage, runtimeErrors);
+      await revokedPage.goto(`${appUrl}/admin`, { waitUntil: "networkidle" });
+      await revokedPage.waitForURL((url) => url.pathname === "/admin/login", { timeout: 20000 });
+      const revokedStepUp = await revokedPage.evaluate(async () => {
+        const res = await fetch("/api/admin/step-up", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: "irrelevant" }),
+        });
+        return res.status;
+      });
+      assert.equal(revokedStepUp, 401, "Revoked admin session cookie must be denied step-up");
+      await revokedContext.close();
       await adminContext.close();
     } else {
       throw new Error("E2E_ADMIN_EMAIL and E2E_ADMIN_PASSWORD are required for full Admin E2E verification.");

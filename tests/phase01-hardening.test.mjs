@@ -410,7 +410,9 @@ test("Hardened purge cron, workspace ambiguity guard, contact flag check, and pr
 
   const adminAuthSrc = readRel("lib/admin-auth.ts");
   assert.match(adminAuthSrc, /export const ADMIN_STEP_UP_TTL_MS\s*=/);
-  assert.match(adminAuthSrc, /if \(bootstrap\.configured\) return false/);
+  assert.match(adminAuthSrc, /verifyAdminCredentialsFromEnv/);
+  assert.doesNotMatch(adminAuthSrc, /signInWithPassword/, "Single-founder admin auth must not fall back to Supabase Auth passwords");
+  assert.doesNotMatch(readRel("app/api/admin/auth/route.ts"), /authenticateSupabaseAdmin/);
 
   const adminHttpSrc = readRel("lib/server/admin/http.ts");
   assert.match(adminHttpSrc, /error instanceof RouteAccessError/);

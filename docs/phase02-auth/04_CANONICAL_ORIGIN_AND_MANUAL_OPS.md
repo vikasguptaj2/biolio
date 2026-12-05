@@ -26,6 +26,7 @@ Per founder decision, the canonical production origin for Biolio is apex **`http
    - `NEXT_PUBLIC_BASE_DOMAIN` = `biolio.site`
    - `CREATOR_AUTH_ORIGINS` = `https://biolio.site,https://www.biolio.site`
    - Keep `CRON_SECRET`, `ADMIN_SESSION_SECRET`, `TOKEN_ENCRYPTION_SECRET`, etc. set out-of-band without committing real secrets.
+   - **Administrator scrypt secret format (`ADMIN_PASSWORD_HASH`):** Generate hashes using `node scripts/admin-password-hash.mjs "<password>"`. In Vercel Dashboard or raw process environments, store the unescaped `scrypt$16384$8$1$<salt>$<hash>` string. In Next.js `.env.local` / `.env*` files (`@next/env` `dotenv-expand`), always escape literal dollar signs (`ADMIN_PASSWORD_HASH="scrypt\$16384\$8\$1\$<salt>\$<hash>"`); even single quotes expand `$` inside `@next/env`.
    - *(Leave Preview env without apex overrides so Vercel preview deployments continue resolving `VERCEL_URL`.)*
 3. **Redeploy Production** on Vercel after saving Environment Variables and Domains so `sitemap.xml`, `robots.txt`, canonical metadata, and auth emails reflect `https://biolio.site` instead of `*.vercel.app`.
 
