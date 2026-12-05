@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import {
   resumeStalledDeletionRequest,
   type AccountErasureDeps,
+  type ClaimDeletionLeaseResult,
   type DeletionRequestRecord,
 } from "@/lib/server/account/erase";
 
@@ -13,6 +14,56 @@ export interface DeletionReconciliationSummary {
   errors: number;
 }
 
+const VALID_LEASE_OUTCOMES = new Set(["claimed", "in_progress", "completed", "legal_hold"]);
+
+export async function claimAccountDeletionLeaseWithDb(
+  db: ReturnType<typeof createAdminClient>,
+  input: {
+    userId: string;
+    workspaceId: string;
+    requesterEmail: string;
+    leaseOwner: string;
+    leaseSeconds?: number;
+  }
+): Promise<ClaimDeletionLeaseResult> {
+  const { data, error } = await db.rpc("claim_or_create_account_deletion", {
+    p_user_id: input.userId,
+    p_workspace_id: input.workspaceId,
+    p_requester_email: input.requesterEmail,
+    p_lease_owner: input.leaseOwner,
+    p_lease_seconds: input.leaseSeconds ?? 60,
+  });
+
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Could not acquire account deletion workflow lease.");
+  }
+
+  const raw = data as Record<string, unknown>;
+  const outcome = typeof raw.outcome === "string" && VALID_LEASE_OUTCOMES.has(raw.outcome)
+    ? (raw.outcome as ClaimDeletionLeaseResult["outcome"])
+    : null;
+  const requestId = typeof raw.requestId === "string" ? raw.requestId : null;
+  const completionSummary =
+    typeof raw.completionSummary === "string" ? raw.completionSummary : null;
+
+  if (!outcome || !requestId) {
+    throw new Error("Invalid account deletion workflow lease response.");
+  }
+
+  return { outcome, requestId, completionSummary };
+}
+
+export async function releaseAccountDeletionLeaseWithDb(
+  db: ReturnType<typeof createAdminClient>,
+  requestId: string,
+  leaseOwner: string
+): Promise<void> {
+  await db.rpc("release_account_deletion_lease", {
+    p_request_id: requestId,
+    p_lease_owner: leaseOwner,
+  });
+}
+
 export function createAdminErasureDeps(
   db: ReturnType<typeof createAdminClient>,
   signOutCurrentSession?: () => Promise<void>,
@@ -21,6 +72,12 @@ export function createAdminErasureDeps(
   return {
     async findLatestDeletionRequest() {
       return latestRecord ?? null;
+    },
+    async claimDeletionLease(input) {
+      return claimAccountDeletionLeaseWithDb(db, input);
+    },
+    async releaseDeletionLease(requestId, leaseOwner) {
+      await releaseAccountDeletionLeaseWithDb(db, requestId, leaseOwner);
     },
     async createProcessingDeletionRequest(entry) {
       const { data, error } = await db

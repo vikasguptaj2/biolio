@@ -3,6 +3,10 @@ import {
   executeAccountErasure,
   AccountErasureError,
 } from "@/lib/server/account/erase";
+import {
+  claimAccountDeletionLeaseWithDb,
+  releaseAccountDeletionLeaseWithDb,
+} from "@/lib/server/account/reconcile";
 import { readBoundedText } from "@/lib/server/http/bounded-body";
 import {
   verifySameOrigin,
@@ -103,6 +107,12 @@ export async function POST(request: NextRequest) {
       {
         async findLatestDeletionRequest() {
           return latestRequest || null;
+        },
+        async claimDeletionLease(entry) {
+          return claimAccountDeletionLeaseWithDb(db, entry);
+        },
+        async releaseDeletionLease(requestId, leaseOwner) {
+          await releaseAccountDeletionLeaseWithDb(db, requestId, leaseOwner);
         },
         async createProcessingDeletionRequest(entry) {
           const { data, error } = await db
@@ -275,7 +285,10 @@ export async function POST(request: NextRequest) {
           }
         },
         async signOutGlobal() {
-          await supabase.auth.signOut({ scope: "global" });
+          const { error: signOutError } = await supabase.auth.signOut({ scope: "global" });
+          if (signOutError) {
+            console.warn("[account/delete] post-closure session signOut warning:", signOutError.message);
+          }
         },
       },
       {

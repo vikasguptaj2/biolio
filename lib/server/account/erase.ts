@@ -25,6 +25,14 @@ export interface ErasureProgressState {
   profileAnonymized: boolean;
   authDisabled: boolean;
   lastFailedStep?: string;
+  leaseOwner?: string;
+  leaseExpiresAt?: string;
+}
+
+export interface ClaimDeletionLeaseResult {
+  outcome: "claimed" | "in_progress" | "completed" | "legal_hold";
+  requestId: string;
+  completionSummary: string | null;
 }
 
 export interface AccountErasureInput {
@@ -34,6 +42,7 @@ export interface AccountErasureInput {
   workspaceSlug: string;
   actorRole: "owner";
   confirmSlug: string;
+  leaseOwner?: string;
   nowIso?: string;
 }
 
@@ -45,6 +54,14 @@ export interface AccountErasureDeps {
     requesterEmail: string;
     summary: string;
   }): Promise<string>;
+  claimDeletionLease?(input: {
+    userId: string;
+    workspaceId: string;
+    requesterEmail: string;
+    leaseOwner: string;
+    leaseSeconds?: number;
+  }): Promise<ClaimDeletionLeaseResult>;
+  releaseDeletionLease?(requestId: string, leaseOwner: string): Promise<void>;
   updateDeletionRequestSummary(requestId: string, summary: string): Promise<void>;
   markDeletionRequestCompleted(requestId: string, requesterEmail: string, summary: string, nowIso: string): Promise<void>;
   insertErasureAuditEvent(input: {
@@ -75,7 +92,7 @@ export interface AccountErasureResult {
 
 const PROGRESS_PREFIX = "biolio_erasure_state:";
 const FINAL_SUMMARY =
-  "Closed workspace; unpublished public portfolio; purged Instagram credentials; paused automation rules; anonymized profile and login identity; preserved required audit and financial records.";
+  "Closed workspace; unpublished and anonymized active bio profile; purged Instagram credentials; paused automation rules; anonymized profile and disabled login identity; retained statutory financial/audit records, immutable published snapshot history, and external media assets where applicable.";
 
 export function buildAnonymizedEmail(userId: string): string {
   return `deleted-${userId}@deleted.biolio.invalid`;
@@ -109,6 +126,8 @@ export function parseErasureProgress(summary: string | null): ErasureProgressSta
       profileAnonymized: raw.profileAnonymized === true,
       authDisabled: raw.authDisabled === true,
       ...(typeof raw.lastFailedStep === "string" ? { lastFailedStep: raw.lastFailedStep } : {}),
+      ...(typeof raw.leaseOwner === "string" ? { leaseOwner: raw.leaseOwner } : {}),
+      ...(typeof raw.leaseExpiresAt === "string" ? { leaseExpiresAt: raw.leaseExpiresAt } : {}),
     };
   } catch {
     return initial;
@@ -287,6 +306,8 @@ async function runRemainingErasureSteps(
   }
 
   // 8. Finalize DPDP request & clear active session
+  delete state.leaseOwner;
+  delete state.leaseExpiresAt;
   try {
     await deps.markDeletionRequestCompleted(requestId, anonymizedEmail, FINAL_SUMMARY, nowIso);
   } catch {
@@ -305,7 +326,7 @@ async function runRemainingErasureSteps(
     alreadyCompleted: false,
     dataRequestId: requestId,
     message:
-      "Your Biolio workspace has been closed, your public portfolio is unpublished, connected credentials have been purged, your profile and login have been anonymized and disabled, and required audit and financial records remain preserved.",
+      "Your Biolio workspace is closed, your active portfolio is unpublished and anonymized, integration credentials are purged, and your login identity is disabled. Statutory financial/audit records, published snapshots, and external media assets remain retained where applicable.",
     steps: state,
   };
 }
@@ -313,7 +334,8 @@ async function runRemainingErasureSteps(
 /**
  * Executes DPDP account closure & anonymization as an idempotent, resumable
  * workflow tracked via `data_requests`. Public bio visibility, credentials, and
- * workspace state are revoked cleanly; financial and audit history remain intact.
+ * workspace state are revoked cleanly; statutory audit/financial records and
+ * external media/snapshot history remain retained where applicable.
  */
 export async function executeAccountErasure(
   deps: AccountErasureDeps,
@@ -330,62 +352,124 @@ export async function executeAccountErasure(
 
   const nowIso = input.nowIso || new Date().toISOString();
   const anonymizedEmail = buildAnonymizedEmail(input.userId);
-  const existingRequest = await deps.findLatestDeletionRequest(input.userId, input.workspaceId);
+  let requestId: string;
+  let state: ErasureProgressState;
+  const leaseOwner =
+    input.leaseOwner || `erase:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
 
-  if (existingRequest?.status === "legal_hold") {
-    throw new AccountErasureError(
-      409,
-      "LEGAL_HOLD",
-      "Account closure is temporarily paused due to an active compliance legal hold."
-    );
-  }
-
-  if (existingRequest?.status === "completed") {
-    await deps.signOutGlobal().catch(() => undefined);
-    return {
-      ok: true,
-      status: "closed_anonymized",
-      alreadyCompleted: true,
-      dataRequestId: existingRequest.id,
-      message:
-        "Your Biolio workspace is closed, your public portfolio is unpublished, credentials are purged, your profile and login are anonymized and disabled, and required audit and financial records are preserved.",
-      steps: {
-        version: 1,
-        auditLogged: true,
-        igRevoked: true,
-        rulesDisabled: true,
-        bioUnpublished: true,
-        workspaceClosed: true,
-        profileAnonymized: true,
-        authDisabled: true,
-      },
-    };
-  }
-
-  const state = parseErasureProgress(existingRequest?.completion_summary ?? null);
-  let requestId = existingRequest && ["pending_verification", "verified", "processing"].includes(existingRequest.status)
-    ? existingRequest.id
-    : null;
-
-  if (!requestId) {
-    requestId = await deps.createProcessingDeletionRequest({
+  if (deps.claimDeletionLease) {
+    const claimed = await deps.claimDeletionLease({
       userId: input.userId,
       workspaceId: input.workspaceId,
       requesterEmail: input.userEmail || anonymizedEmail,
-      summary: serializeErasureProgress(state),
+      leaseOwner,
+      leaseSeconds: 60,
     });
+
+    if (claimed.outcome === "legal_hold") {
+      throw new AccountErasureError(
+        409,
+        "LEGAL_HOLD",
+        "Account closure is temporarily paused due to an active compliance legal hold."
+      );
+    }
+    if (claimed.outcome === "in_progress") {
+      throw new AccountErasureError(
+        409,
+        "DELETION_IN_PROGRESS",
+        "Account closure is already running for this workspace. Wait a moment before refreshing."
+      );
+    }
+    if (claimed.outcome === "completed") {
+      await deps.signOutGlobal().catch(() => undefined);
+      return {
+        ok: true,
+        status: "closed_anonymized",
+        alreadyCompleted: true,
+        dataRequestId: claimed.requestId,
+        message:
+          "Your Biolio workspace is closed, your active portfolio is unpublished and anonymized, credentials are purged, and your login identity is disabled.",
+        steps: {
+          version: 1,
+          auditLogged: true,
+          igRevoked: true,
+          rulesDisabled: true,
+          bioUnpublished: true,
+          workspaceClosed: true,
+          profileAnonymized: true,
+          authDisabled: true,
+        },
+      };
+    }
+
+    requestId = claimed.requestId;
+    state = parseErasureProgress(claimed.completionSummary);
+  } else {
+    const existingRequest = await deps.findLatestDeletionRequest(input.userId, input.workspaceId);
+
+    if (existingRequest?.status === "legal_hold") {
+      throw new AccountErasureError(
+        409,
+        "LEGAL_HOLD",
+        "Account closure is temporarily paused due to an active compliance legal hold."
+      );
+    }
+
+    if (existingRequest?.status === "completed") {
+      await deps.signOutGlobal().catch(() => undefined);
+      return {
+        ok: true,
+        status: "closed_anonymized",
+        alreadyCompleted: true,
+        dataRequestId: existingRequest.id,
+        message:
+          "Your Biolio workspace is closed, your active portfolio is unpublished and anonymized, credentials are purged, and your login identity is disabled.",
+        steps: {
+          version: 1,
+          auditLogged: true,
+          igRevoked: true,
+          rulesDisabled: true,
+          bioUnpublished: true,
+          workspaceClosed: true,
+          profileAnonymized: true,
+          authDisabled: true,
+        },
+      };
+    }
+
+    state = parseErasureProgress(existingRequest?.completion_summary ?? null);
+    const activeId =
+      existingRequest &&
+      ["pending_verification", "verified", "processing"].includes(existingRequest.status)
+        ? existingRequest.id
+        : null;
+
+    requestId =
+      activeId ||
+      (await deps.createProcessingDeletionRequest({
+        userId: input.userId,
+        workspaceId: input.workspaceId,
+        requesterEmail: input.userEmail || anonymizedEmail,
+        summary: serializeErasureProgress(state),
+      }));
   }
 
-  return runRemainingErasureSteps(deps, {
-    requestId,
-    userId: input.userId,
-    userEmail: input.userEmail,
-    workspaceId: input.workspaceId,
-    actorRole: input.actorRole,
-    anonymizedEmail,
-    nowIso,
-    state,
-  });
+  try {
+    return await runRemainingErasureSteps(deps, {
+      requestId,
+      userId: input.userId,
+      userEmail: input.userEmail,
+      workspaceId: input.workspaceId,
+      actorRole: input.actorRole,
+      anonymizedEmail,
+      nowIso,
+      state,
+    });
+  } finally {
+    if (deps.releaseDeletionLease) {
+      await deps.releaseDeletionLease(requestId, leaseOwner).catch(() => undefined);
+    }
+  }
 }
 
 /**
@@ -402,11 +486,12 @@ export async function resumeStalledDeletionRequest(
     workspaceId: string;
     existingStatus: string;
     existingSummary: string | null;
+    leaseOwner?: string;
     nowIso?: string;
   }
 ): Promise<AccountErasureResult | null> {
   if (input.existingStatus !== "processing") return null;
-  const state = parseErasureProgress(input.existingSummary);
+  let state = parseErasureProgress(input.existingSummary);
   const startedIrreversibleWork =
     state.auditLogged ||
     state.igRevoked ||
@@ -417,14 +502,37 @@ export async function resumeStalledDeletionRequest(
     state.authDisabled;
   if (!startedIrreversibleWork) return null;
 
-  return runRemainingErasureSteps(deps, {
-    requestId: input.requestId,
-    userId: input.userId,
-    userEmail: input.userEmail,
-    workspaceId: input.workspaceId,
-    actorRole: "owner",
-    anonymizedEmail: buildAnonymizedEmail(input.userId),
-    nowIso: input.nowIso || new Date().toISOString(),
-    state,
-  });
+  const leaseOwner =
+    input.leaseOwner || `reconcile:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+
+  if (deps.claimDeletionLease) {
+    const claimed = await deps.claimDeletionLease({
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      requesterEmail: input.userEmail || buildAnonymizedEmail(input.userId),
+      leaseOwner,
+      leaseSeconds: 60,
+    });
+    if (claimed.outcome !== "claimed" || claimed.requestId !== input.requestId) {
+      return null;
+    }
+    state = parseErasureProgress(claimed.completionSummary);
+  }
+
+  try {
+    return await runRemainingErasureSteps(deps, {
+      requestId: input.requestId,
+      userId: input.userId,
+      userEmail: input.userEmail,
+      workspaceId: input.workspaceId,
+      actorRole: "owner",
+      anonymizedEmail: buildAnonymizedEmail(input.userId),
+      nowIso: input.nowIso || new Date().toISOString(),
+      state,
+    });
+  } finally {
+    if (deps.releaseDeletionLease) {
+      await deps.releaseDeletionLease(input.requestId, leaseOwner).catch(() => undefined);
+    }
+  }
 }

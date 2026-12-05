@@ -148,25 +148,31 @@ export async function POST(request: NextRequest) {
         .limit(50),
     ]);
 
-    if (
-      [
-        profileResult,
-        membershipsResult,
-        bioProfileResult,
-        linksResult,
-        galleryResult,
-        collaborationsResult,
-        blogPostsResult,
-        publishedVersionsResult,
-        mediaAssetsResult,
-        inquiriesResult,
-        rulesResult,
-        subscriptionsResult,
-        paymentsResult,
-        checkoutSessionsResult,
-        dataRequestsResult,
-      ].some((result) => result.error)
-    ) {
+    const exportQueries = [
+      ["user_profiles", profileResult],
+      ["workspace_members", membershipsResult],
+      ["bio_profiles", bioProfileResult],
+      ["bio_links", linksResult],
+      ["bio_gallery_items", galleryResult],
+      ["bio_collaborations", collaborationsResult],
+      ["bio_blog_posts", blogPostsResult],
+      ["bio_published_versions", publishedVersionsResult],
+      ["media_assets", mediaAssetsResult],
+      ["bio_contact_submissions", inquiriesResult],
+      ["automation_rules", rulesResult],
+      ["subscriptions", subscriptionsResult],
+      ["payments", paymentsResult],
+      ["checkout_sessions", checkoutSessionsResult],
+      ["data_requests", dataRequestsResult],
+    ] as const;
+
+    const failedQuery = exportQueries.find(([, result]) => result.error);
+    if (failedQuery) {
+      const [tableName, result] = failedQuery;
+      console.error("[account/export] query failed", {
+        table: tableName,
+        code: result.error?.code,
+      });
       throw new Error("Could not generate DPDP data export.");
     }
 

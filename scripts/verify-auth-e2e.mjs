@@ -41,31 +41,52 @@ function findCachedChromiumExecutable() {
 
 async function fetchMailpitLink(mailpitUrl, recipientEmail, otpType) {
   const normalizedTarget = recipientEmail.toLowerCase();
+  const baseCandidates = Array.from(
+    new Set([
+      mailpitUrl,
+      mailpitUrl.replace("127.0.0.1", "localhost"),
+      "http://localhost:54324",
+      "http://127.0.0.1:54324",
+    ])
+  );
+  let lastError = null;
   for (let attempt = 0; attempt < 30; attempt += 1) {
-    const res = await fetch(`${mailpitUrl}/api/v1/messages`);
-    if (res.ok) {
-      const payload = await res.json();
-      const messages = Array.isArray(payload?.messages) ? payload.messages : [];
-      for (const msg of messages) {
-        const toMatches = (msg.To || []).some(
-          (t) => String(t.Address || "").toLowerCase() === normalizedTarget
-        );
-        if (!toMatches || !msg.ID) continue;
-        const fullRes = await fetch(`${mailpitUrl}/api/v1/message/${msg.ID}`);
-        const fullMsg = await fullRes.json();
-        const body = `${fullMsg.HTML || ""}\n${fullMsg.Text || ""}`;
-        const matches = body.match(/https?:\/\/[^\s"'<>]+\/auth\/v1\/verify[^\s"'<>]+/gi) || [];
-        for (const rawHref of matches) {
-          const decoded = rawHref.replace(/&amp;/g, "&");
-          if (!otpType || decoded.includes(`type=${otpType}`)) {
-            return decoded;
+    for (const baseUrl of baseCandidates) {
+      try {
+        const res = await fetch(`${baseUrl}/api/v1/messages`);
+        if (!res.ok) continue;
+        const payload = await res.json();
+        const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+        for (const msg of messages) {
+          const toMatches = (msg.To || []).some(
+            (t) => String(t.Address || "").toLowerCase() === normalizedTarget
+          );
+          if (!toMatches || !msg.ID) continue;
+          const fullRes = await fetch(`${baseUrl}/api/v1/message/${msg.ID}`);
+          if (!fullRes.ok) continue;
+          const fullMsg = await fullRes.json();
+          const body = `${fullMsg.HTML || ""}\n${fullMsg.Text || ""}`;
+          const matches = body.match(/https?:\/\/[^\s"'<>]+\/auth\/v1\/verify[^\s"'<>]+/gi) || [];
+          for (const rawHref of matches) {
+            const decoded = rawHref.replace(/&amp;/g, "&");
+            if (!otpType || decoded.includes(`type=${otpType}`)) {
+              return decoded;
+            }
           }
         }
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
       }
     }
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 500));
   }
-  throw new Error(`Timed out waiting in Mailpit for email to ${recipientEmail} (type=${otpType || "any"})`);
+  throw new Error(
+    `Timed out waiting in Mailpit for email to ${recipientEmail} (type=${otpType || "any"})${
+      lastError ? `: ${lastError.message}` : ""
+    }`
+  );
 }
 
 function attachDiagnostics(page, runtimeErrors) {
@@ -174,10 +195,41 @@ async function run() {
     await page.waitForSelector('nav[aria-label="Creator navigation"]');
     assert.equal(await page.locator('a[href*="/admin"]').count(), 0, "Creator dashboard must not expose /admin links");
 
-    console.log("5. AUTH-02 separation: direct /auth/reset-password blocked while signed in...");
+    console.log("5. AUTH-02 separation & negative checks: direct /auth/reset-password, callback ?type=recovery spoofing, and API reset blocked while signed in...");
     await page.goto(`${appUrl}/auth/reset-password`, { waitUntil: "networkidle" });
     await page.waitForSelector("text=Use Account Settings while signed in", { timeout: 15000 });
     assert.equal(await page.locator("#reset-new-password").count(), 0, "Direct /auth/reset-password must not show reset form");
+
+    await page.goto(`${appUrl}/auth/callback?type=recovery&next=%2Fauth%2Freset-password`, { waitUntil: "networkidle" });
+    assert.equal(page.url().includes("/auth/reset-password"), false, "Query ?type=recovery without verified flow must not enter reset-password");
+
+    const signedInResetStatus = await page.evaluate(async (targetPassword) => {
+      const res = await fetch("/api/auth/password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: targetPassword, confirmPassword: targetPassword }),
+      });
+      const json = await res.json().catch(() => ({}));
+      return { status: res.status, code: json?.error?.code || "" };
+    }, passwordRecovered);
+    assert.equal(signedInResetStatus.status, 403);
+    assert.equal(signedInResetStatus.code, "RECOVERY_SESSION_REQUIRED");
+
+    console.log("5b. Duplicate handle rejection on /signup & /api/bio/handle/check...");
+    const checkTaken = await page.evaluate(async (takenHandle) => {
+      const res = await fetch("/api/bio/handle/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ handle: takenHandle }),
+      });
+      return res.json();
+    }, creatorHandle);
+    assert.equal(checkTaken.status, "taken", `Expected claimed handle ${creatorHandle} to report taken`);
+
+    await page.goto(`${appUrl}/signup`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#signup-handle");
+    await page.fill("#signup-handle", creatorHandle);
+    await page.waitForSelector("text=is already taken", { timeout: 20000 });
 
     console.log("6. Authenticated password change requires current password in /dashboard/settings...");
     await page.goto(`${appUrl}/dashboard/settings`, { waitUntil: "networkidle" });
@@ -223,11 +275,97 @@ async function run() {
     await page.waitForLoadState("networkidle");
     await page.waitForSelector("#reset-new-password", { timeout: 20000 });
 
+    // Cross-session recovery cookie injection into context2 (same user, different session) MUST fail closed!
+    const recoveryCookies = await context.cookies();
+    const validRecoveryCookie = recoveryCookies.find(
+      (c) => c.name === "biolio_pw_recovery" || c.name === "__Host-biolio_pw_recovery"
+    );
+    assert.ok(validRecoveryCookie, "Verified recovery callback must issue recovery verification cookie");
+
+    await context2.addCookies([
+      {
+        name: validRecoveryCookie.name,
+        value: validRecoveryCookie.value,
+        url: appUrl,
+        httpOnly: true,
+        sameSite: validRecoveryCookie.sameSite || "Strict",
+      },
+    ]);
+    await page2.goto(`${appUrl}/auth/reset-password`, { waitUntil: "networkidle" });
+    await page2.waitForSelector("text=Use Account Settings while signed in", { timeout: 15000 });
+    assert.equal(await page2.locator("#reset-new-password").count(), 0, "Cross-session recovery cookie must be rejected on SSR");
+    const crossSessionReset = await page2.evaluate(async (targetPassword) => {
+      const res = await fetch("/api/auth/password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: targetPassword, confirmPassword: targetPassword }),
+      });
+      const json = await res.json().catch(() => ({}));
+      return { status: res.status, code: json?.error?.code || "" };
+    }, passwordRecovered);
+    assert.equal(crossSessionReset.status, 403);
+    assert.equal(crossSessionReset.code, "RECOVERY_SESSION_REQUIRED");
+
+    // Invalid / tampered recovery marker cookie MUST also fail closed with 403.
+    await context2.addCookies([
+      {
+        name: validRecoveryCookie.name,
+        value: "dGFtcGVyZWQ.aW52YWxpZHNpZw",
+        url: appUrl,
+        httpOnly: true,
+        sameSite: validRecoveryCookie.sameSite || "Lax",
+      },
+    ]);
+    const tamperedCookieReset = await page2.evaluate(async (targetPassword) => {
+      const res = await fetch("/api/auth/password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: targetPassword, confirmPassword: targetPassword }),
+      });
+      const json = await res.json().catch(() => ({}));
+      return { status: res.status, code: json?.error?.code || "" };
+    }, passwordRecovered);
+    assert.equal(tamperedCookieReset.status, 403);
+    assert.equal(tamperedCookieReset.code, "RECOVERY_SESSION_REQUIRED");
+
     await page.fill("#reset-new-password", passwordRecovered);
     await page.fill("#reset-confirm-password", passwordRecovered);
     await page.click('button:has-text("Save New Password")');
     await page.waitForSelector("text=Password updated successfully", { timeout: 20000 });
     await page.waitForURL((url) => url.pathname.startsWith("/dashboard"), { timeout: 25000 });
+
+    // Replaying the consumed recovery cookie in the SAME session MUST fail with RECOVERY_ALREADY_USED.
+    await context.addCookies([
+      {
+        name: validRecoveryCookie.name,
+        value: validRecoveryCookie.value,
+        url: appUrl,
+        httpOnly: true,
+        sameSite: validRecoveryCookie.sameSite || "Strict",
+      },
+    ]);
+    const replayAttempt = await page.evaluate(async (targetPassword) => {
+      const res = await fetch("/api/auth/password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: targetPassword, confirmPassword: targetPassword }),
+      });
+      const json = await res.json().catch(() => ({}));
+      return { status: res.status, code: json?.error?.code || "" };
+    }, `${passwordRecovered}2`);
+    assert.equal(replayAttempt.status, 403);
+    assert.ok(
+      ["RECOVERY_ALREADY_USED", "RECOVERY_SESSION_REQUIRED"].includes(replayAttempt.code),
+      `Expected replay rejection code, got ${replayAttempt.code}`
+    );
+
+    // Reusing the already-consumed Mailpit recovery OTP URL in an anonymous context MUST NOT open reset-password.
+    const expiredLinkContext = await browser.newContext();
+    const expiredLinkPage = await expiredLinkContext.newPage();
+    attachDiagnostics(expiredLinkPage, runtimeErrors);
+    await expiredLinkPage.goto(recoveryLink, { waitUntil: "networkidle" });
+    assert.equal(expiredLinkPage.url().includes("/auth/reset-password"), false, "Consumed recovery link must not re-grant reset access");
+    await expiredLinkContext.close();
 
     // Second browser context must now be rejected cleanly on protected reload.
     await page2.goto(`${appUrl}/dashboard`, { waitUntil: "networkidle" });
@@ -261,7 +399,48 @@ async function run() {
     await page.click('button:has-text("Sign In with Password")');
     await page.waitForSelector("text=Incorrect email or password", { timeout: 15000 });
 
-    console.log("9. Verify zero unexpected runtime/console/5xx errors...");
+    if (process.env.E2E_ADMIN_EMAIL && process.env.E2E_ADMIN_PASSWORD) {
+      console.log("9. Single-admin /admin/login, step-up re-verification, and sign-out...");
+      const adminContext = await browser.newContext();
+      const adminPage = await adminContext.newPage();
+      adminPage.setDefaultTimeout(45000);
+      adminPage.setDefaultNavigationTimeout(60000);
+      attachDiagnostics(adminPage, runtimeErrors);
+
+      await adminPage.goto(`${appUrl}/admin/login`, { waitUntil: "networkidle" });
+      await adminPage.waitForSelector("#admin-email");
+      await adminPage.fill("#admin-email", process.env.E2E_ADMIN_EMAIL);
+      await adminPage.fill("#admin-password", "WrongAdminPassword!123");
+      await adminPage.click('button:has-text("Authenticate Operator Session")');
+      await adminPage.waitForSelector('div[role="alert"]', { timeout: 15000 });
+
+      await adminPage.fill("#admin-password", process.env.E2E_ADMIN_PASSWORD);
+      await adminPage.click('button:has-text("Authenticate Operator Session")');
+      await adminPage.waitForURL((url) => url.pathname === "/admin", { timeout: 25000 });
+      await adminPage.waitForSelector('h1:has-text("Platform overview")', { timeout: 20000 });
+
+      await adminPage.click('button:has-text("Re-verify privileged access")');
+      await adminPage.waitForSelector("#admin-step-up-title", { timeout: 15000 });
+      await adminPage.fill('div[role="dialog"] input[type="password"]', "WrongStepUp!123");
+      await adminPage.click('div[role="dialog"] button:has-text("Verify")');
+      await adminPage.waitForSelector('div[role="dialog"] div[role="alert"]', { timeout: 15000 });
+
+      await adminPage.fill('div[role="dialog"] input[type="password"]', process.env.E2E_ADMIN_PASSWORD);
+      await Promise.all([
+        adminPage.waitForEvent("load", { timeout: 20000 }),
+        adminPage.click('div[role="dialog"] button:has-text("Verify")'),
+      ]);
+      await adminPage.waitForLoadState("networkidle");
+      await adminPage.waitForSelector('h1:has-text("Platform overview")', { timeout: 20000 });
+
+      await adminPage.click('button:has-text("Sign Out of Ops Console")');
+      await adminPage.waitForURL((url) => url.pathname === "/admin/login", { timeout: 20000 });
+      await adminContext.close();
+    } else {
+      throw new Error("E2E_ADMIN_EMAIL and E2E_ADMIN_PASSWORD are required for full Admin E2E verification.");
+    }
+
+    console.log("10. Verify zero unexpected runtime/console/5xx errors...");
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors: ${runtimeErrors.join(" | ")}`);
     console.log("ALL_PLAYWRIGHT_AUTH_E2E_SCENARIOS_PASSED");
   } finally {

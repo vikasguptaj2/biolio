@@ -64,9 +64,10 @@ export async function POST(request: NextRequest) {
       process.env.NEXT_PUBLIC_SITE_URL,
       ...((process.env.CREATOR_AUTH_ORIGINS || "").split(",")),
       ...[
-        process.env.VERCEL_URL,
-        process.env.VERCEL_BRANCH_URL,
         process.env.VERCEL_PROJECT_PRODUCTION_URL,
+        ...(process.env.VERCEL_ENV !== "production"
+          ? [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL]
+          : []),
       ]
         .filter(Boolean)
         .map((host) => "https://" + host),

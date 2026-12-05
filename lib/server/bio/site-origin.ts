@@ -13,17 +13,32 @@ function parseOrigin(value: string | undefined): URL | null {
 /** Only developer loopback URLs may come from the incoming request. */
 export function publicSiteOrigin(requestOrigin?: string, env: NodeJS.ProcessEnv = process.env): string {
   const deployment = parseOrigin(env.VERCEL_URL && "https://" + env.VERCEL_URL);
+  const rawProjectProduction = parseOrigin(
+    env.VERCEL_PROJECT_PRODUCTION_URL && "https://" + env.VERCEL_PROJECT_PRODUCTION_URL
+  );
+  // In Vercel production, reject transient `.vercel.app` fallback hostnames so canonical links use the custom domain.
+  const projectProduction =
+    rawProjectProduction &&
+    !(env.VERCEL_ENV === "production" && rawProjectProduction.hostname.endsWith(".vercel.app"))
+      ? rawProjectProduction
+      : null;
+
   const configured = [parseOrigin(env.NEXT_PUBLIC_SITE_URL), parseOrigin(env.NEXT_PUBLIC_APP_URL)];
   const incoming = parseOrigin(requestOrigin);
   const localRequest = incoming && loopbackHosts.has(incoming.hostname) ? incoming : null;
-  if (!deployment && env.NODE_ENV !== "production" && localRequest) return localRequest.origin;
+  if (!deployment && !projectProduction && env.NODE_ENV !== "production" && localRequest) return localRequest.origin;
 
-  const candidates = env.VERCEL_ENV === "preview" ? [deployment, ...configured] : [...configured, deployment];
+  const candidates =
+    env.VERCEL_ENV === "preview"
+      ? [deployment, ...configured]
+      : env.VERCEL_ENV === "production"
+        ? [...configured, projectProduction]
+        : [...configured, projectProduction, deployment];
   const publicOrigin = candidates.find(url => url && !loopbackHosts.has(url.hostname));
   if (publicOrigin) return publicOrigin.origin;
 
   const localConfig = configured.find(url => url && loopbackHosts.has(url.hostname));
-  if (!deployment && localConfig) return (localRequest || localConfig).origin;
+  if (!deployment && !projectProduction && localConfig) return (localRequest || localConfig).origin;
   if (env.NODE_ENV !== "production") return "http://localhost:3000";
-  throw new Error("Set NEXT_PUBLIC_APP_URL to the canonical HTTPS origin for this deployment.");
+  throw new Error("Set NEXT_PUBLIC_APP_URL or NEXT_PUBLIC_SITE_URL to the canonical HTTPS origin for this deployment.");
 }

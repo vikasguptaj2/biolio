@@ -1,0 +1,21 @@
+# Biolio Phase 02 — Account Deletion Concurrency, Recovery & Retention Policy
+
+## Checkpoint & Lease Workflow (`erase.ts`, `reconcile.ts`, `delete/route.ts`)
+
+Owner-initiated account closure flows through [`executeAccountErasure`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/lib/server/account/erase.ts) from [`app/api/account/delete/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/account/delete/route.ts) and is reconciled if interrupted via [`reconcileStalledAccountDeletions`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/lib/server/account/reconcile.ts) / [`app/api/jobs/reconcile/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/jobs/reconcile/route.ts):
+
+1. **Atomic Request & Lease Claiming:**
+   - Partial unique index `uidx_data_requests_one_active_deletion` enforces at most one active (`pending_verification | verified | processing | legal_hold`) deletion request per `(user_id, workspace_id)`.
+   - `claim_or_create_account_deletion` acquires a transaction-scoped advisory lock (`pg_advisory_xact_lock`), enforces `legal_hold` (`409 LEGAL_HOLD`), idempotently returns already-`completed` records, rejects concurrent workers or duplicate requests with `in_progress` (`409 DELETION_IN_PROGRESS`) when an unexpired foreign `leaseOwner` holds the row, and otherwise stamps `{ leaseOwner, leaseExpiresAt }` into `completion_summary`.
+2. **Checkpointed Idempotent Steps:**
+   - Step checkpoints (`auditLogged`, `igRevoked`, `rulesDisabled`, `bioUnpublished`, `workspaceClosed`, `profileAnonymized`, `authDisabled`) persist incrementally in `data_requests.completion_summary`.
+   - If finalization (`status = 'completed'`) fails transiently even after `auth.admin.updateUserById` disables the Auth login (`ban_duration: "876000h"`), `resumeStalledDeletionRequest` resumes cleanly once the lease expires or releases without requiring user confirmation slug or repeating completed irreversible steps.
+3. **Session Invalidation:**
+   - Upon completion (including already-completed idempotent calls), `supabase.auth.signOut({ scope: "global" })` executes and logs warnings without rolling back already-committed account disablement.
+
+## Truthful Retention & Anonymization Scope
+
+Account closure does **not** claim universal physical wipe of every historical artifact. As reflected in UI copy ([`settings-form.tsx`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/dashboard/settings/settings-form.tsx)) and closure summaries ([`erase.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/lib/server/account/erase.ts)):
+
+- **Removed / Revoked / Anonymized:** Active `bio_profiles` unpublished and personal display fields cleared/anonymized; workspace marked `closed_anonymized` with `[Deleted Workspace]`; `user_profiles` marked `suspended` with anonymized synthetic email; Instagram credentials purged (`delete_instagram_credentials`) and connections marked `revoked`; automation rules disabled; Supabase Auth login banned & anonymized.
+- **Retained Where Applicable:** Statutory financial/billing records (`subscriptions`, `payments`, `refund_events` via `ON DELETE SET NULL`), audit/compliance logs (`admin_audit_logs`, `security_events`, `data_requests`), immutable published snapshot history (`bio_published_versions`), and external media assets/CDN objects (Cloudinary media lifecycle cleanup is deferred to Phase 05).

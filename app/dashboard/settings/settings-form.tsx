@@ -58,6 +58,7 @@ export function WorkspaceSettingsForm({
   const [pwSaving, setPwSaving] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
+  const [pwWarning, setPwWarning] = useState<string | null>(null);
 
   // OAuth-only password setup email state
   const [setupSending, setSetupSending] = useState(false);
@@ -102,6 +103,7 @@ export function WorkspaceSettingsForm({
     if (pwSaving) return;
     setPwError(null);
     setPwSuccess(null);
+    setPwWarning(null);
 
     if (!currentPassword) {
       setPwError("Enter your current password to verify your identity.");
@@ -138,6 +140,7 @@ export function WorkspaceSettingsForm({
         setPwError(data?.error?.message || "Password could not be updated.");
       } else {
         setPwSuccess(data?.message || "Password updated.");
+        setPwWarning(typeof data?.warning === "string" ? data.warning : null);
         setCurrentPassword("");
         setNewPassword("");
         setConfirmPassword("");
@@ -416,6 +419,12 @@ export function WorkspaceSettingsForm({
                   <span>{pwSuccess}</span>
                 </div>
               )}
+              {pwWarning && (
+                <div role="alert" className="rounded-lg border border-[#ffecb5] bg-[#fff3cd] p-3 text-xs text-[#664d03] flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{pwWarning}</span>
+                </div>
+              )}
 
               <PasswordField
                 id="settings-current-password"
@@ -592,7 +601,7 @@ export function WorkspaceSettingsForm({
                 <div>
                   <h3 className="text-xs font-bold text-[#842029]">Close &amp; anonymize account</h3>
                   <p className="mt-1 text-[11px] text-[#6b606e] leading-relaxed">
-                    Immediately unpublishes your public portfolio, revokes stored integration tokens, closes your workspace, and disables login credentials while retaining required statutory financial and audit ledgers.
+                    Immediately unpublishes your active portfolio, revokes stored integration tokens, closes your workspace, and disables login credentials while retaining required statutory financial/audit records and archived media/snapshot history where applicable.
                   </p>
                 </div>
                 {!deleteOpen && (

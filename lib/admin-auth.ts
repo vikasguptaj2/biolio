@@ -329,7 +329,14 @@ export async function verifyAdminReauthentication(
   try {
     const auth = getAuthClient();
     const { data, error } = await auth.auth.signInWithPassword({ email, password });
-    return !error && data.user?.id === userId && data.user.email?.toLowerCase() === email.toLowerCase();
+    const matched =
+      !error &&
+      data.user?.id === userId &&
+      data.user.email?.toLowerCase() === email.toLowerCase();
+    if (data?.session) {
+      await auth.auth.signOut({ scope: "local" }).catch(() => undefined);
+    }
+    return matched;
   } catch {
     return false;
   }
@@ -357,6 +364,9 @@ export async function revokeAdminSession(sessionId: string): Promise<void> {
 export async function authenticateSupabaseAdmin(email: string, password: string) {
   const auth = getAuthClient();
   const { data, error } = await auth.auth.signInWithPassword({ email, password });
+  if (data?.session) {
+    await auth.auth.signOut({ scope: "local" }).catch(() => undefined);
+  }
   if (error || !data.user?.id || !data.user.email) return null;
   return { userId: data.user.id, email: data.user.email.toLowerCase() };
 }

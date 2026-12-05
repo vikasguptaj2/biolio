@@ -18,6 +18,7 @@ DECLARE
   v_other uuid := current_setting('biolio.p2.user_other')::uuid;
   v_profile_count integer;
   v_existing_admin uuid;
+  v_synth_admin uuid;
 BEGIN
   INSERT INTO auth.users (
     id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_user_meta_data, created_at, updated_at
@@ -43,9 +44,22 @@ BEGIN
     FROM public.admin_user_roles
    WHERE is_active = true AND revoked_at IS NULL
    LIMIT 1;
-  IF v_existing_admin IS NOT NULL THEN
-    PERFORM set_config('biolio.p2.existing_admin', v_existing_admin::text, true);
+  IF v_existing_admin IS NULL THEN
+    v_synth_admin := gen_random_uuid();
+    INSERT INTO auth.users (
+      id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_user_meta_data, created_at, updated_at
+    ) VALUES (
+      v_synth_admin, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+      'p2-admin-' || v_run || '@biolio.invalid', 'unused', now(), '{"full_name":"Phase 2 Admin"}'::jsonb, now(), now()
+    );
+    INSERT INTO public.admin_user_roles (
+      user_id, role_id, is_active, revoked_at, mfa_enforced
+    ) VALUES (
+      v_synth_admin, 'super_admin', true, NULL, false
+    );
+    v_existing_admin := v_synth_admin;
   END IF;
+  PERFORM set_config('biolio.p2.existing_admin', v_existing_admin::text, true);
 END $seed_users$;
 
 -- 2. Unverified creator cannot provision workspace even as authenticated caller
@@ -119,20 +133,21 @@ BEGIN
   END IF;
 END $duplicate_handle$;
 
--- 5. Admin user (if present) cannot provision a creator workspace
+-- 5. Admin user MUST exist in isolated fixture and cannot provision a creator workspace
 DO $admin_isolation$
 DECLARE
   v_admin text := current_setting('biolio.p2.existing_admin', true);
   v_handle text := current_setting('biolio.p2.handle');
   v_res jsonb;
 BEGIN
-  IF v_admin IS NOT NULL AND v_admin <> '' THEN
-    PERFORM set_config('request.jwt.claim.sub', v_admin, true);
-    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
-    v_res := public.provision_bio_workspace('adm-' || v_handle, 'Admin Bad Test', 'Creator / Influencer', 'sunday-studio');
-    IF (v_res->>'ok')::boolean IS NOT FALSE OR v_res->>'code' <> 'ADMIN_IDENTITY_CANNOT_BE_CREATOR' THEN
-      RAISE EXCEPTION 'Admin identity unexpectedly allowed creator onboarding: %', v_res;
-    END IF;
+  IF v_admin IS NULL OR v_admin = '' THEN
+    RAISE EXCEPTION 'Expected synthetic or existing active admin row for isolation check';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_admin, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  v_res := public.provision_bio_workspace('adm-' || v_handle, 'Admin Bad Test', 'Creator / Influencer', 'sunday-studio');
+  IF (v_res->>'ok')::boolean IS NOT FALSE OR v_res->>'code' <> 'ADMIN_IDENTITY_CANNOT_BE_CREATOR' THEN
+    RAISE EXCEPTION 'Admin identity unexpectedly allowed creator onboarding: %', v_res;
   END IF;
 END $admin_isolation$;
 
@@ -154,5 +169,155 @@ BEGIN
     RAISE EXCEPTION 'Suspended creator must immediately fail RLS workspace helpers';
   END IF;
 END $suspended_check$;
+
+-- 7. Task 01: consume_rate_limit RPC + rate_limits RLS & privilege checks
+RESET ROLE;
+DO $rate_limit_check$
+DECLARE
+  v_bucket text := 'p2:sql:' || current_setting('biolio.p2.run_id');
+  v_rejected boolean;
+  v_hits integer;
+BEGIN
+  IF NOT public.consume_rate_limit(v_bucket, 60, 2) THEN
+    RAISE EXCEPTION 'Expected first consume_rate_limit call to succeed';
+  END IF;
+  IF NOT public.consume_rate_limit(v_bucket, 60, 2) THEN
+    RAISE EXCEPTION 'Expected second consume_rate_limit call within limit to succeed';
+  END IF;
+  IF public.consume_rate_limit(v_bucket, 60, 2) THEN
+    RAISE EXCEPTION 'Expected third consume_rate_limit call exceeding max_hits=2 to return false';
+  END IF;
+
+  UPDATE public.rate_limits
+     SET reset_at = now() - interval '2 seconds'
+   WHERE bucket_key = v_bucket;
+
+  IF NOT public.consume_rate_limit(v_bucket, 60, 2) THEN
+    RAISE EXCEPTION 'Expected consume_rate_limit after expired window to succeed';
+  END IF;
+  SELECT hit_count INTO STRICT v_hits FROM public.rate_limits WHERE bucket_key = v_bucket;
+  IF v_hits <> 1 THEN
+    RAISE EXCEPTION 'Expected hit_count to reset to 1 after window expiry, got %', v_hits;
+  END IF;
+
+  v_rejected := false;
+  BEGIN
+    PERFORM public.consume_rate_limit('', 60, 2);
+  EXCEPTION WHEN invalid_parameter_value THEN
+    v_rejected := true;
+  END;
+  IF NOT v_rejected THEN
+    RAISE EXCEPTION 'Expected empty bucket_key to raise SQLSTATE 22023';
+  END IF;
+
+  IF pg_catalog.has_function_privilege('anon', 'public.consume_rate_limit(text, integer, integer)', 'EXECUTE')
+     OR pg_catalog.has_function_privilege('authenticated', 'public.consume_rate_limit(text, integer, integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'anon/authenticated must not have EXECUTE privilege on consume_rate_limit';
+  END IF;
+
+  IF pg_catalog.has_table_privilege('anon', 'public.rate_limits', 'SELECT')
+     OR pg_catalog.has_table_privilege('authenticated', 'public.rate_limits', 'SELECT') THEN
+    RAISE EXCEPTION 'anon/authenticated must not have table privileges on rate_limits';
+  END IF;
+END $rate_limit_check$;
+
+-- 8. Task 03: billing_plans & platform_settings RLS isolation (no 42501 for anon)
+SET LOCAL ROLE anon;
+SELECT set_config('request.jwt.claim.sub', '', true);
+SELECT set_config('request.jwt.claims', '{"role":"anon"}'::text, true);
+
+DO $catalog_anon_check$
+DECLARE
+  v_active_count integer;
+  v_inactive_leaked integer;
+  v_private_settings integer;
+BEGIN
+  IF pg_catalog.has_function_privilege('anon', 'public.has_admin_permission(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'anon must NOT have EXECUTE privilege on has_admin_permission';
+  END IF;
+
+  SELECT count(*) INTO v_active_count FROM public.billing_plans;
+  SELECT count(*) INTO v_inactive_leaked FROM public.billing_plans WHERE is_active_for_sale IS DISTINCT FROM true;
+  IF v_active_count < 1 OR v_inactive_leaked <> 0 THEN
+    RAISE EXCEPTION 'Unexpected anon billing_plans visibility: active=%, inactive=%', v_active_count, v_inactive_leaked;
+  END IF;
+
+  SELECT count(*) INTO v_private_settings FROM public.platform_settings WHERE is_public_readable IS DISTINCT FROM true;
+  IF v_private_settings <> 0 THEN
+    RAISE EXCEPTION 'Unexpected anon private platform_settings visibility: %', v_private_settings;
+  END IF;
+END $catalog_anon_check$;
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', current_setting('biolio.p2.existing_admin'), true);
+SELECT set_config('request.jwt.claims', jsonb_build_object('sub', current_setting('biolio.p2.existing_admin'), 'role', 'authenticated')::text, true);
+
+DO $catalog_admin_check$
+DECLARE
+  v_total_plans integer;
+BEGIN
+  SELECT count(*) INTO v_total_plans FROM public.billing_plans;
+  IF v_total_plans < 7 THEN
+    RAISE EXCEPTION 'Expected authenticated super_admin to see all seeded billing_plans (found %)', v_total_plans;
+  END IF;
+END $catalog_admin_check$;
+
+-- 9. Task 06: atomic account deletion lease coordination & active partial unique index
+RESET ROLE;
+DO $deletion_lease_check$
+DECLARE
+  v_other uuid := current_setting('biolio.p2.user_other')::uuid;
+  v_other_ws uuid := gen_random_uuid();
+  v_claim1 jsonb;
+  v_claim2 jsonb;
+  v_claim3 jsonb;
+  v_req_id uuid;
+  v_dup_rejected boolean := false;
+BEGIN
+  INSERT INTO public.workspaces (id, name, owner_id, slug, status)
+  VALUES (v_other_ws, 'Lease Test Workspace', v_other, 'p2lease-' || substr(current_setting('biolio.p2.run_id'), 1, 10), 'active');
+
+  v_claim1 := public.claim_or_create_account_deletion(v_other, v_other_ws, 'other@biolio.invalid', 'worker-a', 60);
+  IF v_claim1->>'outcome' IS DISTINCT FROM 'claimed' THEN
+    RAISE EXCEPTION 'Expected initial deletion lease claim to succeed, got %', v_claim1;
+  END IF;
+  v_req_id := (v_claim1->>'requestId')::uuid;
+
+  v_claim2 := public.claim_or_create_account_deletion(v_other, v_other_ws, 'other@biolio.invalid', 'worker-b', 60);
+  IF v_claim2->>'outcome' IS DISTINCT FROM 'in_progress' OR (v_claim2->>'requestId')::uuid IS DISTINCT FROM v_req_id THEN
+    RAISE EXCEPTION 'Expected second worker to observe in_progress lease conflict, got %', v_claim2;
+  END IF;
+
+  -- Wrong lease owner cannot release worker-a lease
+  PERFORM public.release_account_deletion_lease(v_req_id, 'worker-b');
+  IF (public.claim_or_create_account_deletion(v_other, v_other_ws, 'other@biolio.invalid', 'worker-c', 60))->>'outcome' IS DISTINCT FROM 'in_progress' THEN
+    RAISE EXCEPTION 'Wrong lease owner unexpectedly released foreign deletion lease';
+  END IF;
+
+  -- True owner releases lease, enabling takeover
+  PERFORM public.release_account_deletion_lease(v_req_id, 'worker-a');
+  v_claim3 := public.claim_or_create_account_deletion(v_other, v_other_ws, 'other@biolio.invalid', 'worker-b', 60);
+  IF v_claim3->>'outcome' IS DISTINCT FROM 'claimed' OR (v_claim3->>'requestId')::uuid IS DISTINCT FROM v_req_id THEN
+    RAISE EXCEPTION 'Expected takeover claim after lease release, got %', v_claim3;
+  END IF;
+
+  -- Partial unique index blocks duplicate active deletion rows for same workspace/user
+  BEGIN
+    INSERT INTO public.data_requests (user_id, workspace_id, requester_email, request_type, status)
+    VALUES (v_other, v_other_ws, 'other@biolio.invalid', 'deletion', 'processing');
+  EXCEPTION WHEN unique_violation THEN
+    v_dup_rejected := true;
+  END;
+  IF NOT v_dup_rejected THEN
+    RAISE EXCEPTION 'uidx_data_requests_one_active_deletion did not reject duplicate active deletion row';
+  END IF;
+
+  IF pg_catalog.has_function_privilege('anon', 'public.claim_or_create_account_deletion(uuid, uuid, text, text, integer)', 'EXECUTE')
+     OR pg_catalog.has_function_privilege('authenticated', 'public.claim_or_create_account_deletion(uuid, uuid, text, text, integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'anon/authenticated must not have EXECUTE privilege on claim_or_create_account_deletion';
+  END IF;
+END $deletion_lease_check$;
+
+SELECT 'phase02_auth_lifecycle_passed' AS result;
 
 ROLLBACK;

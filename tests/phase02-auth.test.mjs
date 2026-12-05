@@ -7,6 +7,14 @@ import { classifyCreatorAuthState } from "../lib/creator-auth-state.ts";
 import { validatePasswordPolicy } from "../lib/password-policy.ts";
 import { creatorAuthOriginAllowed } from "../lib/creator-auth-flow.ts";
 import {
+  extractJwtAmrMethods,
+  extractJwtSessionId,
+  isVerifiedRecoveryCallbackGrant,
+  recoveryReplayBucketKey,
+  signRecoveryMarker,
+  verifyRecoveryMarker,
+} from "../lib/recovery-marker.ts";
+import {
   AccountErasureError,
   executeAccountErasure,
   parseErasureProgress,
@@ -268,18 +276,28 @@ test("AUTH-02, Settings, Export & Reconcile structural security invariants", () 
   // Recovery flow strictly separated from authenticated password change
   const callbackTs = readRel("app/auth/callback/route.ts");
   assert.match(callbackTs, /setRecoveryCookie/);
-  assert.match(callbackTs, /extractJwtAmrMethods/);
+  assert.match(callbackTs, /isVerifiedRecoveryCallbackGrant/);
+  assert.doesNotMatch(callbackTs, /type\s*===\s*["']recovery["']\s*\|\|/);
   const resetPageTs = readRel("app/auth/reset-password/page.tsx");
-  assert.match(resetPageTs, /hasVerifiedRecoveryCookie/);
+  assert.match(resetPageTs, /resolveVerifiedRecoverySession/);
   assert.match(resetPageTs, /signed_in_needs_settings/);
   const resetApiTs = readRel("app/api/auth/password/reset/route.ts");
-  assert.match(resetApiTs, /hasVerifiedRecoveryCookie/);
+  assert.match(resetApiTs, /resolveVerifiedRecoverySession/);
+  assert.match(resetApiTs, /recoveryReplayBucketKey/);
   assert.match(resetApiTs, /signOut\(\{\s*scope:\s*"others"\s*\}\)/);
+  assert.match(resetApiTs, /otherSessionsRevoked/);
   assert.match(resetApiTs, /clearRecoveryCookie/);
   const changeApiTs = readRel("app/api/auth/password/change/route.ts");
   assert.match(changeApiTs, /requireAuthenticatedCreator/);
   assert.match(changeApiTs, /signInWithPassword/);
+  assert.match(changeApiTs, /verifier\.auth\.signOut/);
+  assert.match(changeApiTs, /otherSessionsRevoked/);
   assert.match(changeApiTs, /consume_rate_limit/);
+  const adminAuthTs = readRel("lib/admin-auth.ts");
+  assert.match(adminAuthTs, /signOut\(\{\s*scope:\s*"local"\s*\}\)/);
+  const deleteApiTs = readRel("app/api/account/delete/route.ts");
+  assert.match(deleteApiTs, /claimAccountDeletionLeaseWithDb/);
+  assert.match(deleteApiTs, /releaseAccountDeletionLeaseWithDb/);
 
   // Export uses explicit safe projections & omits internal rate_limit_key_hmac
   const exportTs = readRel("app/api/account/export/route.ts");
@@ -310,4 +328,153 @@ test("AUTH-02, Settings, Export & Reconcile structural security invariants", () 
   const keysTs = readRel("lib/supabase/keys.ts");
   assert.match(keysTs, /NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY/);
   assert.match(keysTs, /NEXT_PUBLIC_SUPABASE_ANON_KEY/);
+});
+
+function fakeJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  return `${header}.${body}.sig`;
+}
+
+test("AUTH-02: recovery marker binds user_id + session_id and rejects callback ?type=recovery spoofing", () => {
+  const secret = "test-recovery-signing-secret-with-at-least-32-chars";
+  const marker = signRecoveryMarker({
+    userId: "user-1",
+    sessionId: "sess-a",
+    secret,
+    nonce: "nonce-12345678",
+    nowMs: 1_000_000,
+  });
+  assert.ok(marker);
+
+  const ok = verifyRecoveryMarker(
+    marker,
+    { userId: "user-1", sessionId: "sess-a" },
+    secret,
+    1_001_000
+  );
+  assert.equal(ok.valid, true);
+  if (ok.valid) {
+    assert.equal(ok.nonce, "nonce-12345678");
+    assert.equal(recoveryReplayBucketKey("sess-a", ok.nonce), "pw_recovery_used:sess-a:nonce-12345678");
+  }
+
+  // Same user on another session MUST NOT reuse session A's recovery marker.
+  assert.equal(
+    verifyRecoveryMarker(marker, { userId: "user-1", sessionId: "sess-b" }, secret, 1_001_000).valid,
+    false
+  );
+  // Different user MUST NOT reuse recovery marker.
+  assert.equal(
+    verifyRecoveryMarker(marker, { userId: "user-2", sessionId: "sess-a" }, secret, 1_001_000).valid,
+    false
+  );
+  // Tampered or expired marker fails closed.
+  assert.equal(
+    verifyRecoveryMarker(`${marker}x`, { userId: "user-1", sessionId: "sess-a" }, secret, 1_001_000).valid,
+    false
+  );
+  assert.equal(
+    verifyRecoveryMarker(marker, { userId: "user-1", sessionId: "sess-a" }, secret, 1_000_000 + 16 * 60 * 1000).valid,
+    false
+  );
+
+  // Spoofed `?type=recovery` on PKCE code flow without `amr` recovery claim MUST fail.
+  const spoofedCodeJwt = fakeJwt({ sub: "user-1", session_id: "sess-c", amr: [{ method: "oauth" }] });
+  assert.deepEqual(extractJwtAmrMethods(spoofedCodeJwt), ["oauth"]);
+  assert.equal(extractJwtSessionId(spoofedCodeJwt), "sess-c");
+  assert.equal(
+    isVerifiedRecoveryCallbackGrant({
+      flow: "code",
+      type: "recovery",
+      accessToken: spoofedCodeJwt,
+      sessionUserId: "user-1",
+    }).verified,
+    false
+  );
+
+  // Genuine PKCE recovery JWT (`amr` includes `recovery`) + matching session_id/sub succeeds.
+  const realCodeJwt = fakeJwt({ sub: "user-1", session_id: "sess-d", amr: [{ method: "recovery" }] });
+  assert.deepEqual(
+    isVerifiedRecoveryCallbackGrant({
+      flow: "code",
+      type: null,
+      accessToken: realCodeJwt,
+      sessionUserId: "user-1",
+    }),
+    { verified: true, sessionId: "sess-d" }
+  );
+
+  // OTP flow requires both `type === "recovery"` and `session_id` + matching `sub`.
+  assert.equal(
+    isVerifiedRecoveryCallbackGrant({
+      flow: "otp",
+      type: "signup",
+      accessToken: spoofedCodeJwt,
+      sessionUserId: "user-1",
+    }).verified,
+    false
+  );
+  assert.deepEqual(
+    isVerifiedRecoveryCallbackGrant({
+      flow: "otp",
+      type: "recovery",
+      accessToken: spoofedCodeJwt,
+      sessionUserId: "user-1",
+    }),
+    { verified: true, sessionId: "sess-c" }
+  );
+});
+
+test("DPDP deletion lease rejects concurrent execution with 409 DELETION_IN_PROGRESS and pauses reconcile cleanly", async () => {
+  let releases = 0;
+  let mutations = 0;
+
+  const busyDeps = {
+    async findLatestDeletionRequest() { return null; },
+    async createProcessingDeletionRequest() { return "req-never"; },
+    async claimDeletionLease() {
+      return { outcome: "in_progress", requestId: "req-active-1", completionSummary: null };
+    },
+    async releaseDeletionLease() { releases += 1; },
+    async updateDeletionRequestSummary() { mutations += 1; },
+    async markDeletionRequestCompleted() { mutations += 1; },
+    async insertErasureAuditEvent() { mutations += 1; },
+    async findInstagramConnectionId() { return null; },
+    async deleteInstagramCredentials() { mutations += 1; },
+    async revokeInstagramConnection() { mutations += 1; },
+    async disableAutomationRules() { mutations += 1; },
+    async unpublishAndAnonymizeBioProfile() { mutations += 1; },
+    async closeAndAnonymizeWorkspace() { mutations += 1; },
+    async anonymizeUserProfile() { mutations += 1; },
+    async disableAuthIdentity() { mutations += 1; },
+    async signOutGlobal() { mutations += 1; },
+  };
+
+  await assert.rejects(
+    () =>
+      executeAccountErasure(busyDeps, {
+        userId: "user-busy",
+        userEmail: "busy@example.invalid",
+        workspaceId: "ws-busy",
+        workspaceSlug: "busy-handle",
+        actorRole: "owner",
+        confirmSlug: "busy-handle",
+      }),
+    (err) => err instanceof AccountErasureError && err.status === 409 && err.code === "DELETION_IN_PROGRESS"
+  );
+  assert.equal(mutations, 0);
+  assert.equal(releases, 0);
+
+  // Stalled reconciler also backs off cleanly when an active lease is held elsewhere.
+  const skipped = await resumeStalledDeletionRequest(busyDeps, {
+    requestId: "req-active-1",
+    userId: "user-busy",
+    userEmail: "busy@example.invalid",
+    workspaceId: "ws-busy",
+    existingStatus: "processing",
+    existingSummary: 'biolio_erasure_state:{"version":1,"auditLogged":true,"igRevoked":false,"rulesDisabled":false,"bioUnpublished":false,"workspaceClosed":false,"profileAnonymized":false,"authDisabled":false}',
+  });
+  assert.equal(skipped, null);
+  assert.equal(mutations, 0);
 });

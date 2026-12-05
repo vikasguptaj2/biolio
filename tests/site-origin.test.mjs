@@ -34,3 +34,24 @@ test("canonical production origin resolves https://biolio.site while keeping loc
   assert.equal(publicSiteOrigin("http://127.0.0.1:3000", localDevEnv), "http://127.0.0.1:3000");
   assert.equal(publicSiteOrigin(undefined, localDevEnv), "http://localhost:3000");
 });
+
+test("production rejects transient .vercel.app fallbacks and honors custom VERCEL_PROJECT_PRODUCTION_URL", () => {
+  assert.equal(
+    publicSiteOrigin("https://transient.vercel.app", {
+      NODE_ENV: "production",
+      VERCEL_ENV: "production",
+      VERCEL_URL: "transient.vercel.app",
+      VERCEL_PROJECT_PRODUCTION_URL: "biolio.site",
+    }),
+    "https://biolio.site"
+  );
+
+  assert.throws(() =>
+    publicSiteOrigin("https://transient.vercel.app", {
+      NODE_ENV: "production",
+      VERCEL_ENV: "production",
+      VERCEL_URL: "transient.vercel.app",
+      VERCEL_PROJECT_PRODUCTION_URL: "biolio-prod-alias.vercel.app",
+    })
+  );
+});

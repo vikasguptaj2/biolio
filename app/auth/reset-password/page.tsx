@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
-import { hasVerifiedRecoveryCookie } from "@/lib/server/auth/recovery-token";
+import { resolveVerifiedRecoverySession } from "@/lib/server/auth/recovery-token";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { ResetPasswordForm, type ResetPasswordMode } from "./reset-password-form";
@@ -23,11 +23,18 @@ async function VerifiedResetPasswordScreen() {
       mode = "unavailable";
     } else if (user) {
       email = user.email ?? null;
-      const recoveryCookieValid = await hasVerifiedRecoveryCookie(user.id);
-      if (!recoveryCookieValid) {
+      const adminDb = createAdminClient();
+      const recoveryResolution = await resolveVerifiedRecoverySession(
+        supabase,
+        adminDb,
+        user
+      );
+
+      if (recoveryResolution.status === "unavailable") {
+        mode = "unavailable";
+      } else if (recoveryResolution.status !== "verified") {
         mode = "signed_in_needs_settings";
       } else {
-        const adminDb = createAdminClient();
         const { data: profile, error: profileError } = await adminDb
           .from("user_profiles")
           .select("account_status")

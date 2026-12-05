@@ -1,0 +1,22 @@
+# Biolio Phase 02 — Password Recovery Authorization & Session Revocation Contract
+
+## 1. Recovery Callback & Session-Bound Replay Protection
+
+Password recovery is isolated from ordinary signed-in password changes across four server-enforced layers:
+
+1. **Untrusted Query Spoof Prevention ([`app/auth/callback/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/auth/callback/route.ts), [`lib/recovery-marker.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/lib/recovery-marker.ts)):**
+   - `isVerifiedRecoveryCallbackGrant` strictly separates PKCE authorization-code exchanges (`flow: "code"`) from direct email token-hash verification (`flow: "otp"`).
+   - For PKCE `code` exchanges, `?type=recovery` query parameters are **ignored**; a recovery grant requires a GoTrue-signed JWT `amr` claim containing `"recovery"` alongside a validated `session_id` and `sub` matching `sessionUserId`.
+   - For OTP verification (`!code && token_hash`), both GoTrue server-verified `type === "recovery"` and a valid `session_id` + matching `sub` are mandatory.
+2. **Session-Bound HMAC Marker ([`lib/server/auth/recovery-token.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/lib/server/auth/recovery-token.ts)):**
+   - The HttpOnly recovery cookie (`__Host-biolio_pw_recovery` in production, `biolio_pw_recovery` in dev) binds `{ u: userId, sid: sessionId, n: nonce, exp, p: "recovery" }` with a 15-minute TTL (`RECOVERY_TTL_SECONDS = 900`) and domain-separated HMAC key (`"biolio:password-recovery-cookie:v2"`).
+   - Cookies copied to a different browser session of the same user fail closed because JWT `session_id` does not equal `parsed.sid`.
+3. **Single-Use Replay Prevention ([`app/auth/reset-password/page.tsx`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/auth/reset-password/page.tsx), [`app/api/auth/password/reset/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/auth/password/reset/route.ts)):**
+   - `resolveVerifiedRecoverySession` cross-checks the active session, `session_id`, `sub`, HMAC cookie signature/TTL, and non-consumption of `pw_recovery_used:${sessionId}:${nonce}` in `public.rate_limits`.
+   - Prior to `supabase.auth.updateUser({ password })`, `POST /api/auth/password/reset` atomically consumes `pw_recovery_used:${sessionId}:${nonce}` via `consume_rate_limit(..., max_hits: 1)`, clears the cookie, and rejects replays with HTTP `403`.
+
+## 2. Session Revocation Truthfulness & Access-Token Validity Window
+
+- **Refresh-Token Revocation Result Inspection:** Both [`app/api/auth/password/reset/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/auth/password/reset/route.ts) and [`app/api/auth/password/change/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/auth/password/change/route.ts) inspect `{ error }` (and thrown exceptions) returned by `supabase.auth.signOut({ scope: "others" })`.
+- **Honest Partial Success:** When password update succeeds but `signOut({ scope: "others" })` returns an error or rejects, the API returns `{ ok: true, passwordUpdated: true, otherSessionsRevoked: false, warning: "..." }`, logs the partial outcome to `security_events`, and renders the explicit warning in [`reset-password-form.tsx`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/auth/reset-password/reset-password-form.tsx) / [`settings-form.tsx`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/dashboard/settings/settings-form.tsx) prompting manual retry via [`/api/auth/sessions/revoke`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/auth/sessions/revoke/route.ts).
+- **Access-Token Validity Window:** `supabase.auth.signOut({ scope: "others" })` and `scope: "global"` immediately revoke refresh tokens in Supabase Auth (`auth.sessions` / `auth.refresh_tokens`), blocking refresh-based continuity and cookie re-issuance on subsequent requests. Any stateless GoTrue JWT access token already held by another device remains cryptographically unexpired until its configured Supabase JWT TTL elapses (`jwt_expiry = 3600` seconds in [`supabase/config.toml`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/config.toml), i.e., up to 1 hour if checked statelessly), while protected SSR and API routes calling `supabase.auth.getUser()` against GoTrue validate live session revocation immediately.

@@ -3557,6 +3557,16 @@ export type Database = {
         Args: { p_handle: string }
         Returns: string
       }
+      claim_or_create_account_deletion: {
+        Args: {
+          p_lease_owner: string
+          p_lease_seconds?: number
+          p_requester_email: string
+          p_user_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       confirm_coupon_redemption: {
         Args: { p_redemption_id: string; p_subscription_id: string }
         Returns: boolean
@@ -3726,6 +3736,10 @@ export type Database = {
           p_provider_event_row_id: string
         }
         Returns: Json
+      }
+      release_account_deletion_lease: {
+        Args: { p_lease_owner: string; p_request_id: string }
+        Returns: undefined
       }
       release_coupon_reservation: {
         Args: { p_redemption_id: string }

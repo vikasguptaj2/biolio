@@ -3,8 +3,10 @@ import { sha256Hex } from "@/lib/admin-auth";
 import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
 import { validatePasswordPolicy } from "@/lib/password-policy";
 import {
+  RECOVERY_TTL_SECONDS,
   clearRecoveryCookie,
-  hasVerifiedRecoveryCookie,
+  recoveryReplayBucketKey,
+  resolveVerifiedRecoverySession,
 } from "@/lib/server/auth/recovery-token";
 import { readBoundedText } from "@/lib/server/http/bounded-body";
 import { resolveClientIp } from "@/lib/server/http/client-ip";
@@ -42,8 +44,19 @@ export async function POST(request: NextRequest) {
       throw new RouteAccessError(401, "RECOVERY_SESSION_REQUIRED", "Your password reset link has expired. Request a new one to continue.");
     }
 
-    const recoveryVerified = await hasVerifiedRecoveryCookie(user.id);
-    if (!recoveryVerified) {
+    const adminDb = createAdminClient();
+    const recovery = await resolveVerifiedRecoverySession(supabase, adminDb, user);
+    if (recovery.status === "unavailable") {
+      throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Account recovery is temporarily unavailable.");
+    }
+    if (recovery.status === "replayed") {
+      throw new RouteAccessError(
+        403,
+        "RECOVERY_ALREADY_USED",
+        "This password reset link has already been used. Request a fresh link if you need another change."
+      );
+    }
+    if (recovery.status !== "verified") {
       throw new RouteAccessError(
         403,
         "RECOVERY_SESSION_REQUIRED",
@@ -51,7 +64,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const adminDb = createAdminClient();
     const ipHash = sha256Hex(resolveClientIp(request.headers));
 
     const [{ data: profile, error: profileError }, limitRes] = await Promise.all([
@@ -90,6 +102,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Consume the recovery cookie nonce atomically to prevent concurrent or post-reset replay.
+    const { data: replayAllowed, error: replayConsumeErr } = await adminDb.rpc(
+      "consume_rate_limit",
+      {
+        p_bucket_key: recoveryReplayBucketKey(recovery.sessionId, recovery.nonce),
+        p_window_seconds: RECOVERY_TTL_SECONDS,
+        p_max_hits: 1,
+      }
+    );
+    if (replayConsumeErr) {
+      throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Account recovery is temporarily unavailable.");
+    }
+    if (replayAllowed !== true) {
+      throw new RouteAccessError(
+        403,
+        "RECOVERY_ALREADY_USED",
+        "This password reset link has already been used. Request a fresh link if you need another change."
+      );
+    }
+
     const { error: updateErr } = await supabase.auth.updateUser({ password });
     if (updateErr) {
       const status = authTemporarilyUnavailable(updateErr) ? 503 : 422;
@@ -99,18 +131,41 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await supabase.auth.signOut({ scope: "others" }).catch(() => undefined);
+    let otherSessionsRevoked = false;
+    let revokeWarning: string | undefined;
+    try {
+      const { error: signOutErr } = await supabase.auth.signOut({ scope: "others" });
+      if (signOutErr) {
+        revokeWarning =
+          "Your password was updated, but signing out your other browser sessions could not be confirmed. Open Account Settings and click Sign out other devices.";
+      } else {
+        otherSessionsRevoked = true;
+      }
+    } catch {
+      revokeWarning =
+        "Your password was updated, but signing out your other browser sessions could not be confirmed. Open Account Settings and click Sign out other devices.";
+    }
+
     await adminDb.from("security_events").insert({
       event_type: "auth.password_reset_completed",
       actor_user_id: user.id,
       ip_hmac: ipHash,
       endpoint: "/api/auth/password/reset",
-      severity: "low",
-      details: { revoked_other_sessions: true },
+      severity: otherSessionsRevoked ? "low" : "medium",
+      details: {
+        revoke_requested: true,
+        revoked_other_sessions: otherSessionsRevoked,
+      },
     });
 
     const response = NextResponse.json(
-      { ok: true, redirectTo: "/auth/continue?next=%2Fdashboard" },
+      {
+        ok: true,
+        passwordUpdated: true,
+        otherSessionsRevoked,
+        ...(revokeWarning ? { warning: revokeWarning } : {}),
+        redirectTo: "/auth/continue?next=%2Fdashboard",
+      },
       { headers: { "Cache-Control": "no-store" } }
     );
     clearRecoveryCookie(response);

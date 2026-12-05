@@ -81,17 +81,25 @@ export async function POST(request: NextRequest) {
       throw new RouteAccessError(409, "EMAIL_MISSING", "No verified email is attached to this account.");
     }
 
-    // Re-authenticate against Supabase Auth using the stateless client so invalid attempts never disturb cookies.
+    // Re-authenticate against Supabase Auth using the stateless client, then immediately revoke that ephemeral session.
     const verifier = createPublicClient();
-    const { data: verifyData, error: verifyErr } = await verifier.auth.signInWithPassword({
-      email,
-      password: currentPassword,
-    });
-    if (authTemporarilyUnavailable(verifyErr)) {
-      throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Current password could not be verified. Please retry shortly.");
-    }
-    if (verifyErr || !verifyData.user || verifyData.user.id !== creator.user.id) {
-      throw new RouteAccessError(401, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.");
+    let verifierSignedIn = false;
+    try {
+      const { data: verifyData, error: verifyErr } = await verifier.auth.signInWithPassword({
+        email,
+        password: currentPassword,
+      });
+      verifierSignedIn = Boolean(verifyData?.session);
+      if (authTemporarilyUnavailable(verifyErr)) {
+        throw new RouteAccessError(503, "AUTHORIZATION_UNAVAILABLE", "Current password could not be verified. Please retry shortly.");
+      }
+      if (verifyErr || !verifyData.user || verifyData.user.id !== creator.user.id) {
+        throw new RouteAccessError(401, "INVALID_CURRENT_PASSWORD", "Current password is incorrect.");
+      }
+    } finally {
+      if (verifierSignedIn) {
+        await verifier.auth.signOut({ scope: "local" }).catch(() => undefined);
+      }
     }
 
     const supabase = await createClient();
@@ -104,8 +112,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let otherSessionsRevoked = false;
+    let revokeWarning: string | undefined;
     if (revokeOtherSessions) {
-      await supabase.auth.signOut({ scope: "others" }).catch(() => undefined);
+      try {
+        const { error: revokeErr } = await supabase.auth.signOut({ scope: "others" });
+        if (revokeErr) {
+          revokeWarning =
+            "Your password was updated, but signing out your other devices could not be confirmed. Use 'Sign out other devices' below to retry.";
+        } else {
+          otherSessionsRevoked = true;
+        }
+      } catch {
+        revokeWarning =
+          "Your password was updated, but signing out your other devices could not be confirmed. Use 'Sign out other devices' below to retry.";
+      }
     }
 
     await adminDb.from("security_events").insert({
@@ -113,15 +134,21 @@ export async function POST(request: NextRequest) {
       actor_user_id: creator.user.id,
       ip_hmac: ipHash,
       endpoint: "/api/auth/password/change",
-      severity: "low",
-      details: { revoked_other_sessions: revokeOtherSessions },
+      severity: revokeOtherSessions && !otherSessionsRevoked ? "medium" : "low",
+      details: {
+        revoke_requested: revokeOtherSessions,
+        revoked_other_sessions: otherSessionsRevoked,
+      },
     });
 
     return NextResponse.json(
       {
         ok: true,
-        revokedOtherSessions: revokeOtherSessions,
-        message: revokeOtherSessions
+        passwordUpdated: true,
+        revokedOtherSessions: otherSessionsRevoked,
+        otherSessionsRevoked,
+        ...(revokeWarning ? { warning: revokeWarning } : {}),
+        message: otherSessionsRevoked
           ? "Password updated and other browser sessions signed out."
           : "Password updated.",
       },

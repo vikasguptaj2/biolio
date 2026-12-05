@@ -2,6 +2,8 @@ import { getSessionContext } from "@/lib/supabase/server";
 import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
 import { WorkspaceSettingsForm } from "./settings-form";
 
+export const instant = false;
+
 export default async function WorkspaceSettingsPage({
   searchParams,
 }: {

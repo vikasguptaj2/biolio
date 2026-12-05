@@ -33,11 +33,13 @@ export function ResetPasswordForm({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [revokeWarning, setRevokeWarning] = useState<string | null>(null);
 
   async function handlePasswordUpdate(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
     setError(null);
+    setRevokeWarning(null);
 
     const policy = validatePasswordPolicy(password, { email });
     if (!policy.valid) {
@@ -67,6 +69,13 @@ export function ResetPasswordForm({
       }
 
       setSuccess(true);
+      const nextWarning =
+        typeof data?.warning === "string"
+          ? data.warning
+          : data?.otherSessionsRevoked === false
+            ? "Your password was updated, but signing out your other browser sessions could not be confirmed. Visit Account Settings to sign out other devices."
+            : null;
+      setRevokeWarning(nextWarning);
       setLoading(false);
       const nextUrl =
         typeof data?.redirectTo === "string"
@@ -74,7 +83,7 @@ export function ResetPasswordForm({
           : "/auth/continue?next=%2Fdashboard";
       setTimeout(() => {
         window.location.replace(nextUrl);
-      }, 1500);
+      }, nextWarning ? 3500 : 1500);
     } catch {
       setError("Failed to contact password recovery service. Please try again.");
       setLoading(false);
@@ -116,8 +125,15 @@ export function ResetPasswordForm({
                 Password updated successfully
               </div>
               <p className="leading-relaxed">
-                Your password has been changed and your other browser sessions have been signed out. Redirecting you to Biolio...
+                {revokeWarning
+                  ? "Your password has been updated. Redirecting you to Biolio..."
+                  : "Your password has been changed and your other browser sessions have been signed out. Redirecting you to Biolio..."}
               </p>
+              {revokeWarning && (
+                <div role="alert" className="rounded-xl border border-[#ffecb5] bg-[#fff3cd] p-3 text-xs text-[#664d03]">
+                  {revokeWarning}
+                </div>
+              )}
               <div className="pt-2">
                 <Link
                   href="/auth/continue?next=%2Fdashboard"

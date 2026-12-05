@@ -1,6 +1,15 @@
 import type { Metadata } from "next";
 import { Playfair_Display, Manrope, DM_Sans } from "next/font/google";
+import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
 import "./globals.css";
+
+function resolveMetadataBase(): URL | undefined {
+  try {
+    return new URL(publicSiteOrigin());
+  } catch {
+    return undefined;
+  }
+}
 
 const playfair = Playfair_Display({
   subsets: ["latin"],
@@ -21,6 +30,7 @@ const dmSans = DM_Sans({
 });
 
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   title: "Biolio — Your whole world. One little link.",
   description:
     "Create a portfolio, publish your projects and journal, and receive inquiries through one shareable link.",

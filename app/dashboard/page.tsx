@@ -5,6 +5,8 @@ import { resolveBioTemplate } from "@/lib/design-tokens";
 import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
 import { createClient, getSessionContext } from "@/lib/supabase/server";
 
+export const instant = false;
+
 export default async function DashboardPage() {
   const { workspace } = await getSessionContext();
   if (!workspace) return null;
