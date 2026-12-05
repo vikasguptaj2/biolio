@@ -539,3 +539,42 @@ test("DPDP deletion aborts cleanly with 409 DELETION_LEASE_LOST when lease expir
   });
   assert.equal(backedOff, null);
 });
+
+test("DPDP account export column projections match database.types.ts schema parity (regression against missing bio_published_versions.created_at)", () => {
+  const exportTs = readRel("app/api/account/export/route.ts");
+  const dbTypesTs = readRel("src/types/database.types.ts");
+
+  assert.doesNotMatch(
+    exportTs,
+    /from\(["']bio_published_versions["']\)[\s\S]{0,160}created_at/,
+    "bio_published_versions does not have a created_at column"
+  );
+
+  // Extract every `.from("table") ... .select("col1, col2, ...")` in app/api/account/export/route.ts
+  const queryPattern = /\.from\(\s*"([a-z0-9_]+)"\s*\)\s*\.select\(\s*"([^"]+)"\s*\)/g;
+  const matches = Array.from(exportTs.matchAll(queryPattern));
+  assert.equal(matches.length, 15, `Expected 15 export table queries, found ${matches.length}`);
+
+  for (const [, tableName, selectList] of matches) {
+    const tableBlockPattern = new RegExp(
+      `\\n      ${tableName}: \\{\\s*Row: \\{([\\s\\S]*?)\\n        \\}\\r?\\n`
+    );
+    const tableMatch = dbTypesTs.match(tableBlockPattern);
+    assert.ok(tableMatch, `Table ${tableName} must exist in src/types/database.types.ts`);
+    const rowBlock = tableMatch[1];
+
+    const selectedColumns = selectList
+      .split(",")
+      .map((col) => col.trim())
+      .filter(Boolean);
+    assert.ok(selectedColumns.length > 0);
+    for (const col of selectedColumns) {
+      const colPattern = new RegExp(`\\n          ${col}: `);
+      assert.match(
+        rowBlock,
+        colPattern,
+        `Export query column "${tableName}.${col}" does not exist in database.types.ts Row definition`
+      );
+    }
+  }
+});

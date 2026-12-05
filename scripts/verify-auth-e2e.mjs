@@ -4,6 +4,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+const { createClient } = require("@supabase/supabase-js");
 
 function loadPlaywright() {
   const candidates = [
@@ -373,23 +374,91 @@ async function run() {
     assert.ok(page2.url().includes("/signin"), `Expected revoked second session to redirect to /signin, got ${page2.url()}`);
     await context2.close();
 
-    console.log("8. DPDP Data Export omits internal secrets and Account Closure disables login...");
+    console.log("8. Publish public portfolio -> DPDP Data Export -> Account Closure & Unpublication...");
+    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "networkidle" });
+    await page.waitForSelector('button:has-text("Publish website")', { timeout: 20000 });
+    await page.getByLabel("Headline").fill("Playwright Portfolio Headline");
+    await page.click('button:has-text("Projects")');
+    await page.click('button:has-text("Link a video")');
+    await page.getByLabel("Public video link").fill("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    await page.getByLabel("Project title").fill("Playwright Showcase Project");
+
+    const [pubResponse] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
+        { timeout: 25000 }
+      ),
+      page.click('button:has-text("Publish website")'),
+    ]);
+    const pubJson = await pubResponse.json().catch(() => ({}));
+    assert.equal(
+      pubResponse.status(),
+      200,
+      `Expected POST /api/bio/studio/publication 200, got ${pubResponse.status()}: ${JSON.stringify(pubJson)}`
+    );
+    await page.waitForSelector('a:has-text("Open website")', { timeout: 20000 });
+
+    const publishedSiteRes = await fetch(`${appUrl}/${creatorHandle}`);
+    assert.equal(publishedSiteRes.status, 200, `Expected published portfolio /${creatorHandle} to return 200, got ${publishedSiteRes.status}`);
+
     await page.goto(`${appUrl}/dashboard/settings`, { waitUntil: "networkidle" });
     await page.waitForSelector('button:has-text("Download JSON export")');
-    const [download] = await Promise.all([
-      page.waitForEvent("download", { timeout: 20000 }),
+    const [exportResponse, download] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/account/export") && res.request().method() === "POST",
+        { timeout: 25000 }
+      ),
+      page.waitForEvent("download", { timeout: 25000 }),
       page.click('button:has-text("Download JSON export")'),
     ]);
+    assert.equal(exportResponse.status(), 200, `Expected POST /api/account/export 200, got ${exportResponse.status()}`);
+    assert.match(exportResponse.headers()["content-type"] || "", /application\/json/i);
+    assert.match(exportResponse.headers()["content-disposition"] || "", /^attachment; filename="biolio-data-export-/);
+
     const downloadPath = await download.path();
-    const exportedJson = JSON.parse(fs.readFileSync(downloadPath, "utf8"));
+    const exportedRaw = fs.readFileSync(downloadPath, "utf8");
+    const exportedJson = JSON.parse(exportedRaw);
+    assert.ok(exportedJson.creator?.id, "Exported JSON must include creator.id");
     assert.equal(exportedJson.creator.email, creatorEmail);
+    assert.ok(exportedJson.workspace?.id, "Exported JSON must include workspace.id");
     assert.equal(exportedJson.workspace.slug, creatorHandle);
-    assert.equal(JSON.stringify(exportedJson).includes("rate_limit_key_hmac"), false);
+    assert.ok(
+      Array.isArray(exportedJson.bio_studio?.gallery) &&
+        exportedJson.bio_studio.gallery.some((item) => item?.title === "Playwright Showcase Project"),
+      "Exported JSON must include bio_studio.gallery portfolio projects"
+    );
+    assert.ok(
+      Array.isArray(exportedJson.bio_studio?.published_versions) &&
+        exportedJson.bio_studio.published_versions.length >= 1,
+      "Exported JSON must include at least 1 bio_published_versions record"
+    );
+    for (const forbiddenSecret of [
+      "rate_limit_key_hmac",
+      "encrypted_access_token",
+      "vault_secret_id",
+      "token_hash",
+      "cloudinary_public_id",
+      "password_hash",
+    ]) {
+      assert.equal(
+        exportedRaw.includes(forbiddenSecret),
+        false,
+        `Exported JSON must omit internal secret/field: ${forbiddenSecret}`
+      );
+    }
 
     await page.click('button:has-text("Request account closure")');
     await page.fill("#delete-confirm-handle", creatorHandle);
     await page.click('button:has-text("Permanently close & anonymize")');
     await page.waitForURL((url) => url.pathname === "/signin" && url.searchParams.get("account") === "closed", { timeout: 25000 });
+
+    // Closed creator public site must immediately become unpublished (HTTP 404).
+    const unpublishedSiteRes = await fetch(`${appUrl}/${creatorHandle}`);
+    assert.equal(
+      unpublishedSiteRes.status,
+      404,
+      `Expected closed creator website /${creatorHandle} to return 404, got ${unpublishedSiteRes.status}`
+    );
 
     // Deleted creator can no longer authenticate.
     await page.waitForLoadState("networkidle");
@@ -398,6 +467,94 @@ async function run() {
     await page.fill("#signin-password", passwordRecovered);
     await page.click('button:has-text("Sign In with Password")');
     await page.waitForSelector("text=Incorrect email or password", { timeout: 15000 });
+
+    console.log("8b. Stalled account deletion recovery via /api/jobs/reconcile...");
+    if (
+      process.env.NEXT_PUBLIC_SUPABASE_URL &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY &&
+      process.env.CRON_SECRET
+    ) {
+      const adminDb = createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL,
+        process.env.SUPABASE_SERVICE_ROLE_KEY,
+        { auth: { persistSession: false, autoRefreshToken: false } }
+      );
+      const stalledEmail = `p2-stalled-${runId}@biolio.invalid`;
+      const stalledSlug = `p2stl_${runId.slice(0, 12)}`;
+      let stalledUserId = null;
+      let stalledWsId = null;
+      try {
+        const { data: createdStallUser, error: createStallErr } = await adminDb.auth.admin.createUser({
+          email: stalledEmail,
+          password: passwordInitial,
+          email_confirm: true,
+        });
+        assert.ifError(createStallErr);
+        stalledUserId = createdStallUser?.user?.id || null;
+        assert.ok(stalledUserId);
+
+        const { data: wsRow, error: wsErr } = await adminDb
+          .from("workspaces")
+          .insert({
+            owner_id: stalledUserId,
+            name: "[Deleted Workspace]",
+            slug: stalledSlug,
+            status: "closed_anonymized",
+          })
+          .select("id")
+          .single();
+        assert.ifError(wsErr);
+        stalledWsId = wsRow?.id || null;
+        assert.ok(stalledWsId);
+
+        const stalledAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+        const { data: drRow, error: drErr } = await adminDb
+          .from("data_requests")
+          .insert({
+            user_id: stalledUserId,
+            workspace_id: stalledWsId,
+            requester_email: stalledEmail,
+            request_type: "deletion",
+            status: "processing",
+            created_at: stalledAt,
+            completion_summary:
+              'biolio_erasure_state:{"version":1,"auditLogged":true,"igRevoked":true,"rulesDisabled":true,"bioUnpublished":true,"workspaceClosed":true,"profileAnonymized":true,"authDisabled":true,"lastFailedStep":"finalize_request"}',
+          })
+          .select("id")
+          .single();
+        assert.ifError(drErr);
+
+        const reconcileRes = await fetch(`${appUrl}/api/jobs/reconcile`, {
+          headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` },
+        });
+        assert.equal(reconcileRes.status, 200, `Expected /api/jobs/reconcile 200, got ${reconcileRes.status}`);
+        const reconcileJson = await reconcileRes.json();
+        assert.ok(
+          (reconcileJson?.deletion_reconciliation?.completed || 0) >= 1,
+          `Expected reconcile to complete stalled deletion, got ${JSON.stringify(reconcileJson?.deletion_reconciliation)}`
+        );
+
+        const { data: completedReq, error: readReqErr } = await adminDb
+          .from("data_requests")
+          .select("status")
+          .eq("id", drRow.id)
+          .single();
+        assert.ifError(readReqErr);
+        assert.equal(completedReq?.status, "completed");
+      } finally {
+        if (stalledUserId) {
+          await adminDb.from("data_requests").delete().eq("user_id", stalledUserId);
+        }
+        if (stalledWsId) {
+          await adminDb.from("workspaces").delete().eq("id", stalledWsId);
+        }
+        if (stalledUserId) {
+          await adminDb.auth.admin.deleteUser(stalledUserId).catch(() => undefined);
+        }
+      }
+    } else {
+      throw new Error("NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and CRON_SECRET are required for stalled deletion E2E verification.");
+    }
 
     if (process.env.E2E_ADMIN_EMAIL && process.env.E2E_ADMIN_PASSWORD) {
       console.log("9. Single-admin /admin/login, step-up re-verification, and sign-out...");

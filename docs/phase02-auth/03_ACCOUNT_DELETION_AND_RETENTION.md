@@ -15,8 +15,16 @@ Owner-initiated account closure flows through [`executeAccountErasure`](file:///
 3. **Session Invalidation:**
    - Upon completion (including already-completed idempotent calls), `supabase.auth.signOut({ scope: "global" })` executes and logs warnings without rolling back already-committed account disablement.
 
-## Truthful Retention & Anonymization Scope
+## Truthful Retention, Export Scope & Anonymization Boundaries
 
+### DPDP Account Data Export ([`app/api/account/export/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/account/export/route.ts))
+- **Exported Creator & Workspace Data:** Creator account profile (`user_profiles`), workspace & membership metadata, bio profile, links, portfolio items/projects (`bio_gallery_items`, covering `image`, `video_embed`, and `project` items), collaborations, journal blog posts (`bio_blog_posts`), publication index (`bio_published_versions` — `id, version_number, handle_at_publish, published_at`), uploaded media metadata (`media_assets`), visitor inquiries (`bio_contact_submissions`), saved automation rule metadata, billing summaries (`subscriptions`, `payments`, `checkout_sessions`), and privacy requests (`data_requests`).
+- **Intentional Omissions & Redactions:**
+  - Internal secrets and security artifacts are strictly excluded (`bio_contact_submissions.rate_limit_key_hmac`, `private_integrations.instagram_credentials`, Cloudinary `cloudinary_public_id` / `cloudinary_asset_id`, session `token_hash`, auth password hashes).
+  - Historical large `snapshot_payload` JSON blobs on `bio_published_versions` are omitted to bound export size (active content is included in `bio_studio`).
+  - Operational/secondary tables (`handle_history`, `refund_events`, `coupon_redemptions`, `support_tickets`, `analytics_events`, `security_events`, `admin_audit_logs`) are excluded from the self-service bundle in this phase.
+
+### Account Closure Retention Boundaries
 Account closure does **not** claim universal physical wipe of every historical artifact. As reflected in UI copy ([`settings-form.tsx`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/dashboard/settings/settings-form.tsx)) and closure summaries ([`erase.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/lib/server/account/erase.ts)):
 
 - **Removed / Revoked / Anonymized:** Active `bio_profiles` unpublished and personal display fields cleared/anonymized; workspace marked `closed_anonymized` with `[Deleted Workspace]`; `user_profiles` marked `suspended` with anonymized synthetic email; Instagram credentials purged (`delete_instagram_credentials`) and connections marked `revoked`; automation rules disabled; Supabase Auth login banned & anonymized.

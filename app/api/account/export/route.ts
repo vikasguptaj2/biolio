@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
         .limit(500),
       db
         .from("bio_published_versions")
-        .select("id, version_number, handle_at_publish, published_at, created_at")
+        .select("id, version_number, handle_at_publish, published_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("version_number", { ascending: false })
         .limit(200),
