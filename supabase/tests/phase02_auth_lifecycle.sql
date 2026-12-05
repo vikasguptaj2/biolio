@@ -271,7 +271,12 @@ DECLARE
   v_claim1 jsonb;
   v_claim2 jsonb;
   v_claim3 jsonb;
+  v_claim4 jsonb;
+  v_prog jsonb;
+  v_comp jsonb;
   v_req_id uuid;
+  v_status text;
+  v_summary text;
   v_dup_rejected boolean := false;
 BEGIN
   INSERT INTO public.workspaces (id, name, owner_id, slug, status)
@@ -301,6 +306,72 @@ BEGIN
     RAISE EXCEPTION 'Expected takeover claim after lease release, got %', v_claim3;
   END IF;
 
+  -- Active lease owner can save checkpoint and renew lease
+  v_prog := public.update_account_deletion_progress(
+    v_req_id,
+    'worker-b',
+    'biolio_erasure_state:{"version":1,"auditLogged":true,"igRevoked":false,"rulesDisabled":false,"bioUnpublished":false,"workspaceClosed":false,"profileAnonymized":false,"authDisabled":false}',
+    60
+  );
+  IF (v_prog->>'ok')::boolean IS NOT TRUE OR NULLIF(v_prog->>'leaseExpiresAt', '') IS NULL THEN
+    RAISE EXCEPTION 'Active lease owner failed progress checkpoint/renewal: %', v_prog;
+  END IF;
+
+  -- Expired / stolen worker-a CANNOT overwrite worker-b checkpoint or finalize request
+  v_prog := public.update_account_deletion_progress(
+    v_req_id,
+    'worker-a',
+    'biolio_erasure_state:{"version":1,"auditLogged":false,"igRevoked":false,"rulesDisabled":false,"bioUnpublished":false,"workspaceClosed":false,"profileAnonymized":false,"authDisabled":false}',
+    60
+  );
+  IF (v_prog->>'ok')::boolean IS NOT FALSE OR v_prog->>'reason' IS DISTINCT FROM 'lease_stolen' THEN
+    RAISE EXCEPTION 'Stolen worker-a unexpectedly wrote progress: %', v_prog;
+  END IF;
+
+  v_comp := public.complete_account_deletion(v_req_id, 'worker-a', 'deleted@biolio.invalid', 'stale-final', now());
+  IF (v_comp->>'ok')::boolean IS NOT FALSE OR v_comp->>'reason' IS DISTINCT FROM 'lease_stolen' THEN
+    RAISE EXCEPTION 'Stolen worker-a unexpectedly completed deletion: %', v_comp;
+  END IF;
+
+  -- Expired lease owner (even before another worker claims) MUST be fenced out
+  UPDATE public.data_requests
+     SET completion_summary = 'biolio_erasure_state:{"version":1,"auditLogged":true,"leaseOwner":"worker-b","leaseExpiresAt":"2020-01-01T00:00:00.000Z"}'
+   WHERE id = v_req_id;
+
+  v_prog := public.update_account_deletion_progress(
+    v_req_id,
+    'worker-b',
+    'biolio_erasure_state:{"version":1,"auditLogged":true,"igRevoked":true}',
+    60
+  );
+  IF (v_prog->>'ok')::boolean IS NOT FALSE OR v_prog->>'reason' IS DISTINCT FROM 'lease_expired' THEN
+    RAISE EXCEPTION 'Expired worker-b unexpectedly updated checkpoint: %', v_prog;
+  END IF;
+
+  v_comp := public.complete_account_deletion(v_req_id, 'worker-b', 'deleted@biolio.invalid', 'expired-final', now());
+  IF (v_comp->>'ok')::boolean IS NOT FALSE OR v_comp->>'reason' IS DISTINCT FROM 'lease_expired' THEN
+    RAISE EXCEPTION 'Expired worker-b unexpectedly completed deletion: %', v_comp;
+  END IF;
+
+  -- New worker-d reclaims expired lease and finalizes cleanly; duplicate complete fails safely
+  v_claim4 := public.claim_or_create_account_deletion(v_other, v_other_ws, 'other@biolio.invalid', 'worker-d', 60);
+  IF v_claim4->>'outcome' IS DISTINCT FROM 'claimed' THEN
+    RAISE EXCEPTION 'Expected worker-d to reclaim expired lease, got %', v_claim4;
+  END IF;
+  v_comp := public.complete_account_deletion(v_req_id, 'worker-d', 'deleted@biolio.invalid', 'worker-d-final', now());
+  IF (v_comp->>'ok')::boolean IS NOT TRUE THEN
+    RAISE EXCEPTION 'Valid worker-d completion failed: %', v_comp;
+  END IF;
+  v_comp := public.complete_account_deletion(v_req_id, 'worker-d', 'deleted@biolio.invalid', 'overwrite-attempt', now());
+  SELECT status, completion_summary INTO STRICT v_status, v_summary FROM public.data_requests WHERE id = v_req_id;
+  IF (v_comp->>'ok')::boolean IS NOT FALSE OR v_comp->>'reason' IS DISTINCT FROM 'already_completed'
+     OR v_status IS DISTINCT FROM 'completed' OR v_summary IS DISTINCT FROM 'worker-d-final' THEN
+    RAISE EXCEPTION 'Completed deletion row overwritten or invalid state: comp=%, status=%, summary=%', v_comp, v_status, v_summary;
+  END IF;
+
+  -- Restore active processing deletion row momentarily to assert partial unique index blocks duplicates
+  UPDATE public.data_requests SET status = 'processing' WHERE id = v_req_id;
+
   -- Partial unique index blocks duplicate active deletion rows for same workspace/user
   BEGIN
     INSERT INTO public.data_requests (user_id, workspace_id, requester_email, request_type, status)
@@ -313,8 +384,12 @@ BEGIN
   END IF;
 
   IF pg_catalog.has_function_privilege('anon', 'public.claim_or_create_account_deletion(uuid, uuid, text, text, integer)', 'EXECUTE')
-     OR pg_catalog.has_function_privilege('authenticated', 'public.claim_or_create_account_deletion(uuid, uuid, text, text, integer)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'anon/authenticated must not have EXECUTE privilege on claim_or_create_account_deletion';
+     OR pg_catalog.has_function_privilege('authenticated', 'public.claim_or_create_account_deletion(uuid, uuid, text, text, integer)', 'EXECUTE')
+     OR pg_catalog.has_function_privilege('anon', 'public.update_account_deletion_progress(uuid, text, text, integer)', 'EXECUTE')
+     OR pg_catalog.has_function_privilege('authenticated', 'public.update_account_deletion_progress(uuid, text, text, integer)', 'EXECUTE')
+     OR pg_catalog.has_function_privilege('anon', 'public.complete_account_deletion(uuid, text, text, text, timestamptz)', 'EXECUTE')
+     OR pg_catalog.has_function_privilege('authenticated', 'public.complete_account_deletion(uuid, text, text, text, timestamptz)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'anon/authenticated must not have EXECUTE privilege on deletion lease RPCs';
   END IF;
 END $deletion_lease_check$;
 

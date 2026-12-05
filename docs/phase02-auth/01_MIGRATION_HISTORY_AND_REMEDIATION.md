@@ -22,7 +22,14 @@ To make clean local database resets and hosted production parity completely self
    - Idempotently adds `receipt_number TEXT` on `public.payments` (`ADD COLUMN IF NOT EXISTS receipt_number TEXT`), aligning clean local resets with [`src/types/database.types.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/src/types/database.types.ts) and [`app/api/account/export/route.ts`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/app/api/account/export/route.ts).
    - Ends with `NOTIFY pgrst, 'reload schema';`.
 
+## Forward Migration `20261205180000_phase02_deletion_lease_fencing.sql`
+
+To prevent an expired worker whose external Auth/API call exceeded the 60-second lease from overwriting a newer worker's checkpoint or finalized state, [`supabase/migrations/20261205180000_phase02_deletion_lease_fencing.sql`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/supabase/migrations/20261205180000_phase02_deletion_lease_fencing.sql) adds two `service_role`-only RPCs (`SECURITY DEFINER`, `SET search_path = ''`, row-locked `FOR UPDATE`):
+
+- `public.update_account_deletion_progress(p_request_id, p_lease_owner, p_summary, p_lease_seconds)`: validates `leaseOwner` and non-expired `leaseExpiresAt` before writing a checkpoint, atomically extending `leaseExpiresAt`.
+- `public.complete_account_deletion(p_request_id, p_lease_owner, p_requester_email, p_summary, p_completed_at)`: validates active lease ownership and `status = 'processing'` before transitioning to `'completed'`, returning `'lease_stolen'`, `'lease_expired'`, or `'already_completed'` safely instead of clobbering newer state.
+
 ## Repository Hygiene & Remote Ledger Status
 
 - Tracked generated local CLI metadata files (`supabase/.branches/*`, `supabase/.temp/*`) were excluded via [`.gitignore`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/.gitignore) (`/supabase/.branches/`, `/supabase/.temp/`) and untracked from Git index while keeping [`.env.example`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/.env.example) sanitized.
-- Remote migration-ledger alignment on Supabase project `ainjrwbmsndsypbblqqo` remains a separate founder-approved operations step (never auto-repaired blindly).
+- Remote migration-ledger alignment on Supabase project `ainjrwbmsndsypbblqqo` (`32` remote entries vs `44` local migration files, including the 4 live December migrations and new forward fencing migration `20261205180000`) is documented in [`05_HOSTED_MIGRATION_RECONCILIATION_RUNBOOK.md`](file:///c:/Users/vikas/AI-Product-OS/Projects/Biolio/web/docs/phase02-auth/05_HOSTED_MIGRATION_RECONCILIATION_RUNBOOK.md) and must not be mutated without explicit founder approval.

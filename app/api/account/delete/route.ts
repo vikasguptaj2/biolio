@@ -5,7 +5,9 @@ import {
 } from "@/lib/server/account/erase";
 import {
   claimAccountDeletionLeaseWithDb,
+  completeAccountDeletionWithDb,
   releaseAccountDeletionLeaseWithDb,
+  updateAccountDeletionProgressWithDb,
 } from "@/lib/server/account/reconcile";
 import { readBoundedText } from "@/lib/server/http/bounded-body";
 import {
@@ -132,28 +134,18 @@ export async function POST(request: NextRequest) {
           }
           return data.id;
         },
-        async updateDeletionRequestSummary(requestId, summary) {
-          const { error } = await db
-            .from("data_requests")
-            .update({ completion_summary: summary })
-            .eq("id", requestId);
-          if (error) {
-            throw new Error("Could not update deletion workflow progress.");
-          }
+        async updateDeletionRequestSummary(requestId, summary, leaseOwner) {
+          await updateAccountDeletionProgressWithDb(db, requestId, summary, leaseOwner);
         },
-        async markDeletionRequestCompleted(requestId, requesterEmail, summary, nowIso) {
-          const { error } = await db
-            .from("data_requests")
-            .update({
-              status: "completed",
-              completed_at: nowIso,
-              requester_email: requesterEmail,
-              completion_summary: summary,
-            })
-            .eq("id", requestId);
-          if (error) {
-            throw new Error("Could not finalize deletion tracking record.");
-          }
+        async markDeletionRequestCompleted(requestId, requesterEmail, summary, nowIso, leaseOwner) {
+          await completeAccountDeletionWithDb(
+            db,
+            requestId,
+            requesterEmail,
+            summary,
+            nowIso,
+            leaseOwner
+          );
         },
         async insertErasureAuditEvent(entry) {
           const { error } = await db.from("security_events").insert({

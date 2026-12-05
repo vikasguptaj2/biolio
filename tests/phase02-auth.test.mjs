@@ -297,6 +297,8 @@ test("AUTH-02, Settings, Export & Reconcile structural security invariants", () 
   assert.match(adminAuthTs, /signOut\(\{\s*scope:\s*"local"\s*\}\)/);
   const deleteApiTs = readRel("app/api/account/delete/route.ts");
   assert.match(deleteApiTs, /claimAccountDeletionLeaseWithDb/);
+  assert.match(deleteApiTs, /updateAccountDeletionProgressWithDb/);
+  assert.match(deleteApiTs, /completeAccountDeletionWithDb/);
   assert.match(deleteApiTs, /releaseAccountDeletionLeaseWithDb/);
 
   // Export uses explicit safe projections & omits internal rate_limit_key_hmac
@@ -477,4 +479,63 @@ test("DPDP deletion lease rejects concurrent execution with 409 DELETION_IN_PROG
   });
   assert.equal(skipped, null);
   assert.equal(mutations, 0);
+});
+
+test("DPDP deletion aborts cleanly with 409 DELETION_LEASE_LOST when lease expires mid-workflow without overwriting newer worker state", async () => {
+  let laterStepCalled = false;
+  let checkpointCalls = 0;
+
+  const stolenDeps = {
+    async findLatestDeletionRequest() { return null; },
+    async createProcessingDeletionRequest() { return "req-never"; },
+    async claimDeletionLease() {
+      return { outcome: "claimed", requestId: "req-fenced-1", completionSummary: null };
+    },
+    async releaseDeletionLease() {},
+    async updateDeletionRequestSummary(_id, _summary, leaseOwner) {
+      checkpointCalls += 1;
+      assert.equal(leaseOwner, "worker-expired");
+      throw new AccountErasureError(409, "DELETION_LEASE_LOST", "Lease expired.");
+    },
+    async markDeletionRequestCompleted() { laterStepCalled = true; },
+    async insertErasureAuditEvent() {},
+    async findInstagramConnectionId() { laterStepCalled = true; return null; },
+    async deleteInstagramCredentials() { laterStepCalled = true; },
+    async revokeInstagramConnection() { laterStepCalled = true; },
+    async disableAutomationRules() { laterStepCalled = true; },
+    async unpublishAndAnonymizeBioProfile() { laterStepCalled = true; },
+    async closeAndAnonymizeWorkspace() { laterStepCalled = true; },
+    async anonymizeUserProfile() { laterStepCalled = true; },
+    async disableAuthIdentity() { laterStepCalled = true; },
+    async signOutGlobal() { laterStepCalled = true; },
+  };
+
+  await assert.rejects(
+    () =>
+      executeAccountErasure(stolenDeps, {
+        userId: "user-fenced",
+        userEmail: "fenced@example.invalid",
+        workspaceId: "ws-fenced",
+        workspaceSlug: "fenced-handle",
+        actorRole: "owner",
+        confirmSlug: "fenced-handle",
+        leaseOwner: "worker-expired",
+      }),
+    (err) => err instanceof AccountErasureError && err.status === 409 && err.code === "DELETION_LEASE_LOST"
+  );
+  // 1st call fails with DELETION_LEASE_LOST; persistStepError MUST NOT follow or overwrite.
+  assert.equal(checkpointCalls, 1);
+  assert.equal(laterStepCalled, false);
+
+  // Stalled reconciler treats mid-flight lease loss as safe back-off (returns null).
+  const backedOff = await resumeStalledDeletionRequest(stolenDeps, {
+    requestId: "req-fenced-1",
+    userId: "user-fenced",
+    userEmail: "fenced@example.invalid",
+    workspaceId: "ws-fenced",
+    existingStatus: "processing",
+    existingSummary: 'biolio_erasure_state:{"version":1,"auditLogged":false,"igRevoked":false,"rulesDisabled":false,"bioUnpublished":false,"workspaceClosed":false,"profileAnonymized":false,"authDisabled":false}',
+    leaseOwner: "worker-expired",
+  });
+  assert.equal(backedOff, null);
 });

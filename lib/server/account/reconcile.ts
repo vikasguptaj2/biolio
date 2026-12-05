@@ -1,6 +1,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
+  AccountErasureError,
   resumeStalledDeletionRequest,
   type AccountErasureDeps,
   type ClaimDeletionLeaseResult,
@@ -64,6 +65,103 @@ export async function releaseAccountDeletionLeaseWithDb(
   });
 }
 
+const LEASE_CONFLICT_REASONS = new Set([
+  "lease_stolen",
+  "lease_expired",
+  "already_completed",
+  "completed",
+]);
+
+export async function updateAccountDeletionProgressWithDb(
+  db: ReturnType<typeof createAdminClient>,
+  requestId: string,
+  summary: string,
+  leaseOwner?: string
+): Promise<void> {
+  if (!leaseOwner) {
+    const { error } = await db
+      .from("data_requests")
+      .update({ completion_summary: summary })
+      .eq("id", requestId)
+      .eq("status", "processing");
+    if (error) {
+      throw new Error("Could not update deletion workflow progress.");
+    }
+    return;
+  }
+
+  const { data, error } = await db.rpc("update_account_deletion_progress", {
+    p_request_id: requestId,
+    p_lease_owner: leaseOwner,
+    p_summary: summary,
+    p_lease_seconds: 60,
+  });
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Could not update deletion workflow progress.");
+  }
+
+  const raw = data as Record<string, unknown>;
+  if (raw.ok === true) return;
+  const reason = typeof raw.reason === "string" ? raw.reason : "unknown";
+  if (LEASE_CONFLICT_REASONS.has(reason)) {
+    throw new AccountErasureError(
+      409,
+      "DELETION_LEASE_LOST",
+      "Account closure lease expired or is already finalized by another worker."
+    );
+  }
+  throw new Error("Could not update deletion workflow progress.");
+}
+
+export async function completeAccountDeletionWithDb(
+  db: ReturnType<typeof createAdminClient>,
+  requestId: string,
+  requesterEmail: string,
+  summary: string,
+  nowIso: string,
+  leaseOwner?: string
+): Promise<void> {
+  if (!leaseOwner) {
+    const { error } = await db
+      .from("data_requests")
+      .update({
+        status: "completed",
+        completed_at: nowIso,
+        requester_email: requesterEmail,
+        completion_summary: summary,
+      })
+      .eq("id", requestId)
+      .eq("status", "processing");
+    if (error) {
+      throw new Error("Could not finalize deletion tracking record.");
+    }
+    return;
+  }
+
+  const { data, error } = await db.rpc("complete_account_deletion", {
+    p_request_id: requestId,
+    p_lease_owner: leaseOwner,
+    p_requester_email: requesterEmail,
+    p_summary: summary,
+    p_completed_at: nowIso,
+  });
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Could not finalize deletion tracking record.");
+  }
+
+  const raw = data as Record<string, unknown>;
+  if (raw.ok === true) return;
+  const reason = typeof raw.reason === "string" ? raw.reason : "unknown";
+  if (LEASE_CONFLICT_REASONS.has(reason)) {
+    throw new AccountErasureError(
+      409,
+      "DELETION_LEASE_LOST",
+      "Account closure lease expired or is already finalized by another worker."
+    );
+  }
+  throw new Error("Could not finalize deletion tracking record.");
+}
+
 export function createAdminErasureDeps(
   db: ReturnType<typeof createAdminClient>,
   signOutCurrentSession?: () => Promise<void>,
@@ -97,28 +195,18 @@ export function createAdminErasureDeps(
       }
       return data.id;
     },
-    async updateDeletionRequestSummary(requestId, summary) {
-      const { error } = await db
-        .from("data_requests")
-        .update({ completion_summary: summary })
-        .eq("id", requestId);
-      if (error) {
-        throw new Error("Could not update deletion workflow progress.");
-      }
+    async updateDeletionRequestSummary(requestId, summary, leaseOwner) {
+      await updateAccountDeletionProgressWithDb(db, requestId, summary, leaseOwner);
     },
-    async markDeletionRequestCompleted(requestId, requesterEmail, summary, nowIso) {
-      const { error } = await db
-        .from("data_requests")
-        .update({
-          status: "completed",
-          completed_at: nowIso,
-          requester_email: requesterEmail,
-          completion_summary: summary,
-        })
-        .eq("id", requestId);
-      if (error) {
-        throw new Error("Could not finalize deletion tracking record.");
-      }
+    async markDeletionRequestCompleted(requestId, requesterEmail, summary, nowIso, leaseOwner) {
+      await completeAccountDeletionWithDb(
+        db,
+        requestId,
+        requesterEmail,
+        summary,
+        nowIso,
+        leaseOwner
+      );
     },
     async insertErasureAuditEvent(entry) {
       const { error } = await db.from("security_events").insert({

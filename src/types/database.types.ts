@@ -3567,6 +3567,16 @@ export type Database = {
         }
         Returns: Json
       }
+      complete_account_deletion: {
+        Args: {
+          p_completed_at: string
+          p_lease_owner: string
+          p_request_id: string
+          p_requester_email: string
+          p_summary: string
+        }
+        Returns: Json
+      }
       confirm_coupon_redemption: {
         Args: { p_redemption_id: string; p_subscription_id: string }
         Returns: boolean
@@ -3811,6 +3821,15 @@ export type Database = {
           p_message: string
           p_name: string
           p_request_id: string
+        }
+        Returns: Json
+      }
+      update_account_deletion_progress: {
+        Args: {
+          p_lease_owner: string
+          p_lease_seconds?: number
+          p_request_id: string
+          p_summary: string
         }
         Returns: Json
       }

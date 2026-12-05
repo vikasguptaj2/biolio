@@ -185,6 +185,18 @@ async function run() {
         p_request_id: "00000000-0000-0000-0000-000000000000",
         p_lease_owner: "unauth-check",
       },
+      update_account_deletion_progress: {
+        p_request_id: "00000000-0000-0000-0000-000000000000",
+        p_lease_owner: "unauth-check",
+        p_summary: "biolio_erasure_state:{}",
+      },
+      complete_account_deletion: {
+        p_request_id: "00000000-0000-0000-0000-000000000000",
+        p_lease_owner: "unauth-check",
+        p_requester_email: "unauth@biolio.invalid",
+        p_summary: "final",
+        p_completed_at: "2026-12-05T00:00:00Z",
+      },
     };
     for (const [fn, payload] of Object.entries(leaseRpcArgs)) {
       for (const [label, bearer] of [
@@ -207,25 +219,50 @@ async function run() {
       }
     }
 
-    const serviceClaimValidate = await fetch(`${url}/rest/v1/rpc/claim_or_create_account_deletion`, {
-      method: "POST",
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        p_user_id: null,
-        p_workspace_id: null,
-        p_requester_email: "x@biolio.invalid",
-        p_lease_owner: "schema-check",
-      }),
-    });
-    assert.equal(
-      serviceClaimValidate.status,
-      400,
-      `Expected service_role RPC claim_or_create_account_deletion to be exposed and validate nulls with 400, got ${serviceClaimValidate.status}`
-    );
+    for (const [fn, badPayload] of [
+      [
+        "claim_or_create_account_deletion",
+        {
+          p_user_id: null,
+          p_workspace_id: null,
+          p_requester_email: "x@biolio.invalid",
+          p_lease_owner: "schema-check",
+        },
+      ],
+      [
+        "update_account_deletion_progress",
+        {
+          p_request_id: null,
+          p_lease_owner: "schema-check",
+          p_summary: "biolio_erasure_state:{}",
+        },
+      ],
+      [
+        "complete_account_deletion",
+        {
+          p_request_id: null,
+          p_lease_owner: "schema-check",
+          p_requester_email: "x@biolio.invalid",
+          p_summary: "final",
+          p_completed_at: "2026-12-05T00:00:00Z",
+        },
+      ],
+    ]) {
+      const svcCheck = await fetch(`${url}/rest/v1/rpc/${fn}`, {
+        method: "POST",
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(badPayload),
+      });
+      assert.equal(
+        svcCheck.status,
+        400,
+        `Expected service_role RPC ${fn} to be exposed and validate nulls with 400, got ${svcCheck.status}`
+      );
+    }
 
     const paymentsExportCols = await adminDb
       .from("payments")

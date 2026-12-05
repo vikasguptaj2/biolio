@@ -62,8 +62,14 @@ export interface AccountErasureDeps {
     leaseSeconds?: number;
   }): Promise<ClaimDeletionLeaseResult>;
   releaseDeletionLease?(requestId: string, leaseOwner: string): Promise<void>;
-  updateDeletionRequestSummary(requestId: string, summary: string): Promise<void>;
-  markDeletionRequestCompleted(requestId: string, requesterEmail: string, summary: string, nowIso: string): Promise<void>;
+  updateDeletionRequestSummary(requestId: string, summary: string, leaseOwner?: string): Promise<void>;
+  markDeletionRequestCompleted(
+    requestId: string,
+    requesterEmail: string,
+    summary: string,
+    nowIso: string,
+    leaseOwner?: string
+  ): Promise<void>;
   insertErasureAuditEvent(input: {
     userId: string;
     workspaceId: string;
@@ -138,16 +144,24 @@ export function serializeErasureProgress(state: ErasureProgressState): string {
   return PROGRESS_PREFIX + JSON.stringify(state);
 }
 
+function rethrowIfLeaseLost(err: unknown): void {
+  if (err instanceof AccountErasureError && err.code === "DELETION_LEASE_LOST") {
+    throw err;
+  }
+}
+
 async function persistStepError(
   deps: AccountErasureDeps,
   requestId: string,
   state: ErasureProgressState,
-  failedStep: string
+  failedStep: string,
+  leaseOwner?: string
 ): Promise<void> {
   await deps
     .updateDeletionRequestSummary(
       requestId,
-      serializeErasureProgress({ ...state, lastFailedStep: failedStep })
+      serializeErasureProgress({ ...state, lastFailedStep: failedStep }),
+      leaseOwner
     )
     .catch(() => undefined);
 }
@@ -162,6 +176,7 @@ async function runRemainingErasureSteps(
     actorRole: "owner";
     anonymizedEmail: string;
     nowIso: string;
+    leaseOwner?: string;
     state: ErasureProgressState;
   }
 ): Promise<AccountErasureResult> {
@@ -172,6 +187,7 @@ async function runRemainingErasureSteps(
     actorRole,
     anonymizedEmail,
     nowIso,
+    leaseOwner,
     state,
   } = input;
 
@@ -186,9 +202,10 @@ async function runRemainingErasureSteps(
       });
       state.auditLogged = true;
       delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "audit_log");
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "audit_log", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_UNAVAILABLE",
@@ -207,9 +224,10 @@ async function runRemainingErasureSteps(
       }
       state.igRevoked = true;
       delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "instagram_revocation");
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "instagram_revocation", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_INCOMPLETE",
@@ -224,9 +242,10 @@ async function runRemainingErasureSteps(
       await deps.disableAutomationRules(workspaceId, nowIso);
       state.rulesDisabled = true;
       delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "automation_pause");
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "automation_pause", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_INCOMPLETE",
@@ -241,9 +260,10 @@ async function runRemainingErasureSteps(
       await deps.unpublishAndAnonymizeBioProfile(workspaceId, nowIso);
       state.bioUnpublished = true;
       delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "bio_unpublish");
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "bio_unpublish", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_INCOMPLETE",
@@ -258,9 +278,10 @@ async function runRemainingErasureSteps(
       await deps.closeAndAnonymizeWorkspace(workspaceId, nowIso);
       state.workspaceClosed = true;
       delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "workspace_close");
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "workspace_close", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_INCOMPLETE",
@@ -275,9 +296,10 @@ async function runRemainingErasureSteps(
       await deps.anonymizeUserProfile(userId, anonymizedEmail, nowIso);
       state.profileAnonymized = true;
       delete state.lastFailedStep;
-      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state));
-    } catch {
-      await persistStepError(deps, requestId, state, "profile_anonymize");
+      await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "profile_anonymize", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_INCOMPLETE",
@@ -286,17 +308,23 @@ async function runRemainingErasureSteps(
     }
   }
 
-  // 7. Anonymize and ban Supabase Auth identity; durably checkpoint progress before finalization.
+  // 7. Renew lease right before external Auth ban, then anonymize/ban identity and checkpoint.
   if (!state.authDisabled) {
     try {
+      if (deps.claimDeletionLease) {
+        await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+      }
       await deps.disableAuthIdentity(userId, anonymizedEmail);
       state.authDisabled = true;
       delete state.lastFailedStep;
-      await deps
-        .updateDeletionRequestSummary(requestId, serializeErasureProgress(state))
-        .catch(() => undefined);
-    } catch {
-      await persistStepError(deps, requestId, state, "auth_disable");
+      try {
+        await deps.updateDeletionRequestSummary(requestId, serializeErasureProgress(state), leaseOwner);
+      } catch (checkpointErr) {
+        rethrowIfLeaseLost(checkpointErr);
+      }
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "auth_disable", leaseOwner);
       throw new AccountErasureError(
         503,
         "ERASURE_INCOMPLETE",
@@ -305,19 +333,26 @@ async function runRemainingErasureSteps(
     }
   }
 
-  // 8. Finalize DPDP request & clear active session
-  delete state.leaseOwner;
-  delete state.leaseExpiresAt;
+  // 8. Finalize DPDP request (ownership-fenced when leaseOwner is active) & clear active session
   try {
-    await deps.markDeletionRequestCompleted(requestId, anonymizedEmail, FINAL_SUMMARY, nowIso);
-  } catch {
-    await persistStepError(deps, requestId, state, "finalize_request");
+    await deps.markDeletionRequestCompleted(
+      requestId,
+      anonymizedEmail,
+      FINAL_SUMMARY,
+      nowIso,
+      leaseOwner
+    );
+  } catch (err) {
+    rethrowIfLeaseLost(err);
+    await persistStepError(deps, requestId, state, "finalize_request", leaseOwner);
     throw new AccountErasureError(
       503,
       "ERASURE_INCOMPLETE",
       "Account credentials were disabled; finalizing the closure record is queued for automatic reconciliation."
     );
   }
+  delete state.leaseOwner;
+  delete state.leaseExpiresAt;
   await deps.signOutGlobal().catch(() => undefined);
 
   return {
@@ -463,6 +498,7 @@ export async function executeAccountErasure(
       actorRole: input.actorRole,
       anonymizedEmail,
       nowIso,
+      leaseOwner: deps.claimDeletionLease ? leaseOwner : undefined,
       state,
     });
   } finally {
@@ -528,8 +564,14 @@ export async function resumeStalledDeletionRequest(
       actorRole: "owner",
       anonymizedEmail: buildAnonymizedEmail(input.userId),
       nowIso: input.nowIso || new Date().toISOString(),
+      leaseOwner: deps.claimDeletionLease ? leaseOwner : undefined,
       state,
     });
+  } catch (err) {
+    if (err instanceof AccountErasureError && err.code === "DELETION_LEASE_LOST") {
+      return null;
+    }
+    throw err;
   } finally {
     if (deps.releaseDeletionLease) {
       await deps.releaseDeletionLease(input.requestId, leaseOwner).catch(() => undefined);
