@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import {
   requireWorkspaceAccess,
   verifySameOrigin,
@@ -8,6 +9,7 @@ import {
 } from "@/lib/server/http/guard";
 
 const VALID_STATUSES = ["new", "read", "replied", "archived", "spam"] as const;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type InquiryStatus = (typeof VALID_STATUSES)[number];
 
 export async function GET(request: NextRequest) {
@@ -68,11 +70,11 @@ export async function PATCH(request: NextRequest) {
       module: "bio",
     });
 
-    const body = await request.json().catch(() => ({}));
-    const inquiryId = String(body.id || "").trim();
-    const newStatus = String(body.status || "").trim().toLowerCase() as InquiryStatus;
+    const body = await readBoundedJson(request, 8_192, "Invalid inquiry update payload.");
+    const inquiryId = typeof body.id === "string" ? body.id.trim() : "";
+    const newStatus = typeof body.status === "string" ? body.status.trim().toLowerCase() as InquiryStatus : "" as InquiryStatus;
 
-    if (!inquiryId || !VALID_STATUSES.includes(newStatus)) {
+    if (!UUID_REGEX.test(inquiryId) || !VALID_STATUSES.includes(newStatus)) {
       throw new RouteAccessError(
         422,
         "VALIDATION_ERROR",
@@ -100,7 +102,10 @@ export async function PATCH(request: NextRequest) {
       throw new RouteAccessError(404, "NOT_FOUND", "Inquiry not found in this workspace.");
     }
 
-    return NextResponse.json({ ok: true, inquiry: updated });
+    return NextResponse.json(
+      { ok: true, inquiry: updated },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err) {
     return handleRouteError(err);
   }

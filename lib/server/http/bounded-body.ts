@@ -24,3 +24,20 @@ export async function readBoundedText(request: Request, maxBytes: number): Promi
     reader.releaseLock();
   }
 }
+
+export async function readBoundedJson(
+  request: Request,
+  maxBytes: number,
+  invalidMessage = "Invalid request body.",
+): Promise<Record<string, unknown>> {
+  const raw = await readBoundedText(request, maxBytes);
+  try {
+    const parsed: unknown = JSON.parse(raw || "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected JSON object");
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new RouteAccessError(400, "VALIDATION_ERROR", invalidMessage);
+  }
+}

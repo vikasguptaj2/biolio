@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   Settings,
   Save,
@@ -585,6 +586,22 @@ export function WorkspaceSettingsForm({
                 {exporting ? "Preparing archive..." : "Download JSON export"}
               </button>
             </div>
+            {(memberRole === "owner" || memberRole === "admin") && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-[#eee6dc] bg-[#fffdf8] p-4">
+                <div>
+                  <h3 className="text-xs font-bold text-[#211b29]">Payment history &amp; prior receipts</h3>
+                  <p className="mt-1 text-[11px] text-[#6b606e]">
+                    Commercial plan purchases are paused during the free portfolio pilot. Review any historical payments or refunds for your workspace.
+                  </p>
+                </div>
+                <Link
+                  href="/dashboard/billing"
+                  className="shrink-0 inline-flex items-center justify-center rounded-lg border border-[#d8cec2] bg-[#f4efe7] px-4 py-2 text-xs font-bold text-[#211b29] hover:bg-[#eae2dc]"
+                >
+                  View payment history
+                </Link>
+              </div>
+            )}
             {exportErr && (
               <div role="alert" className="rounded-lg bg-[#fce8df] p-3 text-xs text-[#842029]">
                 {exportErr}

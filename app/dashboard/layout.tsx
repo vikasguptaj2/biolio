@@ -8,7 +8,6 @@ import {
   LayoutDashboard,
   Globe,
   BarChart3,
-  CreditCard,
   Image as ImageIcon,
   Settings,
   ExternalLink,
@@ -65,7 +64,6 @@ async function DashboardSessionLayout({
     profile,
     workspace,
     resolvedWorkspace,
-    membership,
     entitlements: sessionEntitlements,
     isSuspended,
     isAccessUnavailable,
@@ -152,7 +150,6 @@ async function DashboardSessionLayout({
     { href: "/dashboard/media", title: "Media library", Icon: ImageIcon },
     { href: "/dashboard/inquiries", title: "Inquiry inbox", Icon: Inbox },
     { href: "/dashboard/analytics", title: "Analytics", Icon: BarChart3 },
-    ...(membership?.role === "owner" || membership?.role === "admin" ? [{ href: "/dashboard/billing", title: "Payment history", Icon: CreditCard }] : []),
     { href: "/dashboard/settings", title: "Settings", Icon: Settings },
   ];
 

@@ -100,7 +100,10 @@ export async function getBioStudio(request?: NextRequest) {
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
     const db = createAdminClient();
     const profile = await ensureProfile(db, access);
-    const [linksResult, galleryResult, collaborationsResult, postsResult, inquiriesResult, versionsResult, mediaResult] = await Promise.all([
+    const shouldFetchPublic = Boolean(
+      profile.is_published && profile.current_published_version_id && profile.moderation_state === "normal"
+    );
+    const [linksResult, galleryResult, collaborationsResult, postsResult, inquiriesResult, versionsResult, mediaResult, publicBio] = await Promise.all([
       db.from("bio_links").select("*").eq("workspace_id", access.workspaceId).order("position", { ascending: true }),
       db.from("bio_gallery_items").select("*").eq("workspace_id", access.workspaceId).order("position", { ascending: true }),
       db.from("bio_collaborations").select("*").eq("workspace_id", access.workspaceId).order("position", { ascending: true }),
@@ -113,6 +116,7 @@ export async function getBioStudio(request?: NextRequest) {
           ? db.from("media_assets").select("id, purpose, resource_type, secure_url").eq("workspace_id", access.workspaceId).eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", ids)
           : Promise.resolve({ data: [], error: null });
       })(),
+      shouldFetchPublic ? getPublishedBio(profile.handle) : Promise.resolve(null),
     ]);
     if ([linksResult, galleryResult, collaborationsResult, postsResult, inquiriesResult, versionsResult, mediaResult].some((result) => result.error)) {
       throw new RouteAccessError(503, "BIO_UNAVAILABLE", "Your creator website data could not be loaded. Please retry shortly.");
@@ -120,7 +124,6 @@ export async function getBioStudio(request?: NextRequest) {
     const assetUrl = (id: unknown, purpose: "avatar" | "cover") =>
       mediaResult.data?.find((asset) => asset.id === id && asset.purpose === purpose)?.secure_url || null;
 
-    const publicBio = profile.is_published && profile.current_published_version_id ? await getPublishedBio(profile.handle) : null;
     const publicUrl = publicBio?.status === "ok" && publicBio.workspace_id === access.workspaceId
       ? new URL("/" + profile.handle, publicSiteOrigin(request?.nextUrl.origin)).href : null;
     const contentMediaIds = [...new Set([
@@ -332,13 +335,50 @@ export async function saveBioStudio(request: NextRequest) {
 
     const avatarId = has(body, "avatarMediaId") ? normalizeHandleId(body.avatarMediaId) || null : profile.avatar_media_id;
     const coverId = has(body, "coverMediaId") ? normalizeHandleId(body.coverMediaId) || null : profile.cover_media_id;
-    const mediaIds = [...new Set([avatarId, coverId].filter((id): id is string => typeof id === "string"))];
-    const { data: profileAssets, error: profileAssetsError } = mediaIds.length
-      ? await db.from("media_assets").select("id, purpose, secure_url").eq("workspace_id", access.workspaceId).eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", mediaIds)
+    const providedLinks = has(body, "links") ? normalizeLinks(body.links) : null;
+
+    let galleryIds: string[] = [];
+    if (has(body, "gallery")) {
+      if (!Array.isArray(body.gallery) || body.gallery.length > 200) throw new RouteAccessError(422, "VALIDATION_ERROR", "Portfolio items must be a list of 200 items or fewer.");
+      galleryIds = [...new Set(body.gallery.map((item) => item && typeof item === "object" && typeof (item as JsonRecord).media_asset_id === "string" ? String((item as JsonRecord).media_asset_id).trim() : "").filter(Boolean))];
+      if (galleryIds.some((id) => !UUID.test(id))) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "A portfolio image reference is invalid.");
+    }
+
+    const providedCollaborations = has(body, "collaborations") ? normalizeCollaborations(body.collaborations) : null;
+    let normalizedPosts: JsonObject[] | null = null;
+    let inlineIds: string[] = [];
+    if (has(body, "blogPosts")) {
+      if (!access.entitlements.canUseBlogPublishing) throw new RouteAccessError(402, "MODULE_LOCKED", "Blog publishing is not included in your current plan.");
+      normalizedPosts = normalizeBlogPosts(body.blogPosts);
+      inlineIds = [...new Set(normalizedPosts.flatMap(row => articleImageIds(row.content_json)))];
+    }
+
+    const blogCoverIds = [...new Set((normalizedPosts || []).map(row => row.cover_media_id).filter((id): id is string => typeof id === "string"))];
+    const collabLogoIds = [...new Set((providedCollaborations || []).map(row => row.logo_media_id).filter((id): id is string => typeof id === "string"))];
+    const allMediaIds = [...new Set([
+      ...[avatarId, coverId].filter((id): id is string => typeof id === "string"),
+      ...galleryIds,
+      ...inlineIds,
+      ...blogCoverIds,
+      ...collabLogoIds,
+    ])];
+
+    const { data: referencedAssets, error: referencedAssetsError } = allMediaIds.length
+      ? await db
+          .from("media_assets")
+          .select("id, purpose, resource_type, secure_url")
+          .eq("workspace_id", access.workspaceId)
+          .eq("resource_type", "image")
+          .in("lifecycle_state", ["finalized", "published"])
+          .in("id", allMediaIds)
       : { data: [], error: null };
-    const profileAssetMap = new Map<string, { purpose: string; secure_url: string }>((profileAssets || []).map((asset: { id: string; purpose: string; secure_url: string }) => [asset.id, asset]));
+    if (referencedAssetsError) {
+      throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "The image library is temporarily unavailable.");
+    }
+    const assetById = new Map((referencedAssets || []).map((asset) => [asset.id, asset]));
+
     for (const [id, purpose] of [[avatarId, "avatar"], [coverId, "cover"]] as const) {
-      if (id && (profileAssetsError || profileAssetMap.get(id)?.purpose !== purpose)) {
+      if (id && assetById.get(id)?.purpose !== purpose) {
         throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Choose a finalized image uploaded for the matching profile field.");
       }
     }
@@ -348,47 +388,32 @@ export async function saveBioStudio(request: NextRequest) {
       ? (profile.theme_config as JsonObject)
       : {};
     const nextTheme: JsonObject = { ...rawTheme };
-    if (has(body, "avatarMediaId")) nextTheme.avatar_url = avatarId ? profileAssetMap.get(avatarId)?.secure_url ?? null : null;
-    if (has(body, "coverMediaId")) nextTheme.cover_url = coverId ? profileAssetMap.get(coverId)?.secure_url ?? null : null;
+    if (has(body, "avatarMediaId")) nextTheme.avatar_url = avatarId ? assetById.get(avatarId)?.secure_url ?? null : null;
+    if (has(body, "coverMediaId")) nextTheme.cover_url = coverId ? assetById.get(coverId)?.secure_url ?? null : null;
     if (has(body, "showBiolioBranding")) nextTheme.show_biolio_branding = access.entitlements.canRemoveBiolioBranding ? Boolean(body.showBiolioBranding) : true;
     if (has(body, "avatarMediaId") || has(body, "coverMediaId") || has(body, "showBiolioBranding")) profileFields.theme_config = nextTheme;
 
-    const providedLinks = has(body, "links") ? normalizeLinks(body.links) : null;
     let normalizedGallery: JsonObject[] | null = null;
     if (has(body, "gallery")) {
-      if (!Array.isArray(body.gallery) || body.gallery.length > 200) throw new RouteAccessError(422, "VALIDATION_ERROR", "Portfolio items must be a list of 200 items or fewer.");
-      const galleryIds = [...new Set(body.gallery.map((item) => item && typeof item === "object" && typeof (item as JsonRecord).media_asset_id === "string" ? String((item as JsonRecord).media_asset_id).trim() : "").filter(Boolean))];
-      if (galleryIds.some((id) => !UUID.test(id))) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "A portfolio image reference is invalid.");
-      const { data: galleryAssets, error: galleryAssetError } = galleryIds.length
-        ? await db.from("media_assets").select("id, secure_url, resource_type").eq("workspace_id", access.workspaceId).eq("purpose", "gallery").in("lifecycle_state", ["finalized", "published"]).in("id", galleryIds)
-        : { data: [], error: null };
-      if (galleryAssetError || (galleryAssets || []).length !== galleryIds.length) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "A portfolio image must be a finalized upload from this workspace.");
-      normalizedGallery = normalizeGallery(body.gallery, new Map((galleryAssets || []).map((asset) => [asset.id, asset])));
-    }
-    const providedCollaborations = has(body, "collaborations") ? normalizeCollaborations(body.collaborations) : null;
-    let normalizedPosts: JsonObject[] | null = null;
-    if (has(body, "blogPosts")) {
-      if (!access.entitlements.canUseBlogPublishing) throw new RouteAccessError(402, "MODULE_LOCKED", "Blog publishing is not included in your current plan.");
-      normalizedPosts = normalizeBlogPosts(body.blogPosts);
-      const inlineIds = [...new Set(normalizedPosts.flatMap(row => articleImageIds(row.content_json)))];
-      if (inlineIds.length) {
-        const { data, error } = await db.from("media_assets").select("id").eq("workspace_id", access.workspaceId)
-          .eq("resource_type", "image").in("lifecycle_state", ["finalized", "published"]).in("id", inlineIds);
-        if (error) throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "Article images could not be verified.");
-        if (data?.length !== inlineIds.length) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Article images must belong to your workspace.");
+      const galleryAssetMap = new Map<string, { secure_url: string; resource_type: string }>();
+      for (const id of galleryIds) {
+        const asset = assetById.get(id);
+        if (!asset || asset.purpose !== "gallery") {
+          throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "A portfolio image must be a finalized upload from this workspace.");
+        }
+        galleryAssetMap.set(id, asset);
       }
+      normalizedGallery = normalizeGallery(body.gallery, galleryAssetMap);
     }
 
-    for (const [rows, field, purpose] of [
-      [normalizedPosts, "cover_media_id", "blog_cover"],
-      [providedCollaborations, "logo_media_id", "collab_logo"],
-    ] as const) {
-      const ids = [...new Set((rows || []).map(row => row[field]).filter((id): id is string => typeof id === "string"))];
-      if (!ids.length) continue;
-      const { data, error } = await db.from("media_assets").select("id").eq("workspace_id", access.workspaceId)
-        .eq("resource_type", "image").eq("purpose", purpose).in("lifecycle_state", ["finalized", "published"]).in("id", ids);
-      if (error) throw new RouteAccessError(503, "MEDIA_UNAVAILABLE", "The image library is temporarily unavailable.");
-      if (data?.length !== ids.length) throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Select a matching image from your workspace.");
+    if (inlineIds.some((id) => !assetById.has(id))) {
+      throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Article images must belong to your workspace.");
+    }
+    if (blogCoverIds.some((id) => assetById.get(id)?.purpose !== "blog_cover")) {
+      throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Select a matching image from your workspace.");
+    }
+    if (collabLogoIds.some((id) => assetById.get(id)?.purpose !== "collab_logo")) {
+      throw new RouteAccessError(422, "INVALID_MEDIA_REFERENCE", "Select a matching image from your workspace.");
     }
 
     const limits = [

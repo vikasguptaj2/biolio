@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
@@ -24,42 +25,12 @@ function jsonError(code: string, message: string, status: number) {
   );
 }
 
-async function readRequestBody(request: NextRequest): Promise<Record<string, unknown> | null> {
-  const declaredSize = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(declaredSize) && declaredSize > 8_192) return null;
-  const reader = request.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  if (reader) {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > 8_192) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  }
-  try {
-    const raw = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-    const parsed: unknown = JSON.parse(raw || "{}");
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({ minRole: "admin", module: "bio" });
     if (CREATOR_PILOT.salesPaused) return pausedFeature("sales");
-    const body = await readRequestBody(request);
-    if (!body) return jsonError("VALIDATION_ERROR", "Invalid or oversized request body.", 400);
+    const body = await readBoundedJson(request, 8_192, "Invalid or oversized request body.");
 
     const planId = typeof body.planId === "string" ? body.planId.trim() : "";
     const planVersion = Number(body.planVersion ?? 1);

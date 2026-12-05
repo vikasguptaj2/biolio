@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -26,18 +27,7 @@ export async function POST(request: NextRequest) {
     verifySameOrigin(request);
     const ctx = await requireWorkspaceAccess({ minRole: "admin" });
     if (CREATOR_PILOT.salesPaused) return pausedFeature("sales");
-    const raw = await request.text();
-    if (raw.length > 8_192) {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Request is too large." } }, { status: 413, headers: { "Cache-Control": "no-store" } });
-    }
-    let body: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(raw || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid body");
-      body = parsed as Record<string, unknown>;
-    } catch {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Invalid request body." } }, { status: 400, headers: { "Cache-Control": "no-store" } });
-    }
+    const body = await readBoundedJson(request, 8_192, "Invalid request body.");
     const rawCode = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
     const planId = typeof body.planId === "string" ? body.planId.trim() : "";
     const planVersion = Number(body.planVersion ?? 1);

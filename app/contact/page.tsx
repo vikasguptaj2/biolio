@@ -25,7 +25,7 @@ export default function ContactUsPage() {
               Contact Biolio
             </h1>
             <p className="mt-4 text-sm sm:text-base text-[#776d79] leading-relaxed">
-              We&apos;re here to assist with workspace setup, template design, Instagram Meta review questions, and billing inquiries.
+              We&apos;re here to assist with workspace setup, template design, creator portfolio support, and privacy or historical billing inquiries.
             </p>
           </div>
         </section>

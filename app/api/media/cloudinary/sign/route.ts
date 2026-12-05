@@ -1,8 +1,8 @@
-import { readBoundedText } from "@/lib/server/http/bounded-body";
+import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import { createAdminClient } from "@/lib/supabase/admin";
-import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { getServerEnv } from "@/lib/server/config/env";
+import { signCloudinaryParams } from "@/lib/server/media/cloudinary";
 import {
   handleRouteError,
   requireWorkspaceAccess,
@@ -11,35 +11,27 @@ import {
 
 const ALLOWED_PURPOSES = new Set(["avatar", "cover", "gallery", "blog_cover", "collab_logo"]);
 const MAX_BYTES = 10 * 1024 * 1024;
+const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
     const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
-    const raw = await readBoundedText(request, 4_096);
-
-    let body: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(raw || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid body");
-      body = parsed as Record<string, unknown>;
-    } catch {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Invalid request body." } }, { status: 400 });
-    }
+    const body = await readBoundedJson(request, 4_096, "Invalid request body.");
 
     const purposeInput = typeof body.purpose === "string" ? body.purpose.trim().toLowerCase() : "gallery";
     const purpose = purposeInput === "blog" ? "blog_cover" : purposeInput === "collaboration" ? "collab_logo" : purposeInput;
     const resourceType = body.resourceType === "video" ? "video" : "image";
     if (!ALLOWED_PURPOSES.has(purpose)) {
-      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Unsupported media purpose." } }, { status: 422 });
+      return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Unsupported media purpose." } }, { status: 422, headers: NO_STORE });
     }
     if (resourceType !== "image") {
-      return NextResponse.json({ error: { code: "VIDEO_LINK_REQUIRED", message: "Upload images to your portfolio. Add a public video link for video work." } }, { status: 422 });
+      return NextResponse.json({ error: { code: "VIDEO_LINK_REQUIRED", message: "Upload images to your portfolio. Add a public video link for video work." } }, { status: 422, headers: NO_STORE });
     }
 
     const env = getServerEnv();
     if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
-      return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Cloudinary is not configured on this server." } }, { status: 503 });
+      return NextResponse.json({ error: { code: "PROVIDER_NOT_READY", message: "Cloudinary is not configured on this server." } }, { status: 503, headers: NO_STORE });
     }
 
     const allowedFormats = "jpg,jpeg,png,webp,avif";
@@ -47,21 +39,22 @@ export async function POST(request: NextRequest) {
     const { data: ticket, error } = await createAdminClient().rpc("reserve_media_upload", {
       p_workspace: access.workspaceId, p_actor: access.userId, p_purpose: purpose,
     });
-    if (error) return NextResponse.json({ error: { message: "Upload reservations are unavailable." } }, { status: 503 });
-    if (!ticket) return NextResponse.json({ error: { message: "Hourly upload limit reached. Try again later." } }, { status: 429 });
+    if (error) return NextResponse.json({ error: { code: "UPLOAD_UNAVAILABLE", message: "Upload reservations are unavailable." } }, { status: 503, headers: NO_STORE });
+    if (!ticket) return NextResponse.json({ error: { code: "RATE_LIMITED", message: "Hourly upload limit reached. Try again later." } }, { status: 429, headers: NO_STORE });
     const publicId = "asset_" + ticket.replaceAll("-", "");
     const timestamp = Math.floor(Date.now() / 1000);
-    const signedParams = [
-      `allowed_formats=${allowedFormats}`,
-      `folder=${folder}`,
-      "overwrite=false",
-      `public_id=${publicId}`,
-      `timestamp=${timestamp}`,
-      "type=authenticated",
-    ].join("&");
-    const signature = crypto.createHash("sha1")
-      .update(`${signedParams}${env.CLOUDINARY_API_SECRET}`)
-      .digest("hex");
+    // Cloudinary signature parameters (alphabetical): allowed_formats=...&folder=...&overwrite=false&public_id=...&timestamp=...&type=authenticated
+    const signature = signCloudinaryParams(
+      {
+        allowed_formats: allowedFormats,
+        folder,
+        overwrite: "false",
+        public_id: publicId,
+        timestamp,
+        type: "authenticated",
+      },
+      env.CLOUDINARY_API_SECRET,
+    );
 
     return NextResponse.json({
       ok: true,
@@ -76,7 +69,7 @@ export async function POST(request: NextRequest) {
       resourceType,
       allowedFormats,
       maxBytes: MAX_BYTES,
-    }, { headers: { "Cache-Control": "no-store" } });
+    }, { headers: NO_STORE });
   } catch (error) {
     return handleRouteError(error);
   }

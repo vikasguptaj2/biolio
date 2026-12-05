@@ -16,7 +16,7 @@ export default async function DashboardPage() {
     db.from("analytics_events").select("id", { head: true, count: "exact" }).eq("workspace_id", workspace.id).eq("event_type", "bio.page_view"),
     db.from("analytics_events").select("id", { head: true, count: "exact" }).eq("workspace_id", workspace.id).eq("event_type", "bio.link_click"),
     db.from("bio_blog_posts").select("id", { head: true, count: "exact" }).eq("workspace_id", workspace.id),
-    db.from("media_assets").select("id", { head: true, count: "exact" }).eq("workspace_id", workspace.id).eq("lifecycle_state", "finalized"),
+    db.from("media_assets").select("id", { head: true, count: "exact" }).eq("workspace_id", workspace.id).in("lifecycle_state", ["finalized", "published"]),
     db.from("bio_contact_submissions").select("id", { head: true, count: "exact" }).eq("workspace_id", workspace.id),
   ]);
   const template = site.profile ? resolveBioTemplate(site.profile.template_id) : null;

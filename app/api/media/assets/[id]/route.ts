@@ -1,10 +1,11 @@
-import { createHash } from "node:crypto";
-import { connection } from "next/server";
+import { connection, NextResponse, type NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getServerEnv } from "@/lib/server/config/env";
-import { requireWorkspaceAccess, RouteAccessError } from "@/lib/server/http/guard";
-import { liveImageReferences } from "@/lib/server/media/library";
+import { handleRouteError, requireWorkspaceAccess, RouteAccessError, verifySameOrigin } from "@/lib/server/http/guard";
+import { buildCloudinaryAuthenticatedDeliveryUrl } from "@/lib/server/media/cloudinary";
+import { liveImageReferences, retireMediaAssetForWorkspace } from "@/lib/server/media/library";
 
+const UUID_REGEX = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const mime: Record<string,string> = {jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp",avif:"image/avif"};
 const headers = {"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff", Vary:"Cookie"};
 const failure = (status:number) => new Response(null,{status,headers});
@@ -12,7 +13,7 @@ const failure = (status:number) => new Response(null,{status,headers});
 export async function GET(_request: Request, {params}: {params:Promise<{id:string}>}) {
   await connection();
   const {id} = await params;
-  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return failure(404);
+  if (!UUID_REGEX.test(id)) return failure(404);
   const db = createAdminClient();
   const asset = await db.from("media_assets").select("id,workspace_id,format,cloudinary_public_id")
     .eq("id",id).eq("delivery_type","authenticated").eq("resource_type","image").in("lifecycle_state",["finalized","published"]).maybeSingle();
@@ -32,13 +33,58 @@ export async function GET(_request: Request, {params}: {params:Promise<{id:strin
   }
   const {CLOUDINARY_CLOUD_NAME:cloud,CLOUDINARY_API_SECRET:secret} = getServerEnv();
   if (!cloud || !secret) return failure(503);
-  // Keep the signed CDN URL on the server so unpublishing also revokes public delivery here.
-  const path = cloudinary_public_id + "." + format;
-  const signature = createHash("sha1").update(path + secret).digest("base64url").slice(0,8);
-  const url = "https://res.cloudinary.com/" + encodeURIComponent(cloud) + "/image/authenticated/s--" + signature + "--/" + path.split("/").map(encodeURIComponent).join("/");
+  // Keep the signed CDN URL on the server so unpublishing or deletion revokes public delivery here.
+  const url = buildCloudinaryAuthenticatedDeliveryUrl(cloud, secret, cloudinary_public_id, format);
   try {
     const response = await fetch(url,{cache:"no-store",redirect:"error",signal:AbortSignal.timeout(12000)});
     if (!response.ok || !response.body) return failure(502);
     return new Response(response.body,{headers:{...headers,"Content-Type":mime[format]}});
   } catch { return failure(502); }
+}
+
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    verifySameOrigin(request);
+    const access = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
+    const { id } = await params;
+    if (!UUID_REGEX.test(id)) {
+      return NextResponse.json(
+        { error: { code: "INVALID_MEDIA_ID", message: "Invalid image identifier." } },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const result = await retireMediaAssetForWorkspace(access.workspaceId, id);
+    if (result.outcome === "not_found") {
+      return NextResponse.json(
+        { error: { code: "NOT_FOUND", message: "Image not found in this workspace." } },
+        { status: 404, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (result.outcome === "in_use") {
+      return NextResponse.json(
+        { error: { code: "ASSET_IN_USE", message: result.message, scope: result.scope } },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (result.outcome === "conflict") {
+      return NextResponse.json(
+        { error: { code: "MEDIA_CONFLICT", message: result.message } },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        deleted: true,
+        status: result.outcome,
+        alreadyDeleted: result.outcome === "deleted" ? result.alreadyDeleted : false,
+        providerDeleted: result.outcome === "deleted" ? result.providerDeleted : false,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    return handleRouteError(error);
+  }
 }

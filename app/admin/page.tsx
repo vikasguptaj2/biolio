@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { Users, TicketPercent, Flag, FileSearch, ArrowUpRight } from "lucide-react";
+import { Users, BookOpenCheck, Flag, FileSearch, ArrowUpRight } from "lucide-react";
 import { requireAdminPagePermission } from "@/lib/admin-auth";
 
 export const instant = false;
@@ -37,7 +37,7 @@ export default async function AdminOverviewPage() {
     ...(users ? [{ label: "Registered users", result: users, detail: "User profiles in the platform database" }] : []),
     ...(workspaces ? [{ label: "Creator workspaces", result: workspaces, detail: "Creator workspaces in the platform database" }] : []),
     { label: "Public websites", result: publishedPages, detail: "Published snapshots with normal moderation status" },
-    ...(activeSubscriptions ? [{ label: "Active subscriptions", result: activeSubscriptions, detail: "Subscription records with active status" }] : []),
+    ...(activeSubscriptions ? [{ label: "Active subscriptions", result: activeSubscriptions, detail: "Historical subscription records with active status" }] : []),
   ];
   const typedAuditLogs = auditResult?.data || [];
 
@@ -59,9 +59,9 @@ export default async function AdminOverviewPage() {
             <Users className="h-3.5 w-3.5 text-[#f36b3f]" />
             Workspaces
           </Link> : null}
-          {actor.permissions.includes("promotions.manage") ? <Link href="/admin/coupons" className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#f36b3f] px-3.5 py-2 text-[11px] font-bold text-white">
-            <TicketPercent className="h-3.5 w-3.5" />
-            Promotions
+          {actor.permissions.includes("bio.moderate") ? <Link href="/admin/moderation" className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#f36b3f] px-3.5 py-2 text-[11px] font-bold text-white">
+            <BookOpenCheck className="h-3.5 w-3.5" />
+            Moderation
           </Link> : null}
           {actor.permissions.includes("flags.manage") ? <Link href="/admin/flags" className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#211b29] px-3.5 py-2 text-[11px] font-bold text-white">
             <Flag className="h-3.5 w-3.5 text-[#f36b3f]" />

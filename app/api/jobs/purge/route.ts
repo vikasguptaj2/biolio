@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
+import { destroyCloudinaryAuthenticatedAsset } from "@/lib/server/media/cloudinary";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
@@ -108,7 +109,75 @@ export async function GET(request: NextRequest) {
     results.purged_stale_checkouts = checkoutPurge.count ?? 0;
   }
 
-  // 5. Purge expired rate-limit buckets and stale media upload intents (> 1 day old)
+  // 5. Reconcile abandoned Cloudinary upload intents & retry pending media deletions before purging
+  const [staleIntents, pendingDeletes] = await Promise.all([
+    db
+      .from("media_upload_intents")
+      .select("id,workspace_id,purpose")
+      .lt("created_at", oneDayAgoIso)
+      .limit(50),
+    db
+      .from("media_assets")
+      .select("id,workspace_id,cloudinary_public_id")
+      .eq("lifecycle_state", "pending_delete")
+      .limit(50),
+  ]);
+
+  if (staleIntents.error) {
+    console.error("[jobs/purge] stale media_upload_intents lookup failed", { code: staleIntents.error.code });
+    failedSteps.push("cleaned_abandoned_upload_assets");
+    results.cleaned_abandoned_upload_assets = null;
+  } else {
+    let cleanedAbandonedUploadAssets = 0;
+    const expiredIntentIds = (staleIntents.data || []).map((intent) => intent.id);
+    let finalizedIntentIds = new Set<string>();
+    if (expiredIntentIds.length) {
+      const existingAssets = await db
+        .from("media_assets")
+        .select("id")
+        .in("id", expiredIntentIds);
+      if (existingAssets.error) {
+        console.error("[jobs/purge] finalized media_assets lookup failed", { code: existingAssets.error.code });
+        failedSteps.push("cleaned_abandoned_upload_assets");
+        results.cleaned_abandoned_upload_assets = null;
+      } else {
+        finalizedIntentIds = new Set((existingAssets.data || []).map((row) => row.id));
+      }
+    }
+
+    if (!failedSteps.includes("cleaned_abandoned_upload_assets")) {
+      for (const intent of staleIntents.data || []) {
+        if (finalizedIntentIds.has(intent.id)) continue;
+        const publicId = `biolio/workspaces/${intent.workspace_id}/${intent.purpose}/asset_${intent.id.replaceAll("-", "")}`;
+        const res = await destroyCloudinaryAuthenticatedAsset(publicId);
+        if (res.ok) cleanedAbandonedUploadAssets++;
+      }
+      results.cleaned_abandoned_upload_assets = cleanedAbandonedUploadAssets;
+    }
+  }
+
+  if (pendingDeletes.error) {
+    console.error("[jobs/purge] pending_delete media_assets lookup failed", { code: pendingDeletes.error.code });
+    failedSteps.push("purged_pending_media_assets");
+    results.purged_pending_media_assets = null;
+  } else {
+    let purgedPendingMediaAssets = 0;
+    for (const pending of pendingDeletes.data || []) {
+      const res = await destroyCloudinaryAuthenticatedAsset(pending.cloudinary_public_id);
+      if (res.ok) {
+        const { error: markErr } = await db
+          .from("media_assets")
+          .update({ lifecycle_state: "deleted", updated_at: nowIso })
+          .eq("id", pending.id)
+          .eq("workspace_id", pending.workspace_id)
+          .eq("lifecycle_state", "pending_delete");
+        if (!markErr) purgedPendingMediaAssets++;
+      }
+    }
+    results.purged_pending_media_assets = purgedPendingMediaAssets;
+  }
+
+  // 6. Purge expired rate-limit buckets and stale media upload intents (> 1 day old)
   const [rateLimitsPurge, uploadIntentsPurge] = await Promise.all([
     db.from("rate_limits").delete({ count: "exact" }).lt("reset_at", oneDayAgoIso),
     db.from("media_upload_intents").delete({ count: "exact" }).lt("created_at", oneDayAgoIso),

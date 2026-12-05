@@ -6,7 +6,7 @@ import { ShieldCheck, Lock, EyeOff, Clock } from "lucide-react";
 export const metadata = {
   title: "Privacy Policy | Biolio",
   description:
-    "How Biolio protects creator data, visitor privacy, and Instagram commenter data in accordance with the Digital Personal Data Protection (DPDP) Act.",
+    "How Biolio protects creator data, visitor privacy, and uploaded portfolio media in accordance with the Digital Personal Data Protection (DPDP) Act.",
 };
 
 export default function PrivacyPolicyPage() {
@@ -50,9 +50,9 @@ export default function PrivacyPolicyPage() {
                 <div className="h-9 w-9 rounded-xl bg-[#f2ecfc] text-[#6b47c8] flex items-center justify-center mb-3">
                   <Lock className="h-5 w-5" />
                 </div>
-                <h3 className="font-bold text-[#211b29] text-base mb-1">Encrypted Meta Tokens</h3>
+                <h3 className="font-bold text-[#211b29] text-base mb-1">Private Until Published</h3>
                 <p className="text-xs text-[#7c727e]">
-                  Instagram OAuth access tokens are encrypted at rest with AES-256-GCM and accessible solely by backend background jobs.
+                  Draft websites and uploaded media remain workspace-scoped and access-checked until you choose to publish.
                 </p>
               </div>
 
@@ -60,9 +60,9 @@ export default function PrivacyPolicyPage() {
                 <div className="h-9 w-9 rounded-xl bg-[#fff2d8] text-[#ad7826] flex items-center justify-center mb-3">
                   <Clock className="h-5 w-5" />
                 </div>
-                <h3 className="font-bold text-[#211b29] text-base mb-1">Strict 30-Day Retention</h3>
+                <h3 className="font-bold text-[#211b29] text-base mb-1">Bounded Retention</h3>
                 <p className="text-xs text-[#7c727e]">
-                  Instagram comment text and webhook event payloads are purged automatically within 30 days per DPDP and Meta platform policies.
+                  Raw analytics events are purged automatically after 90 days, and creators can export or close their workspace at any time.
                 </p>
               </div>
             </div>
@@ -73,20 +73,20 @@ export default function PrivacyPolicyPage() {
                 1. Information We Collect
               </h2>
               <p>
-                Biolio Technologies Inc. (&ldquo;Biolio&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;) collects minimal personal information necessary to deliver creator link-in-bio sites and Instagram DM automation:
+                Biolio Technologies Inc. (&ldquo;Biolio&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;) collects minimal personal information necessary to deliver creator portfolio websites, journals, media hosting, and visitor inquiry management:
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
                   <strong className="text-[#211b29]">Creator Account Information:</strong> Full name, email address, password hash (scrypt) or Google OAuth profile identifiers when you register a workspace.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Workspace &amp; Studio Content:</strong> Custom handle, display name, biography, profile avatar, links, portfolio gallery images, journal/blog markdown, and branding preferences.
+                  <strong className="text-[#211b29]">Workspace &amp; Studio Content:</strong> Custom handle, display name, biography, profile avatar, links, portfolio gallery images, journal articles, and visitor inquiry inbox messages.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Instagram Integration Metadata:</strong> Instagram Professional account ID, username, and encrypted OAuth tokens obtained with your explicit consent via Meta Login. We never receive or store your Instagram password.
+                  <strong className="text-[#211b29]">Paused Optional Integrations:</strong> Instagram DM automation features are currently paused during the Biolio Bio pilot and are not actively collecting commenter data for new creator workspaces.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Payment Records:</strong> Razorpay payment identifiers, subscription plan tiers, and billing periods. Credit/debit card details and UPI PINs are processed directly by RBI-authorized payment aggregators (Razorpay) and are never stored on Biolio servers.
+                  <strong className="text-[#211b29]">Historical Payment Records:</strong> Biolio Bio is free during the creator pilot. Any prior Razorpay payment identifiers, plan tiers, and receipt summaries remain securely isolated for statutory accounting.
                 </li>
               </ul>
             </div>
@@ -113,23 +113,20 @@ export default function PrivacyPolicyPage() {
             {/* Section 3 */}
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold text-[#211b29]">
-                3. Instagram Platform Data &amp; Webhook Compliance
+                3. Authenticated Portfolio Media &amp; Paused Integrations
               </h2>
               <p>
-                When you connect your Instagram Professional account to Biolio Instagram Automation:
+                Images uploaded to Biolio Bio are stored using authenticated delivery on Cloudinary and served strictly through access-checked application endpoints (<code className="bg-[#f4efe7] px-1.5 py-0.5 rounded text-xs">/api/media/assets/[id]</code>).
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
-                  We receive webhook notifications from Meta containing comment text, media IDs, and commenter Instagram scoped IDs.
+                  Public visitors can view only images included in your currently published portfolio snapshot. Unpublishing your website or removing an unused image revokes public access immediately.
                 </li>
                 <li>
-                  Comment text is used exclusively to evaluate your keyword rules (e.g. &ldquo;exact word match&rdquo;) and dispatch automated private replies.
+                  Optional Instagram webhook integrations are currently paused; any legacy webhook retention tables remain scheduled for automatic 30-day purge.
                 </li>
                 <li>
-                  We do not build behavioral profiles, train general AI models on commenter data, or sell commenter contact information to third parties.
-                </li>
-                <li>
-                  All raw webhook events and comment text are permanently deleted after 30 days via automated daily purge jobs.
+                  We never sell creator content, visitor messages, or analytics data to third parties or train external models on private drafts.
                 </li>
               </ul>
             </div>
@@ -137,20 +134,17 @@ export default function PrivacyPolicyPage() {
             {/* Section 4 */}
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold text-[#211b29]">
-                4. Data Deletion &amp; Meta Deletion Callback
+                4. Data Export &amp; Account Closure
               </h2>
               <p>
-                You may disconnect Instagram or delete your entire Biolio account at any time:
+                You may export your workspace archive or permanently close your Biolio account at any time:
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
-                  <strong className="text-[#211b29]">Instagram Disconnect:</strong> In your Biolio dashboard under <Link href="/dashboard/automation" className="text-[#f36b3f] underline">Automation &rarr; Settings</Link>, click &ldquo;Disconnect Instagram&rdquo;. Your access tokens are immediately purged and rules are paused.
+                  <strong className="text-[#211b29]">Portable JSON Export:</strong> Visit <Link href="/dashboard/settings" className="text-[#f36b3f] underline">Dashboard &rarr; Settings</Link> to download a complete JSON archive of your profile, portfolio content, articles, inquiries, and historical billing summary.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Meta App Deletion Callback:</strong> If you remove the Biolio application from your Facebook or Instagram App settings, Meta dispatches a data deletion request to our callback endpoint (<code className="bg-[#f4efe7] px-1.5 py-0.5 rounded text-xs">/api/webhooks/instagram/deletion</code>). All associated tokens and queued executions are purged within 24 hours.
-                </li>
-                <li>
-                  <strong className="text-[#211b29]">Full Account Erasure:</strong> To request complete data erasure under the Digital Personal Data Protection (DPDP) Act, visit Account Settings or email our Data Protection Officer at <a href="mailto:privacy@biolio.site" className="text-[#f36b3f] underline">privacy@biolio.site</a>.
+                  <strong className="text-[#211b29]">Full Account Closure:</strong> Initiate immediate workspace closure in Account Settings or email our Data Protection Officer at <a href="mailto:privacy@biolio.site" className="text-[#f36b3f] underline">privacy@biolio.site</a>. Closure unpublishes your public portfolio, revokes stored integration credentials, and anonymizes personal profile identifiers while preserving statutory audit and ledger records where required by law.
                 </li>
               </ul>
             </div>

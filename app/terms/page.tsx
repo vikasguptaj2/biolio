@@ -5,7 +5,7 @@ import { Scale } from "lucide-react";
 
 export const metadata = {
   title: "Terms of Service | Biolio",
-  description: "Terms and conditions governing the use of Biolio creator websites and Instagram DM automation.",
+  description: "Terms and conditions governing the use of Biolio creator portfolio websites and platform services.",
 };
 
 export default function TermsOfServicePage() {
@@ -44,30 +44,27 @@ export default function TermsOfServicePage() {
 
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold text-[#211b29]">
-                2. Biolio Products &amp; Modular Plans
+                2. Biolio Bio &amp; Paused Modules
               </h2>
               <p>
-                Biolio provides two modular products within a unified creator platform:
+                Biolio currently focuses on its creator portfolio platform:
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
-                  <strong className="text-[#211b29]">Biolio Bio:</strong> Customizable link-in-bio website studio, three portfolio templates, blog/journal editor, portfolio gallery, brand collaborations showcase, and visitor inquiry forms.
+                  <strong className="text-[#211b29]">Biolio Bio (Active Creator Pilot):</strong> Customizable website studio, three curated portfolio templates, Tiptap journal editor, media library, brand collaborations showcase, and visitor inquiry inbox.
                 </li>
                 <li>
-                  <strong className="text-[#211b29]">Biolio Instagram Automation:</strong> Meta Graph API v21.0 compliant keyword matching, comment-to-DM triggers, and execution queue workflows.
+                  <strong className="text-[#211b29]">Instagram Automation (Paused):</strong> Optional Meta Graph API automation workflows remain paused and disabled during the Biolio Bio pilot phase.
                 </li>
               </ul>
-              <p>
-                Subscriptions are offered standalone or as an All-in-One Bundle. Single-product subscriptions enforce a strict product lock on the unsubscribed module until an upgrade or bundle switch is completed.
-              </p>
             </div>
 
             <div className="space-y-4">
               <h2 className="font-display text-xl font-bold text-[#211b29]">
-                3. Instagram Automation &amp; Meta Platform Policies
+                3. Optional Automation Governance (When Enabled)
               </h2>
               <p>
-                When using Biolio Instagram Automation, you agree to:
+                If optional Instagram Automation features are enabled in a future release, creators using those features agree to:
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>

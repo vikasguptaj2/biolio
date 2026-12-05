@@ -14,6 +14,8 @@ import {
 import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
 import { getSessionContext, createClient } from "@/lib/supabase/server";
 
+export const instant = false;
+
 type DayMetric = {
   date: string;
   page_views: number;
@@ -75,7 +77,7 @@ function PerformanceChart({ series, days }: { series: DayMetric[]; days: number 
           if (days > 14 && index % Math.ceil(days / 14) !== 0 && index !== days - 1) return null;
           const x = left + (points.length === 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
           const viewY = top + plotH - (point.page_views / max) * plotH;
-          return <circle key={`${point.date}-view`} cx={x} cy={viewY} r="3" fill="#f36b3f"><title>{point.date}: {point.page_views} page views</title></circle>;
+          return <circle key={`${point.date}-view`} cx={x} cy={viewY} r="3" fill="#f36b3f"><title>{`${point.date}: ${point.page_views} page views`}</title></circle>;
         })}
         {labelIndexes.map((index) => {
           const x = left + (points.length === 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
