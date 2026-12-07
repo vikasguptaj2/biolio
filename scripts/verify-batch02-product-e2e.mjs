@@ -1,0 +1,514 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import {
+  assertAppTargetsSameLocalSupabase,
+  assertIsolatedCloudinaryTestNamespace,
+  assertLocalSupabaseEnv,
+  destroyIsolatedCloudinaryTestAsset,
+} from "./lib/local-env-guard.mjs";
+
+const require = createRequire(import.meta.url);
+const { createClient } = require("@supabase/supabase-js");
+
+const VISITOR_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const VIEWPORTS = [
+  { name: "mobile-360", width: 360, height: 800 },
+  { name: "mobile-390", width: 390, height: 844, screenshotKey: "mobile" },
+  { name: "tablet-768", width: 768, height: 1024 },
+  { name: "laptop-1024", width: 1024, height: 768 },
+  { name: "desktop-1440", width: 1440, height: 900, screenshotKey: "desktop" },
+];
+
+function loadPlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_MODULE_PATH,
+    path.join(process.cwd(), "node_modules", "playwright"),
+    path.join(process.env.TEMP || "/tmp", "biolio-pw", "node_modules", "playwright"),
+  ].filter(Boolean);
+
+  for (const modPath of candidates) {
+    if (fs.existsSync(modPath)) {
+      return require(modPath);
+    }
+  }
+  throw new Error(
+    "Playwright package not found. Install playwright in node_modules or TEMP/biolio-pw.",
+  );
+}
+
+function findCachedChromiumExecutable() {
+  if (
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE &&
+    fs.existsSync(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE)
+  ) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
+  }
+  const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "ms-playwright");
+  if (!fs.existsSync(cacheRoot)) return undefined;
+  const dirs = fs
+    .readdirSync(cacheRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && /^chromium-\d+$/.test(d.name))
+    .sort((a, b) => Number(b.name.split("-")[1]) - Number(a.name.split("-")[1]));
+  for (const dir of dirs) {
+    const exe = path.join(cacheRoot, dir.name, "chrome-win64", "chrome.exe");
+    if (fs.existsSync(exe)) return exe;
+  }
+  return undefined;
+}
+
+function attachDiagnostics(page, runtimeErrors) {
+  page.on("pageerror", (err) => runtimeErrors.push(`pageerror: ${err.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() !== "error") return;
+    const txt = msg.text();
+    const locUrl = msg.location()?.url || "";
+    if (
+      !txt.includes("status of 400") &&
+      !txt.includes("status of 401") &&
+      !txt.includes("status of 403") &&
+      !txt.includes("status of 404") &&
+      !txt.includes("status of 409") &&
+      !txt.includes("status of 422")
+    ) {
+      runtimeErrors.push(`console.error: ${txt} (${locUrl || "no-url"})`);
+    }
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 500) {
+      runtimeErrors.push(`HTTP ${res.status()} from ${res.url()}`);
+    }
+  });
+}
+
+async function waitForStudioSave(page) {
+  await page.waitForSelector('text=Draft saved', { timeout: 25000 });
+}
+
+async function auditResponsiveLayout(page, label, screenshotDir) {
+  for (const vp of VIEWPORTS) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.waitForTimeout(150);
+
+    const layoutReport = await page.evaluate(() => {
+      const docEl = document.documentElement;
+      const bodyEl = document.body;
+      const h1 = document.querySelector("h1");
+      const h1Rect = h1 ? h1.getBoundingClientRect() : null;
+      const imgs = Array.from(document.querySelectorAll("img"));
+      const brokenImgs = imgs
+        .filter((img) => {
+          const rect = img.getBoundingClientRect();
+          const visible = rect.width > 0 && rect.height > 0;
+          return visible && (!img.complete || img.naturalWidth === 0);
+        })
+        .map((img) => img.getAttribute("src") || "(no-src)");
+
+      return {
+        scrollWidth: Math.max(docEl.scrollWidth, bodyEl ? bodyEl.scrollWidth : 0),
+        innerWidth: window.innerWidth,
+        hasH1: Boolean(h1),
+        h1RightOverflow: h1Rect ? h1Rect.right - window.innerWidth : 0,
+        brokenImgs,
+      };
+    });
+
+    assert.ok(layoutReport.hasH1, `${label} (${vp.name}): missing primary h1`);
+    assert.ok(
+      layoutReport.scrollWidth <= layoutReport.innerWidth + 1,
+      `${label} (${vp.name}): horizontal overflow detected (scrollWidth=${layoutReport.scrollWidth} > innerWidth=${layoutReport.innerWidth})`,
+    );
+    assert.ok(
+      layoutReport.h1RightOverflow <= 2,
+      `${label} (${vp.name}): h1 extends past right viewport edge by ${layoutReport.h1RightOverflow}px`,
+    );
+    assert.deepEqual(
+      layoutReport.brokenImgs,
+      [],
+      `${label} (${vp.name}): broken visible images: ${layoutReport.brokenImgs.join(", ")}`,
+    );
+
+    if (screenshotDir && vp.screenshotKey) {
+      const filePath = path.join(screenshotDir, `${label}-${vp.screenshotKey}.png`);
+      await page.screenshot({ path: filePath, fullPage: true });
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+async function run() {
+  const appUrl = (process.env.E2E_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
+  const { supabaseUrl, anonKey, serviceKey } = assertLocalSupabaseEnv({
+    requireServiceRole: true,
+    requireAnonKey: true,
+    checkAppUrl: appUrl,
+  });
+  await assertAppTargetsSameLocalSupabase(appUrl, supabaseUrl, anonKey);
+  const testFolderPrefix = assertIsolatedCloudinaryTestNamespace();
+
+  const screenshotDir = process.env.BATCH02_SCREENSHOT_DIR
+    ? path.resolve(process.env.BATCH02_SCREENSHOT_DIR)
+    : "";
+  if (screenshotDir) {
+    fs.mkdirSync(screenshotDir, { recursive: true });
+  }
+
+  const adminDb = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const runId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const email = `e2e-b02-${runId}@biolio.invalid`;
+  const handle = `b02_${runId.slice(0, 12)}`;
+  const password = "BiolioBatch02Product!2026";
+  const createdUserIds = [];
+  const trackedCloudinaryPublicIds = new Set();
+  const uploadedAssetIds = [];
+  let tmpPng = "";
+  let browser = null;
+  let creatorContext = null;
+  let visitorContext = null;
+  const runtimeErrors = [];
+
+  try {
+    console.log("0. Provision isolated creator account...");
+    const { data: userRes, error: userErr } = await adminDb.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { full_name: "Maya Atelier" },
+    });
+    assert.ifError(userErr);
+    assert.ok(userRes?.user?.id);
+    createdUserIds.push(userRes.user.id);
+
+    tmpPng = path.join(os.tmpdir(), `biolio-b02-${runId}.png`);
+    fs.writeFileSync(
+      tmpPng,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+
+    const { chromium } = loadPlaywright();
+    const executablePath = findCachedChromiumExecutable();
+    browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+    });
+
+    creatorContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await creatorContext.newPage();
+    page.setDefaultTimeout(45000);
+    page.setDefaultNavigationTimeout(60000);
+    attachDiagnostics(page, runtimeErrors);
+    page.on("response", async (res) => {
+      if (res.url().includes("/api/media/cloudinary/sign") && res.request().method() === "POST" && res.status() === 200) {
+        const body = await res.json().catch(() => null);
+        if (body?.folder && body?.publicId) {
+          assert.ok(
+            String(body.folder).startsWith(`${testFolderPrefix}/`),
+            `Signed folder "${body.folder}" must be inside isolated prefix "${testFolderPrefix}/"`,
+          );
+          trackedCloudinaryPublicIds.add(`${body.folder}/${body.publicId}`);
+        }
+      }
+    });
+
+    console.log("1. Creator sign-in, onboarding, and initial dashboard checklist...");
+    await page.goto(`${appUrl}/signin`, { waitUntil: "networkidle" });
+    await page.fill("#signin-email", email);
+    await page.fill("#signin-password", password);
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === "/onboarding", { timeout: 60000 }),
+      page.click('button[type="submit"]'),
+    ]);
+
+    await page.fill("#onboarding-handle", handle);
+    await page.waitForSelector(`text=@${handle} is available`, { timeout: 25000 });
+    await page.fill("#onboarding-display-name", "Maya Atelier");
+    await page.click('button:has-text("Choose a template")');
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 60000 }),
+      page.click('button:has-text("Create private portfolio")'),
+    ]);
+    await page.waitForSelector('h1:has-text("Website studio")', { timeout: 25000 });
+
+    await page.goto(`${appUrl}/dashboard`, { waitUntil: "networkidle" });
+    await page.waitForSelector('h2:has-text("Launch your portfolio")', { timeout: 15000 });
+    const activeOverviewAttr = await page.locator('nav[aria-label="Creator navigation"] a[href="/dashboard"]').getAttribute("aria-current");
+    assert.equal(activeOverviewAttr, "page", "Active nav item must have aria-current=page");
+
+    console.log("2. Media upload + Studio full profile, link, video project, and collab edits...");
+    await page.goto(`${appUrl}/dashboard/media`, { waitUntil: "networkidle" });
+    const mediaMainCount = await page.locator("main").count();
+    assert.equal(mediaMainCount, 1, "/dashboard/media must expose exactly one <main> landmark");
+    await page.fill('label:has-text("Image description") input', "Atelier Feature Photo");
+    const [finalizeRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/media/cloudinary/finalize") && res.request().method() === "POST",
+        { timeout: 30000 },
+      ),
+      page.setInputFiles('input[type="file"]', tmpPng),
+    ]);
+    assert.equal(finalizeRes.status(), 200);
+    const assetId = (await finalizeRes.json())?.mediaAsset?.id;
+    assert.ok(assetId);
+    uploadedAssetIds.push(assetId);
+
+    await page.click(`a[href="/dashboard/bio?asset=${assetId}"]`);
+    await page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 25000 });
+    await page.fill('label:has-text("Display name") input', "Maya Atelier Studio");
+    await page.fill('label:has-text("Category") input', "Design & Film");
+    await page.fill('label:has-text("Headline") input', "Independent film director and editorial photographer.");
+    await page.fill('label:has-text("About me") textarea', "Directing visual stories across Kyoto, Lisbon, and Mumbai.");
+    await page.fill('label:has-text("Location") input', "Mumbai, IN");
+
+    await page.click('nav[aria-label="Website editor sections"] button:has-text("Projects")');
+    await page.waitForSelector('button:has-text("Create project with selected image")', { timeout: 20000 });
+    await page.click('button:has-text("Create project with selected image")');
+    await page.check('label:has-text("Feature this project") input[type="checkbox"]');
+    await page.click('button:has-text("Link a video")');
+    await page.fill('label:has-text("Public video link") input', "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+
+    await page.click('nav[aria-label="Website editor sections"] button:has-text("Links")');
+    await page.click('button:has-text("Add link")');
+    await page.fill('label:has-text("Link title") input', "Studio Field Notes");
+    await page.fill('label:has-text("Destination") input', "https://example.org/studio-notes");
+
+    await page.click('nav[aria-label="Website editor sections"] button:has-text("Collaborations")');
+    await page.click('button:has-text("Add collaboration")');
+    await page.fill('label:has-text("Brand or client") input', "Monolith Magazine");
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio") && res.request().method() === "POST" && res.status() === 200,
+        { timeout: 25000 },
+      ),
+      page.fill('label:has-text("Campaign or role") input', "Autumn Cover Essay"),
+    ]);
+    await waitForStudioSave(page);
+    if (screenshotDir) {
+      await page.screenshot({ path: path.join(screenshotDir, "creator-studio-desktop.png") });
+    }
+
+    console.log("3. Journal authoring with accessible TipTap editor in /dashboard/content...");
+    await page.goto(`${appUrl}/dashboard/content`, { waitUntil: "networkidle" });
+    await page.click('button:has-text("Write article")');
+    await page.fill('label:has-text("Title") input', "Framing Quiet Architecture");
+    await page.fill('label:has-text("Article slug") input', "framing-quiet-architecture");
+    await page.fill('label:has-text("Category") input', "Essay");
+    await page.fill('label:has-text("Excerpt") textarea', "Reflections on natural light, tactile timber, and patient camera pacing.");
+    await page.click('button[aria-label="Heading 2"]');
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.type("Morning Light in Concrete Spaces");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Soft diffused daylight anchors every frame without synthetic contrast.");
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio") && res.request().method() === "POST" && res.status() === 200,
+        { timeout: 25000 },
+      ),
+      page.check('label:has-text("Include in next website publication") input[type="checkbox"]'),
+    ]);
+    await waitForStudioSave(page);
+
+    console.log("4. Publish & inspect all 3 templates across 5 viewports (360/390/768/1024/1440)...");
+    visitorContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      userAgent: VISITOR_USER_AGENT,
+    });
+    const anonPage = await visitorContext.newPage();
+    anonPage.setDefaultTimeout(45000);
+    anonPage.setDefaultNavigationTimeout(60000);
+    attachDiagnostics(anonPage, runtimeErrors);
+
+    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "networkidle" });
+    const [pub1Res] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
+        { timeout: 25000 },
+      ),
+      page.click('button:has-text("Publish website")'),
+    ]);
+    assert.equal(pub1Res.status(), 200);
+    await page.waitForSelector('text=Published. Your link is ready to share.', { timeout: 15000 });
+
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
+    await anonPage.waitForSelector('h1:has-text("Maya Atelier Studio")', { timeout: 20000 });
+    await auditResponsiveLayout(anonPage, "template-sunday-studio", screenshotDir);
+
+    for (const [templateLabel, slugKey] of [
+      ["Night Signal", "template-tokyo-cyber"],
+      ["Sticker Club", "template-brutalist-raw"],
+    ]) {
+      await page.click('nav[aria-label="Website editor sections"] button:has-text("Appearance")');
+      await Promise.all([
+        page.waitForResponse(
+          (res) => res.url().includes("/api/bio/studio") && res.request().method() === "POST" && res.status() === 200,
+          { timeout: 25000 },
+        ),
+        page.click(`label:has-text("${templateLabel}")`),
+      ]);
+      await waitForStudioSave(page);
+      const [pubNext] = await Promise.all([
+        page.waitForResponse(
+          (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
+          { timeout: 25000 },
+        ),
+        page.click('button:has-text("Publish edits")'),
+      ]);
+      assert.equal(pubNext.status(), 200);
+      await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
+      await anonPage.waitForSelector('h1:has-text("Maya Atelier Studio")', { timeout: 20000 });
+      await auditResponsiveLayout(anonPage, slugKey, screenshotDir);
+    }
+
+    console.log("5. Verify public SEO JSON-LD, work detail, blog post, tracked link /r/[token], and inquiry submission...");
+    const profileJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
+    assert.ok(profileJsonLd && profileJsonLd.includes('"ProfilePage"'), "Public page must render ProfilePage JSON-LD");
+    assert.ok(profileJsonLd.includes("Maya Atelier Studio"), "ProfilePage JSON-LD must include creator name");
+
+    const linkHref = await anonPage.locator('#links a:has-text("Studio Field Notes")').getAttribute("href");
+    assert.ok(linkHref, "Published link must render an anchor href");
+    if (linkHref.startsWith("/r/")) {
+      const redirectRes = await visitorContext.request.get(`${appUrl}${linkHref}`, {
+        maxRedirects: 0,
+        headers: { "user-agent": VISITOR_USER_AGENT },
+      });
+      assert.ok(redirectRes.status() >= 300 && redirectRes.status() < 400, "Tracked /r/[token] must redirect cleanly");
+      assert.equal(redirectRes.headers()["location"], "https://example.org/studio-notes");
+    }
+
+    const workHref = await anonPage.locator('#featured-work a, #portfolio a').first().getAttribute("href");
+    assert.ok(workHref && workHref.includes(`/${handle}/work/`), "Project card must link to detail route");
+    await anonPage.goto(`${appUrl}${workHref}`, { waitUntil: "networkidle" });
+    const workJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
+    assert.ok(workJsonLd && workJsonLd.includes('"CreativeWork"'), "Project detail page must emit CreativeWork JSON-LD");
+
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
+    await Promise.all([
+      anonPage.waitForURL((url) => url.pathname === `/${handle}/blog/framing-quiet-architecture`, { timeout: 25000 }),
+      anonPage.click('#journal a:has-text("Framing Quiet Architecture")'),
+    ]);
+    await anonPage.waitForSelector('h2:has-text("Morning Light in Concrete Spaces")', { timeout: 15000 });
+    const blogJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
+    assert.ok(blogJsonLd && blogJsonLd.includes('"BlogPosting"'), "Journal article must emit BlogPosting JSON-LD");
+
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
+    await anonPage.fill("#inquiry-name", "Jamie Batch02");
+    await anonPage.fill("#inquiry-email", "jamie.b02@client.invalid");
+    const budgetInput = anonPage.locator('#inquiry-budget');
+    if (await budgetInput.count()) {
+      await budgetInput.fill("$2,500");
+    }
+    await anonPage.fill("#inquiry-message", "Commission inquiry for autumn architectural essay.");
+    const [contactRes] = await Promise.all([
+      anonPage.waitForResponse(
+        (res) => res.url().includes("/api/bio/contact") && res.request().method() === "POST",
+        { timeout: 25000 },
+      ),
+      anonPage.click('#contact button[type="submit"]'),
+    ]);
+    assert.equal(contactRes.status(), 200);
+    await anonPage.waitForSelector('text=Message Delivered', { timeout: 15000 });
+
+    console.log("6. Verify Inquiries inbox (accessible buttons, mobile back toggle) & Dashboard Copy link + Analytics...");
+    await page.goto(`${appUrl}/dashboard`, { waitUntil: "networkidle" });
+    await page.waitForSelector('button:has-text("Copy link")', { timeout: 15000 });
+    await page.waitForSelector(`a[href="/${handle}"]`, { timeout: 15000 });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${appUrl}/dashboard/inquiries`, { waitUntil: "networkidle" });
+    await page.waitForSelector('button:has-text("New (1)")', { timeout: 15000 });
+    const inquiryBtn = page.locator('button:has-text("Jamie Batch02")');
+    await inquiryBtn.waitFor({ timeout: 15000 });
+    const cardText = await inquiryBtn.textContent();
+    assert.ok(!cardText?.includes("&bull;"), "Inquiry summary must not contain literal &bull;");
+    await inquiryBtn.click();
+    await page.waitForSelector('button:has-text("Back to all inquiries")', { timeout: 15000 });
+    if (screenshotDir) {
+      await page.screenshot({ path: path.join(screenshotDir, "inquiries-mobile-detail.png") });
+    }
+    await page.click('button:has-text("Back to all inquiries")');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Wait briefly for Next.js `after()` analytics inserts to commit, then assert non-zero metrics
+    let analyticsOk = false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await page.goto(`${appUrl}/dashboard/analytics`, { waitUntil: "networkidle" });
+      const bodyText = await page.locator("main").innerText();
+      if (
+        !bodyText.includes("No visits recorded yet") &&
+        bodyText.includes("00:00 UTC")
+      ) {
+        analyticsOk = true;
+        break;
+      }
+      await page.waitForTimeout(750);
+    }
+    assert.ok(analyticsOk, "Real visitor page views, clicks, and UTC note must reflect on /dashboard/analytics");
+
+    console.log("7. Verify Unpublish removes public route cleanly before test cleanup...");
+    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "networkidle" });
+    page.once("dialog", (dialog) => void dialog.accept());
+    const [unpubRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
+        { timeout: 25000 },
+      ),
+      page.click('button:has-text("Unpublish")'),
+    ]);
+    assert.equal(unpubRes.status(), 200);
+    const afterUnpub = await visitorContext.request.get(`${appUrl}/${handle}`);
+    assert.equal(afterUnpub.status(), 404);
+
+    assert.deepEqual(runtimeErrors, [], `Unexpected browser errors: ${runtimeErrors.join(" | ")}`);
+    console.log("ALL_BATCH02_PRODUCT_E2E_SCENARIOS_PASSED");
+  } finally {
+    if (uploadedAssetIds.length && creatorContext) {
+      for (const id of uploadedAssetIds) {
+        try {
+          await creatorContext.request.delete(`${appUrl}/api/media/assets/${id}`, {
+            headers: { origin: appUrl },
+          });
+        } catch {}
+      }
+    }
+    for (const publicId of trackedCloudinaryPublicIds) {
+      try {
+        await destroyIsolatedCloudinaryTestAsset(publicId, testFolderPrefix);
+      } catch {}
+    }
+    for (const userId of createdUserIds) {
+      try {
+        const { data: workspaces } = await adminDb.from("workspaces").select("id").eq("owner_id", userId);
+        for (const ws of workspaces || []) {
+          await adminDb.from("analytics_events").delete().eq("workspace_id", ws.id);
+          await adminDb.from("bio_contact_submissions").delete().eq("workspace_id", ws.id);
+          await adminDb.from("bio_blog_posts").delete().eq("workspace_id", ws.id);
+          await adminDb.from("media_upload_intents").delete().eq("workspace_id", ws.id);
+          await adminDb.from("media_assets").delete().eq("workspace_id", ws.id);
+          await adminDb.from("bio_profiles").update({ is_published: false, current_published_version_id: null }).eq("workspace_id", ws.id);
+          await adminDb.from("workspaces").delete().eq("id", ws.id);
+        }
+        await adminDb.auth.admin.deleteUser(userId).catch(() => undefined);
+      } catch {}
+    }
+    if (tmpPng) {
+      try { fs.unlinkSync(tmpPng); } catch {}
+    }
+    await visitorContext?.close().catch(() => {});
+    await creatorContext?.close().catch(() => {});
+    await browser?.close().catch(() => {});
+  }
+}
+
+run().catch((err) => {
+  console.error("BATCH02_PRODUCT_E2E_FAILED:", err);
+  process.exitCode = 1;
+});

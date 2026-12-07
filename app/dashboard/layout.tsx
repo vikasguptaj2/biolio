@@ -1,4 +1,13 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
+import { DashboardNavLink } from "@/components/dashboard/nav-link";
+
+export const metadata: Metadata = {
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -155,6 +164,12 @@ async function DashboardSessionLayout({
 
   return (
     <div className="min-h-screen bg-[#f4efe7] text-[#211b29] md:grid md:grid-cols-[225px_minmax(0,1fr)]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-[#211b29] focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+      >
+        Skip to content
+      </a>
       <aside className="flex min-w-0 flex-col gap-4 bg-[#211b29] px-4 pt-4 text-white md:sticky md:top-0 md:h-dvh md:gap-7 md:overflow-y-auto md:px-5 md:py-6">
         <div className="flex items-center justify-between gap-3">
           <Link href="/dashboard" aria-label="Biolio dashboard" className="font-display text-3xl font-extrabold tracking-tight">biolio<span className="text-[#ff936c]">.</span></Link>
@@ -165,14 +180,27 @@ async function DashboardSessionLayout({
           {site?.handle && <div className="mt-1 truncate text-xs text-[#c6bac9]">@{site.handle}</div>}
         </div>
         <nav aria-label="Creator navigation" className="flex gap-1 overflow-x-auto pb-3 md:flex-col md:overflow-visible md:pb-0">
-          {nav.map(({ href, title, Icon }) => <Link key={href} href={href} className="flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-3 text-sm font-medium text-[#e7dfe9] hover:bg-white/10 focus-visible:outline-white"><Icon size={16} aria-hidden />{title}</Link>)}
+          {nav.map(({ href, title, Icon }) => <DashboardNavLink key={href} href={href}><Icon size={16} aria-hidden />{title}</DashboardNavLink>)}
         </nav>
         {liveHandle && <Link href={`/${liveHandle}`} target="_blank" rel="noopener" className="mt-auto hidden min-h-11 items-center justify-between rounded-lg bg-[#ede9dd] px-4 text-sm font-bold text-[#211b29] md:flex">Open published site <ExternalLink size={15} /></Link>}
       </aside>
       <div className="min-w-0">
-        <header className="flex min-h-14 items-center justify-between gap-3 border-b border-[#e2d9cd] px-5 py-3 text-xs md:px-8">
+        <header className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-[#e2d9cd] px-4 py-3 text-xs md:px-8">
           <span className="truncate font-semibold">{profile?.full_name || user.email || "Creator workspace"}</span>
-          <span className="shrink-0 text-[#615767]">{sessionEntitlements?.activePlanLabel}</span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            {liveHandle && (
+              <Link
+                href={`/${liveHandle}`}
+                target="_blank"
+                rel="noopener"
+                className="inline-flex min-h-9 items-center gap-1 rounded-md border border-[#d6ccbe] bg-[#fffdf8] px-2.5 py-1 font-semibold text-[#211b29] md:hidden"
+              >
+                <span>Live site</span>
+                <ExternalLink size={13} aria-hidden />
+              </Link>
+            )}
+            <span className="shrink-0 text-[#615767]">{sessionEntitlements?.activePlanLabel}</span>
+          </div>
         </header>
         <main id="main-content" className="min-w-0">{children}</main>
       </div>

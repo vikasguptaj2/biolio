@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { PortfolioSite } from "@/components/bio/portfolio-site";
 import { publicSiteOrigin, resolvePublicBio } from "@/lib/server/bio/public";
 import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
+import { safeJsonLd } from "@/lib/seo-jsonld";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 
 export const instant = false;
@@ -89,5 +90,31 @@ export default async function CreatorPublicBioPage({
     const workspaceId = bio.workspace_id;
     after(() => recordAnalyticsEvent({ workspaceId, bioProfileId: bio.bio_profile_id, eventType: "bio.page_view", headers: requestHeaders }));
   }
-  return <PortfolioSite snapshot={bio.snapshot} handle={cleanHandle} />;
+  const creator = bio.snapshot.profile || {};
+  const displayName = creator.display_name || bio.snapshot.display_name || cleanHandle;
+  const origin = publicSiteOrigin();
+  const profileUrl = `${origin}/${cleanHandle}`;
+  const avatarPath = normalizePortfolioImageUrl(creator.avatar_url || creator.theme_config?.avatar_url);
+  const coverPath = normalizePortfolioImageUrl(creator.cover_url || creator.theme_config?.cover_url);
+  const heroImage = avatarPath || coverPath ? new URL(avatarPath || coverPath!, origin).href : undefined;
+  const jsonLd = safeJsonLd({
+    "@context": "https://schema.org",
+    "@type": "ProfilePage",
+    url: profileUrl,
+    mainEntity: {
+      "@type": "Person",
+      name: displayName,
+      alternateName: `@${cleanHandle}`,
+      description: creator.short_bio || bio.snapshot.bio_text || creator.tagline || undefined,
+      url: profileUrl,
+      ...(heroImage ? { image: heroImage } : {}),
+    },
+  });
+
+  return (
+    <>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd }} />
+      <PortfolioSite snapshot={bio.snapshot} handle={cleanHandle} />
+    </>
+  );
 }

@@ -14,6 +14,7 @@ export function DraftPreviewFrame({ children, mobile }: { children: ReactNode; m
         const frame = event.currentTarget.contentDocument;
         if (!frame) return;
         frame.documentElement.className = document.documentElement.className;
+    frame.body.className = document.body.className;
         for (const style of document.head.querySelectorAll('style,link[rel="stylesheet"]')) {
           frame.head.appendChild(style.cloneNode(true));
         }

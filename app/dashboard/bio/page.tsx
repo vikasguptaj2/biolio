@@ -140,7 +140,7 @@ export default function BioStudioPage() {
     return <button type="button" className={secondary} aria-label={"Remove " + name} onClick={() => remove(collection, row)}><Trash2 size={15}/></button>;
   }
 
-  return <div className="mx-auto max-w-[1520px] space-y-5 text-[#29222b]">
+  return <div className="mx-auto max-w-[1520px] space-y-5 px-4 py-6 text-[#29222b] sm:px-6 lg:p-10">
     <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[#dbd1c5] pb-5">
       <div><p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[#76462f]">{publicUrl ? <Globe2 size={14}/> : <LockKeyhole size={14}/>} {sectionLabel}</p>
         <h1 className="font-editorial text-4xl font-semibold tracking-tight sm:text-5xl">Website studio</h1>

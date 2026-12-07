@@ -22,6 +22,10 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const status = searchParams.get("status") || "all";
     const search = (searchParams.get("q") || "").trim().toLowerCase();
+    const parsedLimit = Number.parseInt(searchParams.get("limit") || "25", 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 25;
+    const parsedOffset = Number.parseInt(searchParams.get("offset") || "0", 10);
+    const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
 
     const db = createAdminClient();
 
@@ -35,16 +39,26 @@ export async function GET(request: NextRequest) {
       query = query.eq("status", status as InquiryStatus);
     }
 
-    const { data: rawInquiries, error } = await query.limit(100);
+    const [{ count: unreadCount, error: unreadError }, listResult] = await Promise.all([
+      db
+        .from("bio_contact_submissions")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", ctx.workspaceId)
+        .eq("status", "new"),
+      search
+        ? query.limit(500)
+        : query.range(offset, offset + limit),
+    ]);
 
-    if (error) {
+    if (listResult.error || unreadError) {
       throw new RouteAccessError(503, "INQUIRIES_UNAVAILABLE", "Inquiries could not be loaded. Please retry shortly.");
     }
 
-    let inquiries = rawInquiries || [];
+    const rawInquiries = listResult.data || [];
+    let filtered = rawInquiries;
 
     if (search) {
-      inquiries = inquiries.filter(
+      filtered = rawInquiries.filter(
         (i) =>
           i.sender_name.toLowerCase().includes(search) ||
           i.sender_email.toLowerCase().includes(search) ||
@@ -53,8 +67,17 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const pageSlice = search ? filtered.slice(offset, offset + limit) : filtered.slice(0, limit);
+    const hasMore = search ? filtered.length > offset + limit : filtered.length > limit;
+
     return NextResponse.json(
-      { ok: true, inquiries },
+      {
+        ok: true,
+        inquiries: pageSlice,
+        unreadCount: unreadCount ?? 0,
+        hasMore,
+        nextOffset: hasMore ? offset + pageSlice.length : null,
+      },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {

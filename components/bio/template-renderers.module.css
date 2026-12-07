@@ -34,7 +34,7 @@
 .metadata { flex-wrap: wrap; gap: .25rem 1rem; font-size: .875rem; font-weight: 650; }
 .metadata span { gap: .3rem; }
 .metadata svg { flex: none; }
-.name { font-family: var(--bio-heading); font-size: clamp(3.25rem, 7vw, 7.25rem); line-height: .98; letter-spacing: -.055em; }
+.name { font-family: var(--bio-heading); font-size: clamp(2.25rem, 8.2vw, 7.25rem); line-height: .98; letter-spacing: -.055em; overflow-wrap: anywhere; }
 .details + .name { margin-block-start: 1.5rem; }
 .tagline { max-width: 36ch; margin-block-start: 1.25rem; font-size: clamp(1.125rem, 2vw, 1.55rem); line-height: 1.35; font-weight: 600; }
 .shortBio { max-width: 60ch; margin-block-start: .85rem; color: var(--bio-muted); line-height: 1.65; white-space: pre-line; }
@@ -69,7 +69,7 @@
 /* A gig poster with a full-width masthead and a landscape media strip. */
 .night .hero { gap: clamp(1.1rem, 2.7vw, 2.7rem); }
 .night .masthead { grid-column: 1 / -1; }
-.night .name { font-size: clamp(3.6rem, 10vw, 9.5rem); font-weight: 850; line-height: .96; }
+.night .name { font-size: clamp(2.5rem, 10vw, 9.5rem); font-weight: 850; line-height: .96; overflow-wrap: anywhere; }
 .night .artwork { aspect-ratio: 16 / 9; border: 1px solid var(--bio-border); }
 .night .monogram {
   background: repeating-linear-gradient(110deg, transparent 0 1.2rem, color-mix(in srgb, var(--bio-accent) 30%, transparent) 1.22rem 1.34rem);
@@ -85,7 +85,7 @@
 
 /* A pinboard with a die-cut nameplate and a matted photo. */
 .sticker .hero { gap: clamp(1.5rem, 3vw, 3rem); justify-items: center; }
-.sticker .name { grid-column: 1 / -1; text-align: center; font-size: clamp(3rem, 7.5vw, 7.75rem); font-weight: 850; }
+.sticker .name { grid-column: 1 / -1; max-width: 100%; text-align: center; font-size: clamp(2.25rem, 7.5vw, 7.75rem); font-weight: 850; overflow-wrap: anywhere; }
 .sticker .collage {
   position: relative; isolation: isolate; width: min(90%, 33rem); padding: .55rem;
   border: 2px solid var(--bio-ink); background: var(--bio-surface); box-shadow: .35rem .35rem var(--bio-ink);

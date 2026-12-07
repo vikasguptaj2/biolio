@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  ArrowLeft,
   Inbox,
   Search,
   Mail,
@@ -26,41 +27,67 @@ interface InquiryItem {
 
 export default function InquiriesDashboardPage() {
   const [inquiries, setInquiries] = useState<InquiryItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedInquiry, setSelectedInquiry] = useState<InquiryItem | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  async function loadInquiries(status: string = activeTab, query: string = searchQuery) {
-    setLoading(true);
+  async function loadInquiries(
+    status: string = activeTab,
+    query: string = searchQuery,
+    offset: number = 0,
+    append: boolean = false
+  ) {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
     setErrorMsg(null);
     try {
       const params = new URLSearchParams();
       if (status !== "all") params.set("status", status);
       if (query.trim()) params.set("q", query.trim());
+      params.set("limit", "25");
+      params.set("offset", String(offset));
 
       const res = await fetch(`/api/bio/inquiries?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error?.message || "Failed to load inquiries.");
       }
-      setInquiries(data.inquiries || []);
+      const nextItems = Array.isArray(data.inquiries) ? data.inquiries : [];
+      setInquiries((prev) => (append ? [...prev, ...nextItems] : nextItems));
+      if (typeof data.unreadCount === "number") {
+        setUnreadCount(data.unreadCount);
+      }
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(typeof data.nextOffset === "number" ? data.nextOffset : null);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Error fetching inquiries.");
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
   }
 
   useEffect(() => {
-    queueMicrotask(() => void loadInquiries());
+    setSelectedInquiry(null);
+    queueMicrotask(() => void loadInquiries(activeTab, searchQuery, 0, false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   async function updateStatus(id: string, newStatus: InquiryItem["status"]) {
     setUpdatingId(id);
+    setErrorMsg(null);
+    const previousStatus =
+      inquiries.find((item) => item.id === id)?.status ?? selectedInquiry?.status;
     try {
       const res = await fetch("/api/bio/inquiries", {
         method: "PATCH",
@@ -76,17 +103,21 @@ export default function InquiriesDashboardPage() {
         prev.map((item) => (item.id === id ? { ...item, status: newStatus } : item))
       );
 
+      if (previousStatus === "new" && newStatus !== "new") {
+        setUnreadCount((count) => Math.max(0, count - 1));
+      } else if (previousStatus && previousStatus !== "new" && newStatus === "new") {
+        setUnreadCount((count) => count + 1);
+      }
+
       if (selectedInquiry?.id === id) {
         setSelectedInquiry((prev) => (prev ? { ...prev, status: newStatus } : null));
       }
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Error updating inquiry");
+      setErrorMsg(err instanceof Error ? err.message : "Error updating inquiry");
     } finally {
       setUpdatingId(null);
     }
   }
-
-  const newCount = inquiries.filter((i) => i.status === "new").length;
 
   return (
     <div className="p-6 lg:p-10 max-w-7xl mx-auto space-y-8">
@@ -126,18 +157,20 @@ export default function InquiriesDashboardPage() {
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
           {[
             { id: "all", label: "All Messages" },
-            { id: "new", label: `New (${newCount})` },
+            { id: "new", label: `New (${unreadCount})` },
             { id: "read", label: "Read" },
             { id: "replied", label: "Replied" },
             { id: "archived", label: "Archived" },
           ].map((tab) => (
             <button
+              type="button"
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+              aria-pressed={activeTab === tab.id}
+              className={`min-h-10 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
                 activeTab === tab.id
                   ? "bg-[#211b29] text-white shadow-xs"
-                  : "bg-[#fffdf8] border border-[#e5dcd1] text-[#7c727e] hover:text-[#211b29]"
+                  : "bg-[#fffdf8] border border-[#e5dcd1] text-[#5e5662] hover:text-[#211b29]"
               }`}
             >
               {tab.label}
@@ -146,25 +179,49 @@ export default function InquiriesDashboardPage() {
         </div>
 
         {/* Search Input */}
-        <div className="relative min-w-[240px]">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#a89bac]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") loadInquiries(activeTab, searchQuery);
-            }}
-            placeholder="Search inquiries..."
-            className="w-full rounded-lg border border-[#e5dcd1] bg-[#fffdf8] pl-9 pr-3.5 py-1.5 text-xs text-[#211b29] placeholder-[#a89bac] focus:outline-none focus:border-[#f36b3f]"
-          />
-        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void loadInquiries(activeTab, searchQuery, 0, false);
+          }}
+          className="flex min-w-0 items-center gap-2 sm:min-w-[280px]"
+        >
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#7c727e]" aria-hidden />
+            <input
+              type="search"
+              aria-label="Search inquiries"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search inquiries..."
+              className="w-full min-h-10 rounded-lg border border-[#e5dcd1] bg-[#fffdf8] pl-9 pr-3 py-1.5 text-xs text-[#211b29] placeholder-[#7c727e] focus:outline-none focus:border-[#f36b3f]"
+            />
+          </div>
+          <button
+            type="submit"
+            className="min-h-10 shrink-0 rounded-lg border border-[#e5dcd1] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:border-[#f36b3f] cursor-pointer"
+          >
+            Search
+          </button>
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                void loadInquiries(activeTab, "", 0, false);
+              }}
+              className="min-h-10 shrink-0 rounded-lg border border-[#e5dcd1] bg-[#fffdf8] px-2.5 py-1.5 text-xs font-semibold text-[#5e5662] hover:text-[#211b29] cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </form>
       </div>
 
       {/* Two-Pane Layout: List + Detail Drawer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Inquiries List (7 cols on desktop) */}
-        <div className="lg:col-span-7 space-y-3">
+        {/* Inquiries List (7 cols on desktop; hidden on <lg while viewing detail) */}
+        <div className={`${selectedInquiry ? "hidden lg:block" : "block"} lg:col-span-7 space-y-3`}>
           {loading ? (
             <div className="min-h-[300px] flex items-center justify-center text-xs text-[#7c727e]">
               <span className="h-4 w-4 rounded-full border-2 border-[#f36b3f] border-t-transparent animate-spin mr-2" />
@@ -183,87 +240,109 @@ export default function InquiriesDashboardPage() {
               </p>
               <Link
                 href="/dashboard/bio"
-                className="inline-block text-xs font-bold text-[#f36b3f] hover:underline pt-2"
+                className="inline-block text-xs font-bold text-[#c45a3a] hover:underline pt-2"
               >
-                Configure contact form in Bio Studio &rarr;
+                Configure contact form in Website Studio &rarr;
               </Link>
             </div>
           ) : (
-            inquiries.map((inq) => {
-              const isSelected = selectedInquiry?.id === inq.id;
-              return (
-                <div
-                  key={inq.id}
-                  onClick={() => {
-                    setSelectedInquiry(inq);
-                    if (inq.status === "new") {
-                      updateStatus(inq.id, "read");
-                    }
-                  }}
-                  className={`rounded-2xl border p-5 cursor-pointer transition-all shadow-xs ${
-                    isSelected
-                      ? "border-[#f36b3f] bg-white ring-2 ring-[#f36b3f]/10"
-                      : inq.status === "new"
-                      ? "border-[#f36b3f]/40 bg-[#fffdf8]"
-                      : "border-[#e5dcd1] bg-[#fffdf8] hover:border-[#211b29]/40"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3 mb-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-xs text-[#211b29] truncate">
-                          {inq.sender_name}
-                        </span>
-                        {inq.sender_company && (
-                          <span className="text-[10px] text-[#7c727e] flex items-center gap-1 truncate">
-                            <Building className="h-3 w-3" /> {inq.sender_company}
+            <>
+              {inquiries.map((inq) => {
+                const isSelected = selectedInquiry?.id === inq.id;
+                return (
+                  <button
+                    type="button"
+                    key={inq.id}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setSelectedInquiry(inq);
+                      if (inq.status === "new") {
+                        void updateStatus(inq.id, "read");
+                      }
+                    }}
+                    className={`w-full text-left rounded-2xl border p-5 cursor-pointer transition-all shadow-xs ${
+                      isSelected
+                        ? "border-[#f36b3f] bg-white ring-2 ring-[#f36b3f]/10"
+                        : inq.status === "new"
+                        ? "border-[#f36b3f]/40 bg-[#fffdf8]"
+                        : "border-[#e5dcd1] bg-[#fffdf8] hover:border-[#211b29]/40"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3 mb-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-xs text-[#211b29] truncate">
+                            {inq.sender_name}
                           </span>
-                        )}
+                          {inq.sender_company && (
+                            <span className="text-[10px] text-[#5e5662] flex items-center gap-1 truncate">
+                              <Building className="h-3 w-3" aria-hidden /> {inq.sender_company}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#5e5662] font-mono truncate">
+                          {inq.sender_email}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#7c727e] font-mono truncate">
-                        {inq.sender_email}
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`rounded px-2 py-0.5 text-[9px] font-extrabold uppercase ${
+                            inq.status === "new"
+                              ? "bg-[#fce8df] text-[#c45a3a]"
+                              : inq.status === "replied"
+                              ? "bg-[#e4f1eb] text-[#277a67]"
+                              : inq.status === "archived"
+                              ? "bg-gray-100 text-gray-600"
+                              : "bg-[#f0eafa] text-[#7863a7]"
+                          }`}
+                        >
+                          {inq.status}
+                        </span>
+                        <ChevronRight className="h-4 w-4 text-[#7c727e]" aria-hidden />
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`rounded px-2 py-0.5 text-[9px] font-extrabold uppercase ${
-                          inq.status === "new"
-                            ? "bg-[#fce8df] text-[#c45a3a]"
-                            : inq.status === "replied"
-                            ? "bg-[#e4f1eb] text-[#277a67]"
-                            : inq.status === "archived"
-                            ? "bg-gray-100 text-gray-600"
-                            : "bg-[#f0eafa] text-[#7863a7]"
-                        }`}
-                      >
-                        {inq.status}
+                    <p className="text-xs text-[#524955] line-clamp-2 leading-relaxed mb-3">
+                      {inq.message}
+                    </p>
+
+                    <div className="flex items-center justify-between text-[11px] text-[#6b616e] pt-2 border-t border-[#eee6dc]">
+                      <span>
+                        {inq.inquiry_type || "General Inquiry"}
+                        {inq.budget_range ? ` \u2022 Budget: ${inq.budget_range}` : ""}
                       </span>
-                      <ChevronRight className="h-4 w-4 text-[#a89bac]" />
+                      <span>{new Date(inq.created_at).toLocaleDateString()}</span>
                     </div>
-                  </div>
-
-                  <p className="text-xs text-[#524955] line-clamp-2 leading-relaxed mb-3">
-                    {inq.message}
-                  </p>
-
-                  <div className="flex items-center justify-between text-[10px] text-[#a89bac] pt-2 border-t border-[#eee6dc]">
-                    <span>
-                      {inq.inquiry_type || "General Inquiry"}
-                      {inq.budget_range && ` &bull; Budget: ${inq.budget_range}`}
-                    </span>
-                    <span>{new Date(inq.created_at).toLocaleDateString()}</span>
-                  </div>
-                </div>
-              );
-            })
+                  </button>
+                );
+              })}
+              {hasMore && nextOffset !== null && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void loadInquiries(activeTab, searchQuery, nextOffset, true)}
+                  className="w-full min-h-11 rounded-xl border border-[#e5dcd1] bg-[#fffdf8] px-4 py-2.5 text-xs font-bold text-[#211b29] hover:border-[#f36b3f] disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingMore ? "Loading older inquiries..." : "Load more inquiries"}
+                </button>
+              )}
+            </>
           )}
         </div>
 
-        {/* Inquiry Detail View (5 cols on desktop) */}
-        <div className="lg:col-span-5 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs sticky top-6">
+        {/* Inquiry Detail View (5 cols on desktop; primary focus on mobile when selected) */}
+        <div className={`${selectedInquiry ? "block" : "hidden lg:block"} lg:col-span-5 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs lg:sticky lg:top-6`}>
           {selectedInquiry ? (
             <div className="space-y-6">
+              <button
+                type="button"
+                onClick={() => setSelectedInquiry(null)}
+                className="inline-flex min-h-10 items-center gap-1.5 text-xs font-bold text-[#211b29] underline lg:hidden cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
+                <span>Back to all inquiries</span>
+              </button>
               <div className="flex items-center justify-between pb-4 border-b border-[#eee6dc]">
                 <div>
                   <h3 className="font-editorial text-xl font-bold text-[#211b29]">
@@ -328,13 +407,16 @@ export default function InquiriesDashboardPage() {
               <div className="space-y-2 pt-2 border-t border-[#eee6dc]">
                 <a
                   href={`mailto:${selectedInquiry.sender_email}?subject=Re: Inquiry on Biolio`}
-                  onClick={() => updateStatus(selectedInquiry.id, "replied")}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#f36b3f] px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#ee7048] transition-all"
+                  onClick={() => void updateStatus(selectedInquiry.id, "replied")}
+                  className="w-full min-h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#d95024] px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#c4451b] transition-all"
                 >
-                  <Mail className="h-3.5 w-3.5" />
+                  <Mail className="h-3.5 w-3.5" aria-hidden />
                   <span>Reply via Email</span>
-                  <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="h-3 w-3" aria-hidden />
                 </a>
+                <p className="text-[11px] leading-relaxed text-[#6b616e]">
+                  Opens your default email client so you reply directly from your own address.
+                </p>
 
                 <div className="grid grid-cols-2 gap-2">
                   {selectedInquiry.status !== "replied" && (

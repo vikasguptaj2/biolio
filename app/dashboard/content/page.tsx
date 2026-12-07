@@ -87,7 +87,7 @@ export default function ContentDashboardPage() {
   const selectedImage = library.assets.find(item => item.id === library.requested && item.purpose === "blog_cover");
   const filtered = articles.filter(item => (filter === "all" || item.status === filter) && (item.title+" "+item.category+" "+item.slug).toLowerCase().includes(search.trim().toLowerCase()));
   const cover = (post: Article) => post.cover_media_id ? library.assets.find(asset => asset.id === post.cover_media_id)?.secure_url || post.cover_url : null;
-  return <div className="mx-auto max-w-5xl space-y-5 text-[#29222b]">
+  return <div className="mx-auto max-w-5xl space-y-5 px-4 py-6 text-[#29222b] sm:px-6 lg:p-10">
     <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[#ddd2c5] pb-5"><div>
       <button className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#7a4a35]" disabled={uploading} onClick={() => void back(!article)}><ArrowLeft size={15}/> {article ? "All articles" : "Website studio"}</button>
       <h1 className="font-editorial text-4xl font-semibold">{article ? "Article editor" : "Journal"}</h1>

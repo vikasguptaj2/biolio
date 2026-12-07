@@ -351,9 +351,9 @@ export function PortfolioSite({ snapshot, handle: cleanHandle, preview = false }
             <h2 id="journal-heading" className="font-display text-3xl font-extrabold tracking-tight sm:text-4xl">Journal</h2>
           </div>
           <div className="border-y border-current/15">
-            {blogPosts.map((post) => (
-              <article key={post.id || post.slug} className="border-b border-current/10 last:border-b-0">
-                <Link prefetch={false} href={`/${cleanHandle}/blog/${encodeURIComponent(post.slug)}`} className="group grid gap-3 py-5 sm:grid-cols-[1fr_auto] sm:items-center">
+            {blogPosts.map((post) => {
+              const cardBody = (
+                <>
                   <div>
                     {normalizePortfolioImageUrl(post.cover_url) && <Image src={normalizePortfolioImageUrl(post.cover_url)!} alt="" width={640} height={320} unoptimized className="mb-4 aspect-[2/1] w-full max-w-md object-cover" />}
                     {post.category && <p className="mb-2 text-sm font-semibold" style={{ color: template.tokens.accent }}>{post.category}</p>}
@@ -364,9 +364,23 @@ export function PortfolioSite({ snapshot, handle: cleanHandle, preview = false }
                     {post.reading_time_minutes || post.reading_minutes || 3} min read
                     <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                   </span>
-                </Link>
-              </article>
-            ))}
+                </>
+              );
+
+              return (
+                <article key={post.id || post.slug} className="border-b border-current/10 last:border-b-0">
+                  {preview ? (
+                    <div className="grid gap-3 py-5 sm:grid-cols-[1fr_auto] sm:items-center">
+                      {cardBody}
+                    </div>
+                  ) : (
+                    <Link prefetch={false} href={`/${cleanHandle}/blog/${encodeURIComponent(post.slug)}`} className="group grid gap-3 py-5 sm:grid-cols-[1fr_auto] sm:items-center">
+                      {cardBody}
+                    </Link>
+                  )}
+                </article>
+              );
+            })}
           </div>
         </section>
       );

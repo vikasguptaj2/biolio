@@ -8,6 +8,7 @@ import Image from "next/image";
 import { after } from "next/server";
 import { resolveBioTemplate } from "@/lib/design-tokens";
 import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
+import { safeJsonLd } from "@/lib/seo-jsonld";
 import { recordAnalyticsEvent } from "@/lib/server/analytics/record";
 import { LegacyMarkdownContent, TiptapContent } from "@/components/blog/tiptap-content";
 
@@ -84,12 +85,32 @@ export default async function BlogPostPage({ params }: PageProps) {
 
   const { theme } = resolveBioTemplate(creator.template_id || snapshot.template_id);
   const hasTiptapContent = post.content_json && Object.keys(post.content_json).length > 0;
+  const origin = publicSiteOrigin();
+  const articleUrl = `${origin}/${cleanHandle}/blog/${encodeURIComponent(post.slug)}`;
+  const themeConfig = creator.theme_config || {};
+  const creatorAvatar = normalizePortfolioImageUrl(creator.avatar_url || themeConfig.avatar_url);
+  const coverImage = normalizePortfolioImageUrl(post.cover_url);
+  const jsonLd = safeJsonLd({
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    headline: post.seo_title || post.title,
+    description: post.seo_description || post.excerpt || undefined,
+    url: articleUrl,
+    datePublished: post.published_at || undefined,
+    ...(coverImage ? { image: new URL(coverImage, origin).href } : {}),
+    author: {
+      "@type": "Person",
+      name: creatorName,
+      url: `${origin}/${cleanHandle}`,
+    },
+  });
 
   return (
     <div
       className="min-h-screen selection:bg-[#f36b3f] selection:text-white"
       style={{ backgroundColor: theme.bg, color: theme.text }}
     >
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd }} />
       <article className="mx-auto max-w-2xl px-5 py-10 sm:px-6 sm:py-12 lg:px-8">
         <div className="mb-8">
           <Link
@@ -117,12 +138,24 @@ export default async function BlogPostPage({ params }: PageProps) {
           </h1>
           {post.excerpt && <p className="text-base font-medium italic leading-relaxed sm:text-lg" style={{ color: theme.mutedText }}>{post.excerpt}</p>}
           <div className="mt-6 flex items-center gap-3">
-            <div
-              className="flex h-10 w-10 items-center justify-center text-sm font-bold shadow-xs"
-              style={{ borderRadius: theme.avatarRadius, backgroundColor: theme.cardBg, color: theme.text, border: "1px solid " + theme.border }}
-            >
-              {creatorName.charAt(0) || "B"}
-            </div>
+            {creatorAvatar ? (
+              <Image
+                src={creatorAvatar}
+                alt={creatorName}
+                width={40}
+                height={40}
+                unoptimized
+                className="h-10 w-10 object-cover shadow-xs"
+                style={{ borderRadius: theme.avatarRadius, border: "1px solid " + theme.border }}
+              />
+            ) : (
+              <div
+                className="flex h-10 w-10 items-center justify-center text-sm font-bold shadow-xs"
+                style={{ borderRadius: theme.avatarRadius, backgroundColor: theme.cardBg, color: theme.text, border: "1px solid " + theme.border }}
+              >
+                {creatorName.charAt(0) || "B"}
+              </div>
+            )}
             <div>
               <div className="text-xs font-bold">{creatorName}</div>
               <div className="text-[10px]" style={{ color: theme.mutedText }}>@{cleanHandle}</div>

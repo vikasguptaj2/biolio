@@ -7,6 +7,7 @@ import { PublicVideo } from "@/components/bio/public-video";
 import { publicSiteOrigin, resolvePublicBio } from "@/lib/server/bio/public";
 import { resolveBioTemplate } from "@/lib/design-tokens";
 import { normalizePortfolioImageUrl } from "@/lib/portfolio-image";
+import { safeJsonLd } from "@/lib/seo-jsonld";
 import { parsePublicVideoLink } from "@/lib/video-links";
 
 export const instant = false;
@@ -41,10 +42,26 @@ export async function generateMetadata({ params }: WorkProps): Promise<Metadata>
 }
 
 export default async function ProjectPage({ params }: WorkProps) {
-  const { bio, creator, name, project, image, video } = await loadProject(params);
+  const { bio, creator, name, project, image, video, path } = await loadProject(params);
   const { tokens, theme } = resolveBioTemplate(creator.template_id || bio.snapshot.template_id);
+  const origin = publicSiteOrigin();
+  const canonicalUrl = new URL(path, origin).href;
+  const jsonLd = safeJsonLd({
+    "@context": "https://schema.org",
+    "@type": "CreativeWork",
+    name: project.title || "Selected work",
+    description: project.caption || undefined,
+    url: canonicalUrl,
+    ...(image ? { image: new URL(image, origin).href } : {}),
+    creator: {
+      "@type": "Person",
+      name,
+      url: `${origin}/${bio.handle}`,
+    },
+  });
   return (
     <main className="min-h-screen px-5 py-8 sm:px-10 sm:py-14" style={{ backgroundColor: tokens.bg, color: tokens.ink, fontFamily: tokens.fontBody }}>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd }} />
       <article className="mx-auto max-w-5xl">
         <Link href={"/" + bio.handle} className="mb-12 inline-flex min-h-11 items-center gap-2 text-sm font-semibold underline underline-offset-4">
           <ArrowLeft size={16} aria-hidden="true" />{name}

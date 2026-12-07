@@ -161,7 +161,7 @@ export default async function AnalyticsDashboardPage({
       </div>
 
       <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-5 sm:p-7 shadow-xs">
-        <div className="mb-5"><h2 className="font-editorial text-xl font-bold text-[#211b29]">Audience activity</h2><p className="text-[11px] text-[#7c727e] mt-1">Daily totals for the selected window</p></div>
+        <div className="mb-5"><h2 className="font-editorial text-xl font-bold text-[#211b29]">Audience activity</h2><p className="text-[11px] text-[#7c727e] mt-1">Daily totals for the selected window (UTC dates)</p></div>
         <PerformanceChart series={series} days={days} />
       </section>
 
@@ -173,11 +173,11 @@ export default async function AnalyticsDashboardPage({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4"><h2 className="font-editorial text-lg font-bold text-[#211b29]">Link performance</h2><span className="text-xs text-[#7c727e]">{linksError ? "Unavailable" : (links?.length || 0) + " links"}</span></div>
-          <div className="divide-y divide-[#eee6dc]">{linksError ? <p className="py-6 text-sm">Link statistics could not be loaded.</p> : links?.length ? links.map((link) => {
+          <div className="divide-y divide-[#eee6dc]">{linksError ? <p className="py-6 text-sm">Link statistics could not be loaded.</p> : links?.length ? [...links].sort((a, b) => (linkClicks.get(b.id) || 0) - (linkClicks.get(a.id) || 0)).map((link) => {
             const count = linkClicks.get(link.id) || 0;
             const share = totalClicks ? Math.round(count / totalClicks * 100) : 0;
             return <div key={link.id} className="py-3 flex items-center justify-between gap-4"><div className="min-w-0"><div className="text-xs font-bold text-[#211b29] truncate">{link.title}{!link.is_visible && <span className="ml-2 rounded bg-gray-200 px-1.5 py-0.5 text-[9px] text-gray-600">Hidden</span>}</div><div className="text-[11px] text-[#7c727e] truncate font-mono mt-0.5">{link.url}</div></div><div className="shrink-0 text-right"><div className="text-xs font-bold text-[#211b29]">{count.toLocaleString()} clicks</div><div className="text-[10px] text-[#277a67] font-semibold">{share}% of clicks</div></div></div>;
-          }) : <p className="py-8 text-center text-xs text-[#7c727e]">Add links in <Link href="/dashboard/bio" className="font-bold text-[#f36b3f]">Bio Studio</Link> to see click performance.</p>}</div>
+          }) : <p className="py-8 text-center text-xs text-[#7c727e]">Add links in <Link href="/dashboard/bio" className="font-bold text-[#c45a3a]">Website Studio</Link> to see click performance.</p>}</div>
         </section>
 
         <div className="space-y-6">
@@ -186,7 +186,7 @@ export default async function AnalyticsDashboardPage({
         </div>
       </div>
       </>}
-      <p className="text-[10px] text-[#8c828b]">Visitor-days are daily distinct pseudonymous identifiers. The same person visiting on different days may count more than once.</p>
+      <p className="text-[11px] text-[#6b616e]">Daily chart buckets and visitor-days reset at 00:00 UTC. Visitor-days are distinct daily pseudonymous identifiers, so the same visitor returning on another day counts again.</p>
     </div>
   );
 }

@@ -16,7 +16,7 @@ export default async function MediaLibraryPage({
   const assets = await getMediaLibrary(workspaceId, (page - 1) * 100);
 
   return (
-    <main className="mx-auto max-w-6xl space-y-8">
+    <div className="mx-auto max-w-6xl space-y-8 px-4 py-6 sm:px-6 lg:p-10">
       <header className="grid gap-6 border-b border-[#d8cdc0] pb-6 md:grid-cols-[1fr_auto] md:items-end">
         <div>
           <h1 className="font-editorial text-4xl">Media library</h1>
@@ -31,6 +31,6 @@ export default async function MediaLibraryPage({
         {page > 1 && <Link href={"?page=" + (page - 1)}>Previous images</Link>}
         {assets.length === 100 && <Link href={"?page=" + (page + 1)}>More images</Link>}
       </nav>
-    </main>
+    </div>
   );
 }
