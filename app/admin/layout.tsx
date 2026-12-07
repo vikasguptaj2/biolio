@@ -1,6 +1,14 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
+
+export const metadata: Metadata = {
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
 import { getVerifiedAdminSession } from "@/lib/admin-auth";
 import { AdminSignOutButton, AdminStepUpButton } from "@/components/admin/admin-controls";
 import {

@@ -94,12 +94,23 @@ async function auditResponsiveLayout(page, label, screenshotDir) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.waitForTimeout(150);
 
-    const layoutReport = await page.evaluate(() => {
+    const layoutReport = await page.evaluate(async () => {
       const docEl = document.documentElement;
       const bodyEl = document.body;
       const h1 = document.querySelector("h1");
       const h1Rect = h1 ? h1.getBoundingClientRect() : null;
       const imgs = Array.from(document.querySelectorAll("img"));
+      await Promise.all(
+        imgs.map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise((resolve) => {
+                img.addEventListener("load", resolve, { once: true });
+                img.addEventListener("error", resolve, { once: true });
+                setTimeout(resolve, 4000);
+              }),
+        ),
+      );
       const brokenImgs = imgs
         .filter((img) => {
           const rect = img.getBoundingClientRect();
@@ -263,18 +274,20 @@ async function run() {
 
     await page.click(`a[href="/dashboard/bio?asset=${assetId}"]`);
     await page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 25000 });
-    await page.fill('label:has-text("Display name") input', "Maya Atelier Studio");
-    await page.fill('label:has-text("Category") input', "Design & Film");
-    await page.fill('label:has-text("Headline") input', "Independent film director and editorial photographer.");
-    await page.fill('label:has-text("About me") textarea', "Directing visual stories across Kyoto, Lisbon, and Mumbai.");
-    await page.fill('label:has-text("Location") input', "Mumbai, IN");
 
-    await page.click('nav[aria-label="Website editor sections"] button:has-text("Projects")');
+    // ?asset=<id> opens the Projects panel automatically for gallery assets
     await page.waitForSelector('button:has-text("Create project with selected image")', { timeout: 20000 });
     await page.click('button:has-text("Create project with selected image")');
     await page.check('label:has-text("Feature this project") input[type="checkbox"]');
     await page.click('button:has-text("Link a video")');
     await page.fill('label:has-text("Public video link") input', "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+
+    await page.click('nav[aria-label="Website editor sections"] button:has-text("Profile")');
+    await page.fill('label:has-text("Display name") input', "Maya Atelier Studio");
+    await page.fill('label:has-text("Category") input', "Design & Film");
+    await page.fill('label:has-text("Headline") input', "Independent film director and editorial photographer.");
+    await page.fill('label:has-text("About me") textarea', "Directing visual stories across Kyoto, Lisbon, and Mumbai.");
+    await page.fill('label:has-text("Location") input', "Mumbai, IN");
 
     await page.click('nav[aria-label="Website editor sections"] button:has-text("Links")');
     await page.click('button:has-text("Add link")');
@@ -327,7 +340,8 @@ async function run() {
     anonPage.setDefaultNavigationTimeout(60000);
     attachDiagnostics(anonPage, runtimeErrors);
 
-    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "networkidle" });
+    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('button:has-text("Publish website")', { timeout: 25000 });
     const [pub1Res] = await Promise.all([
       page.waitForResponse(
         (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
@@ -338,8 +352,8 @@ async function run() {
     assert.equal(pub1Res.status(), 200);
     await page.waitForSelector('text=Published. Your link is ready to share.', { timeout: 15000 });
 
-    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
-    await anonPage.waitForSelector('h1:has-text("Maya Atelier Studio")', { timeout: 20000 });
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
+    await anonPage.waitForSelector('h1:has-text("Maya Atelier Studio")', { timeout: 25000 });
     await auditResponsiveLayout(anonPage, "template-sunday-studio", screenshotDir);
 
     for (const [templateLabel, slugKey] of [
@@ -363,8 +377,8 @@ async function run() {
         page.click('button:has-text("Publish edits")'),
       ]);
       assert.equal(pubNext.status(), 200);
-      await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
-      await anonPage.waitForSelector('h1:has-text("Maya Atelier Studio")', { timeout: 20000 });
+      await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
+      await anonPage.waitForSelector('h1:has-text("Maya Atelier Studio")', { timeout: 25000 });
       await auditResponsiveLayout(anonPage, slugKey, screenshotDir);
     }
 
@@ -384,13 +398,15 @@ async function run() {
       assert.equal(redirectRes.headers()["location"], "https://example.org/studio-notes");
     }
 
-    const workHref = await anonPage.locator('#featured-work a, #portfolio a').first().getAttribute("href");
+    const workHref = await anonPage.locator('a[href*="/work/"]').first().getAttribute("href");
     assert.ok(workHref && workHref.includes(`/${handle}/work/`), "Project card must link to detail route");
-    await anonPage.goto(`${appUrl}${workHref}`, { waitUntil: "networkidle" });
+    await anonPage.goto(`${appUrl}${workHref}`, { waitUntil: "domcontentloaded" });
+    await anonPage.waitForSelector('script[type="application/ld+json"]', { timeout: 25000 });
     const workJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
     assert.ok(workJsonLd && workJsonLd.includes('"CreativeWork"'), "Project detail page must emit CreativeWork JSON-LD");
 
-    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
+    await anonPage.waitForSelector('#journal a:has-text("Framing Quiet Architecture")', { timeout: 25000 });
     await Promise.all([
       anonPage.waitForURL((url) => url.pathname === `/${handle}/blog/framing-quiet-architecture`, { timeout: 25000 }),
       anonPage.click('#journal a:has-text("Framing Quiet Architecture")'),
@@ -399,7 +415,8 @@ async function run() {
     const blogJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
     assert.ok(blogJsonLd && blogJsonLd.includes('"BlogPosting"'), "Journal article must emit BlogPosting JSON-LD");
 
-    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "networkidle" });
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
+    await anonPage.waitForSelector("#inquiry-name", { timeout: 25000 });
     await anonPage.fill("#inquiry-name", "Jamie Batch02");
     await anonPage.fill("#inquiry-email", "jamie.b02@client.invalid");
     const budgetInput = anonPage.locator('#inquiry-budget');
@@ -437,6 +454,21 @@ async function run() {
     await page.click('button:has-text("Back to all inquiries")');
     await page.setViewportSize({ width: 1440, height: 900 });
 
+    // Verify DB-backed search across email/name/message & clear filter
+    await page.fill('input[aria-label="Search inquiries"]', "jamie.b02@client.invalid");
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/inquiries") && res.url().includes("jamie.b02"),
+        { timeout: 15000 },
+      ),
+      page.click('button:has-text("Search")'),
+    ]);
+    await page.waitForSelector('button:has-text("Jamie Batch02")', { timeout: 15000 });
+    await Promise.all([
+      page.waitForResponse((res) => res.url().includes("/api/bio/inquiries"), { timeout: 15000 }),
+      page.click('button:has-text("Clear")'),
+    ]);
+
     // Wait briefly for Next.js `after()` analytics inserts to commit, then assert non-zero metrics
     let analyticsOk = false;
     for (let attempt = 0; attempt < 6; attempt++) {
@@ -454,7 +486,8 @@ async function run() {
     assert.ok(analyticsOk, "Real visitor page views, clicks, and UTC note must reflect on /dashboard/analytics");
 
     console.log("7. Verify Unpublish removes public route cleanly before test cleanup...");
-    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "networkidle" });
+    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('button:has-text("Unpublish")', { timeout: 25000 });
     page.once("dialog", (dialog) => void dialog.accept());
     const [unpubRes] = await Promise.all([
       page.waitForResponse(

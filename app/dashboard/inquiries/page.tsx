@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -37,6 +37,36 @@ export default function InquiriesDashboardPage() {
   const [selectedInquiry, setSelectedInquiry] = useState<InquiryItem | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  async function fetchInquiriesPage(
+    status: string,
+    query: string,
+    offset: number,
+    signal: AbortSignal
+  ) {
+    const params = new URLSearchParams();
+    if (status !== "all") params.set("status", status);
+    if (query.trim()) params.set("q", query.trim());
+    params.set("limit", "25");
+    params.set("offset", String(offset));
+
+    const res = await fetch(`/api/bio/inquiries?${params.toString()}`, {
+      cache: "no-store",
+      signal,
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error?.message || "Failed to load inquiries.");
+    }
+    return {
+      items: Array.isArray(data.inquiries) ? (data.inquiries as InquiryItem[]) : [],
+      unreadCount: typeof data.unreadCount === "number" ? data.unreadCount : null,
+      hasMore: Boolean(data.hasMore),
+      nextOffset: typeof data.nextOffset === "number" ? data.nextOffset : null,
+    };
+  }
 
   async function loadInquiries(
     status: string = activeTab,
@@ -44,6 +74,11 @@ export default function InquiriesDashboardPage() {
     offset: number = 0,
     append: boolean = false
   ) {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     if (append) {
       setLoadingMore(true);
     } else {
@@ -51,37 +86,62 @@ export default function InquiriesDashboardPage() {
     }
     setErrorMsg(null);
     try {
-      const params = new URLSearchParams();
-      if (status !== "all") params.set("status", status);
-      if (query.trim()) params.set("q", query.trim());
-      params.set("limit", "25");
-      params.set("offset", String(offset));
+      const result = await fetchInquiriesPage(status, query, offset, controller.signal);
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
 
-      const res = await fetch(`/api/bio/inquiries?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error?.message || "Failed to load inquiries.");
+      setInquiries((prev) => (append ? [...prev, ...result.items] : result.items));
+      if (result.unreadCount !== null) {
+        setUnreadCount(result.unreadCount);
       }
-      const nextItems = Array.isArray(data.inquiries) ? data.inquiries : [];
-      setInquiries((prev) => (append ? [...prev, ...nextItems] : nextItems));
-      if (typeof data.unreadCount === "number") {
-        setUnreadCount(data.unreadCount);
-      }
-      setHasMore(Boolean(data.hasMore));
-      setNextOffset(typeof data.nextOffset === "number" ? data.nextOffset : null);
+      setHasMore(result.hasMore);
+      setNextOffset(result.nextOffset);
     } catch (err: unknown) {
+      if ((err instanceof DOMException && err.name === "AbortError") || controller.signal.aborted) {
+        return;
+      }
+      if (seq !== requestSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : "Error fetching inquiries.");
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }
 
   useEffect(() => {
-    setSelectedInquiry(null);
-    queueMicrotask(() => void loadInquiries(activeTab, searchQuery, 0, false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
+    fetchInquiriesPage("all", "", 0, controller.signal)
+      .then((result) => {
+        if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+        setErrorMsg(null);
+        setInquiries(result.items);
+        if (result.unreadCount !== null) {
+          setUnreadCount(result.unreadCount);
+        }
+        setHasMore(result.hasMore);
+        setNextOffset(result.nextOffset);
+      })
+      .catch((err: unknown) => {
+        if ((err instanceof DOMException && err.name === "AbortError") || controller.signal.aborted) {
+          return;
+        }
+        if (seq !== requestSeqRef.current) return;
+        setErrorMsg(err instanceof Error ? err.message : "Error fetching inquiries.");
+      })
+      .finally(() => {
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
 
   async function updateStatus(id: string, newStatus: InquiryItem["status"]) {
     setUpdatingId(id);
@@ -165,7 +225,11 @@ export default function InquiriesDashboardPage() {
             <button
               type="button"
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                setSelectedInquiry(null);
+                void loadInquiries(tab.id, searchQuery, 0, false);
+              }}
               aria-pressed={activeTab === tab.id}
               className={`min-h-10 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
                 activeTab === tab.id
@@ -208,6 +272,7 @@ export default function InquiriesDashboardPage() {
               type="button"
               onClick={() => {
                 setSearchQuery("");
+                setSelectedInquiry(null);
                 void loadInquiries(activeTab, "", 0, false);
               }}
               className="min-h-10 shrink-0 rounded-lg border border-[#e5dcd1] bg-[#fffdf8] px-2.5 py-1.5 text-xs font-semibold text-[#5e5662] hover:text-[#211b29] cursor-pointer"

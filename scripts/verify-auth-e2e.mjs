@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -678,6 +679,165 @@ async function run() {
       ]);
       assert.equal(stepUpRes.status(), 200, `Expected POST /api/admin/step-up 200, got ${stepUpRes.status()}`);
       await adminPage.waitForSelector('h1:has-text("Platform overview")', { timeout: 20000 });
+
+      console.log("9b. Single-admin operations: moderation, workspace & user suspend/restore, health, flags, settings, audit & commercial records...");
+      let opsUserId = null;
+      let opsWsId = null;
+      const opsHandle = `ops_${runId.slice(0, 12)}`;
+      const opsEmail = `e2e-ops-${runId}@biolio.invalid`;
+      const opsPassword = "BiolioOpsTarget!2026";
+      try {
+        const { data: opsCreated, error: opsCreateErr } = await adminDbCheck.auth.admin.createUser({
+          email: opsEmail,
+          password: opsPassword,
+          email_confirm: true,
+          user_metadata: { full_name: "Ops Governance Fixture" },
+        });
+        assert.ifError(opsCreateErr);
+        opsUserId = opsCreated?.user?.id || null;
+        assert.ok(opsUserId);
+
+        const opsAnon = createClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL,
+          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+          { auth: { persistSession: false, autoRefreshToken: false } },
+        );
+        const { data: opsSession, error: opsSignInErr } = await opsAnon.auth.signInWithPassword({
+          email: opsEmail,
+          password: opsPassword,
+        });
+        assert.ifError(opsSignInErr);
+        const opsUserDb = createClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL,
+          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+          {
+            global: { headers: { Authorization: `Bearer ${opsSession.session.access_token}` } },
+            auth: { persistSession: false, autoRefreshToken: false },
+          },
+        );
+        const { data: opsProv, error: opsProvErr } = await opsUserDb.rpc("provision_bio_workspace", {
+          p_handle: opsHandle,
+          p_display_name: "Ops Governance Portfolio",
+          p_creator_role: "Photographer",
+          p_template_id: "sunday-studio",
+        });
+        assert.ifError(opsProvErr);
+        opsWsId = opsProv?.workspace_id || null;
+        assert.ok(opsWsId);
+        const { data: opsBioRow, error: opsBioErr } = await adminDbCheck
+          .from("bio_profiles")
+          .select("id, draft_version")
+          .eq("workspace_id", opsWsId)
+          .single();
+        assert.ifError(opsBioErr);
+        const { error: opsLinkErr } = await adminDbCheck
+          .from("bio_links")
+          .insert({
+            workspace_id: opsWsId,
+            bio_profile_id: opsBioRow.id,
+            title: "Governance Verification Link",
+            url: "https://example.org/governance",
+            is_visible: true,
+            sort_order: 0,
+          });
+        assert.ifError(opsLinkErr);
+        const { data: opsPubData, error: opsPubErr } = await adminDbCheck.rpc("change_bio_publication", {
+          p_workspace_id: opsWsId,
+          p_actor_id: opsUserId,
+          p_expected_version: opsBioRow.draft_version,
+          p_action: "publish",
+          p_request_id: crypto.randomUUID(),
+        });
+        assert.ifError(opsPubErr);
+        assert.equal(opsPubData?.ok, true, `Expected ops fixture publish ok=true, got ${JSON.stringify(opsPubData)}`);
+
+        const pubBeforeOps = await fetch(`${appUrl}/${opsHandle}`);
+        assert.equal(pubBeforeOps.status, 200, "Target creator site must serve 200 before moderation");
+
+        // Moderate portfolio -> soft_hidden -> verify 404 -> restore normal -> verify 200
+        await adminPage.goto(`${appUrl}/admin/moderation`, { waitUntil: "networkidle" });
+        const modCard = adminPage.locator(`article:has-text("/@${opsHandle}")`);
+        await modCard.waitFor({ timeout: 15000 });
+        await modCard.locator("select").selectOption("soft_hidden");
+        await modCard.locator("input").fill("E2E moderation visibility hold check");
+        await Promise.all([
+          adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "POST" && res.status() === 200),
+          modCard.locator('button:has-text("Apply")').click(),
+        ]);
+        const pubAfterHide = await fetch(`${appUrl}/${opsHandle}`);
+        assert.equal(pubAfterHide.status, 404, "Soft-hidden portfolio must immediately return 404 publicly");
+
+        await modCard.locator("select").selectOption("normal");
+        await modCard.locator("input").fill("E2E moderation visibility restored");
+        await Promise.all([
+          adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "POST" && res.status() === 200),
+          modCard.locator('button:has-text("Apply")').click(),
+        ]);
+        const pubAfterRestore = await fetch(`${appUrl}/${opsHandle}`);
+        assert.equal(pubAfterRestore.status, 200, "Restored portfolio must serve 200 publicly");
+
+        // Workspace suspend -> verify 404 -> reactivate -> verify 200
+        await adminPage.goto(`${appUrl}/admin/workspaces`, { waitUntil: "networkidle" });
+        const wsRow = adminPage.locator(`tr:has-text("@${opsHandle}")`);
+        await wsRow.waitFor({ timeout: 15000 });
+        await wsRow.locator('button:has-text("Suspend")').click();
+        await adminPage.fill('div[role="dialog"] textarea', "E2E workspace suspend check");
+        await Promise.all([
+          adminPage.waitForResponse((res) => res.url().includes(`/api/admin/workspaces/${opsWsId}`) && res.request().method() === "PATCH" && res.status() === 200),
+          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+        ]);
+        assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 404, "Suspended workspace site must return 404");
+
+        await wsRow.locator('button:has-text("Reactivate")').click();
+        await adminPage.fill('div[role="dialog"] textarea', "E2E workspace reactivated check");
+        await Promise.all([
+          adminPage.waitForResponse((res) => res.url().includes(`/api/admin/workspaces/${opsWsId}`) && res.request().method() === "PATCH" && res.status() === 200),
+          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+        ]);
+        assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 200, "Reactivated workspace site must serve 200");
+
+        // User account suspend & restore
+        await adminPage.goto(`${appUrl}/admin/users`, { waitUntil: "networkidle" });
+        await adminPage.fill("#admin-user-search", opsEmail);
+        await adminPage.click('button:has-text("Search accounts")');
+        const userRow = adminPage.locator(`tr:has-text("${opsEmail}")`);
+        await userRow.waitFor({ timeout: 15000 });
+        await userRow.locator('button:has-text("Suspend")').click();
+        await adminPage.fill('div[role="dialog"] textarea', "E2E account suspend compliance test");
+        await Promise.all([
+          adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "PATCH" && res.status() === 200),
+          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+        ]);
+        await userRow.locator('button:has-text("Reactivate")').waitFor({ timeout: 15000 });
+        await userRow.locator('button:has-text("Reactivate")').click();
+        await adminPage.fill('div[role="dialog"] textarea', "E2E account reactivate compliance test");
+        await Promise.all([
+          adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "PATCH" && res.status() === 200),
+          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+        ]);
+
+        // Visit read-only & operational consoles to confirm clean rendering + audit records
+        for (const [adminRoute, expectedHeading] of [
+          ["/admin/flags", "Feature flags"],
+          ["/admin/settings", "Platform settings"],
+          ["/admin/health", "System health"],
+          ["/admin/billing", "Payments"],
+          ["/admin/coupons", "Bio promotions"],
+          ["/admin/audit", "Audit"],
+        ]) {
+          await adminPage.goto(`${appUrl}${adminRoute}`, { waitUntil: "networkidle" });
+          await adminPage.waitForSelector(`h1:has-text("${expectedHeading}")`, { timeout: 15000 });
+        }
+        await adminPage.waitForSelector('text=E2E account reactivate compliance test', { timeout: 15000 });
+      } finally {
+        if (opsWsId) {
+          await adminDbCheck.from("bio_profiles").update({ is_published: false, current_published_version_id: null }).eq("workspace_id", opsWsId);
+          await adminDbCheck.from("workspaces").delete().eq("id", opsWsId);
+        }
+        if (opsUserId) {
+          await adminDbCheck.auth.admin.deleteUser(opsUserId).catch(() => undefined);
+        }
+      }
 
       const [signOutRes] = await Promise.all([
         adminPage.waitForResponse(

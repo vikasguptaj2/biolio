@@ -1,7 +1,7 @@
 import type { CloudinaryDestroyResult } from "./cloudinary";
 
 export const MEDIA_PURGE_BATCH_LIMIT = 50;
-export const MEDIA_PURGE_CONCURRENCY = 8;
+export const MEDIA_PURGE_CONCURRENCY = 4;
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],

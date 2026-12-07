@@ -21,13 +21,36 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const status = searchParams.get("status") || "all";
-    const search = (searchParams.get("q") || "").trim().toLowerCase();
+    const rawSearch = (searchParams.get("q") || "").trim();
+    // Strip PostgREST/LIKE metacharacters while keeping words, spaces, digits, @, ., -, + intact
+    const safeSearch = rawSearch.slice(0, 100).replace(/[\\%_*,()"']/g, " ").replace(/\s+/g, " ").trim();
     const parsedLimit = Number.parseInt(searchParams.get("limit") || "25", 10);
     const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 25;
     const parsedOffset = Number.parseInt(searchParams.get("offset") || "0", 10);
     const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
 
     const db = createAdminClient();
+
+    if (rawSearch && !safeSearch) {
+      const { count: unreadCount, error: unreadError } = await db
+        .from("bio_contact_submissions")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", ctx.workspaceId)
+        .eq("status", "new");
+      if (unreadError) {
+        throw new RouteAccessError(503, "INQUIRIES_UNAVAILABLE", "Inquiries could not be loaded. Please retry shortly.");
+      }
+      return NextResponse.json(
+        {
+          ok: true,
+          inquiries: [],
+          unreadCount: unreadCount ?? 0,
+          hasMore: false,
+          nextOffset: null,
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     let query = db
       .from("bio_contact_submissions")
@@ -39,36 +62,29 @@ export async function GET(request: NextRequest) {
       query = query.eq("status", status as InquiryStatus);
     }
 
+    if (safeSearch) {
+      const pattern = `"*${safeSearch}*"`;
+      query = query.or(
+        `sender_name.ilike.${pattern},sender_email.ilike.${pattern},sender_company.ilike.${pattern},message.ilike.${pattern}`
+      );
+    }
+
     const [{ count: unreadCount, error: unreadError }, listResult] = await Promise.all([
       db
         .from("bio_contact_submissions")
         .select("id", { count: "exact", head: true })
         .eq("workspace_id", ctx.workspaceId)
         .eq("status", "new"),
-      search
-        ? query.limit(500)
-        : query.range(offset, offset + limit),
+      query.range(offset, offset + limit),
     ]);
 
     if (listResult.error || unreadError) {
       throw new RouteAccessError(503, "INQUIRIES_UNAVAILABLE", "Inquiries could not be loaded. Please retry shortly.");
     }
 
-    const rawInquiries = listResult.data || [];
-    let filtered = rawInquiries;
-
-    if (search) {
-      filtered = rawInquiries.filter(
-        (i) =>
-          i.sender_name.toLowerCase().includes(search) ||
-          i.sender_email.toLowerCase().includes(search) ||
-          i.message.toLowerCase().includes(search) ||
-          (i.sender_company && i.sender_company.toLowerCase().includes(search))
-      );
-    }
-
-    const pageSlice = search ? filtered.slice(offset, offset + limit) : filtered.slice(0, limit);
-    const hasMore = search ? filtered.length > offset + limit : filtered.length > limit;
+    const rows = listResult.data || [];
+    const pageSlice = rows.slice(0, limit);
+    const hasMore = rows.length > limit;
 
     return NextResponse.json(
       {

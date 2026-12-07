@@ -88,6 +88,8 @@ export async function destroyCloudinaryAuthenticatedAsset(
     env?: Record<string, string | undefined>;
     timeoutMs?: number;
     nowSeconds?: number;
+    maxAttempts?: number;
+    retryDelayMs?: number;
   } = {},
 ): Promise<CloudinaryDestroyResult> {
   const config = getCloudinaryConfig(options.env);
@@ -120,28 +122,55 @@ export async function destroyCloudinaryAuthenticatedAsset(
   });
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  try {
-    const response = await fetchImpl(
-      `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/destroy`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-        body: form.toString(),
-        cache: "no-store",
-        signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
-      },
-    );
-    const payload = await response.json().catch(() => null) as { result?: unknown } | null;
-    const outcome = typeof payload?.result === "string" ? payload.result : "";
-    if (response.ok && (outcome === "ok" || outcome === "not found")) {
-      return { ok: true, result: outcome };
+  const maxAttempts = Math.max(1, options.maxAttempts ?? (options.fetchImpl ? 1 : 4));
+  const baseDelayMs = Math.max(0, options.retryDelayMs ?? (options.fetchImpl ? 0 : 350));
+  let lastFailure: CloudinaryDestroyResult = { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/destroy`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+          body: form.toString(),
+          cache: "no-store",
+          signal: AbortSignal.timeout(options.timeoutMs ?? 8_000),
+        },
+      );
+      const payload = await response.json().catch(() => null) as { result?: unknown } | null;
+      const outcome = typeof payload?.result === "string" ? payload.result : "";
+      if (response.ok && (outcome === "ok" || outcome === "not found")) {
+        return { ok: true, result: outcome };
+      }
+
+      lastFailure = {
+        ok: false,
+        result: outcome || `http_${response.status}`,
+        reason: "CLOUDINARY_DESTROY_REJECTED",
+      };
+      const isTransientStatus =
+        response.status === 420 || response.status === 429 || response.status >= 500;
+      if (!isTransientStatus || attempt >= maxAttempts) {
+        if (!options.fetchImpl) {
+          console.warn("[cloudinary] destroy rejected", { status: response.status, attempt });
+        }
+        return lastFailure;
+      }
+    } catch {
+      lastFailure = { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
+      if (attempt >= maxAttempts) {
+        if (!options.fetchImpl) {
+          console.warn("[cloudinary] destroy network failure", { attempt });
+        }
+        return lastFailure;
+      }
     }
-    return {
-      ok: false,
-      result: outcome || `http_${response.status}`,
-      reason: "CLOUDINARY_DESTROY_REJECTED",
-    };
-  } catch {
-    return { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
+
+    if (baseDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt));
+    }
   }
+
+  return lastFailure;
 }

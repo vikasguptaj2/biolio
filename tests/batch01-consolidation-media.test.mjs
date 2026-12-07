@@ -108,6 +108,42 @@ test("destroyCloudinaryAuthenticatedAsset enforces config, validates public_id, 
   });
   assert.equal(serverErr.ok, false);
   assert.equal(serverErr.reason, "CLOUDINARY_DESTROY_REJECTED");
+
+  let flakyAttempts = 0;
+  const recoveredRes = await destroyCloudinaryAuthenticatedAsset("biolio/workspaces/w/asset_retry", {
+    env: validEnv,
+    maxAttempts: 4,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      flakyAttempts += 1;
+      if (flakyAttempts === 1) {
+        throw new Error("socket reset");
+      }
+      if (flakyAttempts === 2) {
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 420 });
+      }
+      if (flakyAttempts === 3) {
+        return new Response(JSON.stringify({ error: { message: "transient 503" } }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
+    },
+  });
+  assert.deepEqual(recoveredRes, { ok: true, result: "ok" });
+  assert.equal(flakyAttempts, 4);
+
+  let badClientCalls = 0;
+  const nonRetryableErr = await destroyCloudinaryAuthenticatedAsset("biolio/workspaces/w/asset_400", {
+    env: validEnv,
+    maxAttempts: 3,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      badClientCalls += 1;
+      return new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 });
+    },
+  });
+  assert.equal(nonRetryableErr.ok, false);
+  assert.equal(nonRetryableErr.reason, "CLOUDINARY_DESTROY_REJECTED");
+  assert.equal(badClientCalls, 1);
 });
 
 test("retireWorkspaceMediaAsset protects live/draft assets and distinguishes pending_delete vs confirmed deletion", async () => {

@@ -36,6 +36,14 @@ test("Dashboard layout disables search indexing, highlights active routes, and i
   assert.match(overview, /CopyWebsiteButton/);
   assert.match(overview, /Launch your portfolio/);
   assert.match(overview, /Some workspace summary metrics could not be loaded right now/);
+  assert.match(overview, /Night Signal/);
+  assert.match(overview, /Sticker Club/);
+  assert.ok(!overview.includes("Tokyo Cyber"), "Dashboard must display Night Signal instead of internal name Tokyo Cyber");
+  assert.ok(!overview.includes("Brutalist Raw"), "Dashboard must display Sticker Club instead of internal name Brutalist Raw");
+
+  const adminLayout = read("app/admin/layout.tsx");
+  assert.match(adminLayout, /index:\s*false/);
+  assert.match(adminLayout, /follow:\s*false/);
 
   const mediaPage = read("app/dashboard/media/page.tsx");
   assert.ok(!/<main\b/.test(mediaPage), "Media page must not nest a second <main> inside DashboardLayout");
@@ -87,19 +95,26 @@ test("Public portfolio, project, blog routes, and templates include SEO JSON-LD,
   assert.match(blogPage, /safeJsonLd\(/);
 });
 
-test("Inquiries API/UI and Analytics provide pagination, workspace unread counts, accessibility, sorting, and UTC disclosure", () => {
+test("Inquiries API/UI and Analytics provide DB search, pagination, workspace unread counts, accessibility, sorting, and UTC disclosure", () => {
   const inquiriesApi = read("app/api/bio/inquiries/route.ts");
   assert.match(inquiriesApi, /unreadCount/);
   assert.match(inquiriesApi, /hasMore/);
   assert.match(inquiriesApi, /nextOffset/);
+  assert.match(inquiriesApi, /\.or\(/);
   assert.match(inquiriesApi, /\.range\(offset,\s*offset \+ limit\)/);
 
   const inquiriesUi = read("app/dashboard/inquiries/page.tsx");
   assert.ok(!inquiriesUi.includes("` &bull;"), "Literal &bull; entity inside JS template string must be removed");
+  assert.ok(!/useEffect\s*\(\(\)\s*=>\s*\{\s*setSelectedInquiry/.test(inquiriesUi), "setSelectedInquiry must live in interaction handlers, never in useEffect");
+  assert.match(inquiriesUi, /AbortController/);
+  assert.match(inquiriesUi, /requestSeqRef/);
   assert.match(inquiriesUi, /Load more inquiries/);
   assert.match(inquiriesUi, /Back to all inquiries/);
   assert.match(inquiriesUi, /aria-pressed=\{isSelected\}/);
   assert.match(inquiriesUi, /Opens your default email client/);
+
+  const cloudinaryLib = read("lib/server/media/cloudinary.ts");
+  assert.match(cloudinaryLib, /maxAttempts/);
 
   const analyticsPage = read("app/dashboard/analytics/page.tsx");
   assert.match(analyticsPage, /linkClicks\.get\(b\.id\)/);

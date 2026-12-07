@@ -68,7 +68,7 @@ export default async function DashboardPage() {
           <li className="rounded-xl border border-[#e6dfd4] bg-[#f9f6f0] p-4">
             <span className="text-xs font-semibold uppercase tracking-wide text-[#655d68]">Step 1</span>
             <p className="mt-1 font-semibold">Pick a template &amp; write your bio</p>
-            <p className="mt-1 text-xs text-[#635c65]">Choose Sunday Studio, Tokyo Cyber, or Brutalist Raw and set your headline.</p>
+            <p className="mt-1 text-xs text-[#635c65]">Choose Sunday Studio, Night Signal, or Sticker Club and set your headline.</p>
           </li>
           <li className="rounded-xl border border-[#e6dfd4] bg-[#f9f6f0] p-4">
             <span className="text-xs font-semibold uppercase tracking-wide text-[#655d68]">Step 2</span>
