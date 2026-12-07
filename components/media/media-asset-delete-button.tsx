@@ -4,12 +4,23 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Trash2 } from "lucide-react";
 
+export interface MediaDeleteOutcome {
+  assetId: string;
+  removedFromLibrary: boolean;
+  deleted: boolean;
+  status: "deleted" | "pending_delete";
+  providerDeleted: boolean;
+  message: string;
+}
+
 export function MediaAssetDeleteButton({
   assetId,
   disabledReason,
+  onResult,
 }: {
   assetId: string;
   disabledReason?: string | null;
+  onResult?: (outcome: MediaDeleteOutcome) => void;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -17,7 +28,7 @@ export function MediaAssetDeleteButton({
 
   async function handleDelete() {
     if (disabledReason || busy) return;
-    if (!window.confirm("Remove this unused image permanently from your library?")) {
+    if (!window.confirm("Remove this unused image from your media library and delete it from cloud storage?")) {
       return;
     }
     setBusy(true);
@@ -26,10 +37,35 @@ export function MediaAssetDeleteButton({
       const response = await fetch(`/api/media/assets/${encodeURIComponent(assetId)}`, {
         method: "DELETE",
       });
-      const payload = await response.json().catch(() => ({}));
+      const payload = await response.json().catch(() => ({})) as {
+        error?: { message?: string };
+        removedFromLibrary?: boolean;
+        deleted?: boolean;
+        status?: "deleted" | "pending_delete";
+        providerDeleted?: boolean;
+        message?: string;
+      };
       if (!response.ok) {
         throw new Error(payload?.error?.message || "Could not remove this image.");
       }
+
+      const providerDeleted = payload.providerDeleted === true;
+      const status = payload.status === "pending_delete" || !providerDeleted ? "pending_delete" : "deleted";
+      const message =
+        typeof payload.message === "string" && payload.message
+          ? payload.message
+          : providerDeleted
+            ? "Image permanently deleted from your library and storage."
+            : "Removed from your active media library. Cloud storage deletion is pending and will retry automatically.";
+
+      onResult?.({
+        assetId,
+        removedFromLibrary: payload.removedFromLibrary !== false,
+        deleted: payload.deleted === true && providerDeleted,
+        status,
+        providerDeleted,
+        message,
+      });
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not remove this image.");

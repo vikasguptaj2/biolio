@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { assertLocalSupabaseEnv } from "./lib/local-env-guard.mjs";
 
 const require = createRequire(path.join(process.cwd(), "package.json"));
 const { createClient } = require("@supabase/supabase-js");
@@ -10,17 +11,10 @@ function sleep(ms) {
 }
 
 async function run() {
-  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim().replace(/\/+$/, "");
-  const anonKey = (
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    ""
-  ).trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-
-  assert.ok(url, "NEXT_PUBLIC_SUPABASE_URL is required");
-  assert.ok(anonKey, "Anon/publishable key is required");
-  assert.ok(serviceKey, "SUPABASE_SERVICE_ROLE_KEY is required");
+  const { supabaseUrl: url, anonKey, serviceKey } = assertLocalSupabaseEnv({
+    requireServiceRole: true,
+    requireAnonKey: true,
+  });
 
   const adminDb = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -282,5 +276,5 @@ async function run() {
 
 run().catch((err) => {
   console.error("DATA_API_VERIFICATION_FAILED:", err);
-  process.exit(1);
+  process.exitCode = 1;
 });

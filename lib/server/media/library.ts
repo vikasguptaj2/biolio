@@ -2,7 +2,7 @@ import "server-only";
 import { articleImageIds } from "@/lib/blog-media";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { destroyCloudinaryAuthenticatedAsset } from "./cloudinary";
-import { retireWorkspaceMediaAsset } from "./retire";
+import { retireWorkspaceMediaAsset, type BeginMediaRetirementOutcome } from "./retire";
 
 type Item = Record<string, unknown>;
 function record(value: unknown): Item {
@@ -41,51 +41,24 @@ export async function resolveWorkspaceImageReferences(
   db: ReturnType<typeof createAdminClient>,
   workspaceId: string,
 ) {
-  const [profile, gallery, blog, collaborations] = await Promise.all([
-    db
-      .from("bio_profiles")
-      .select("handle,is_published,current_published_version_id,avatar_media_id,cover_media_id")
-      .eq("workspace_id", workspaceId)
-      .maybeSingle(),
-    db.from("bio_gallery_items").select("media_asset_id").eq("workspace_id", workspaceId),
-    db.from("bio_blog_posts").select("cover_media_id,content_json").eq("workspace_id", workspaceId),
-    db.from("bio_collaborations").select("logo_media_id").eq("workspace_id", workspaceId),
-  ]);
-  if ([profile, gallery, blog, collaborations].some((result) => result.error)) {
-    throw new Error("Your media library could not be loaded.");
-  }
-
-  const draftIds = imageReferences({
-    profile: profile.data,
-    gallery: gallery.data,
-    blog_posts: blog.data,
-    collaborations: collaborations.data,
+  const { data, error } = await db.rpc("get_workspace_media_references", {
+    p_workspace_id: workspaceId,
   });
-
-  const liveIds = new Set<string>();
-  if (profile.data?.is_published) {
-    const publicRefs = await liveImageReferences(db, profile.data.handle, workspaceId);
-    for (const id of publicRefs) liveIds.add(id);
-
-    if (profile.data.current_published_version_id) {
-      const versionResult = await db
-        .from("bio_published_versions")
-        .select("snapshot_payload")
-        .eq("id", profile.data.current_published_version_id)
-        .eq("workspace_id", workspaceId)
-        .maybeSingle();
-      if (versionResult.error) {
-        throw new Error("Published image references are unavailable.");
-      }
-      if (versionResult.data?.snapshot_payload) {
-        for (const id of imageReferences(versionResult.data.snapshot_payload)) {
-          liveIds.add(id);
-        }
-      }
-    }
+  if (error) {
+    throw new Error("Your media library references could not be loaded.");
   }
+  const payload = record(data);
+  const toIdSet = (list: unknown) =>
+    new Set(
+      Array.isArray(list)
+        ? list.filter((value): value is string => typeof value === "string").map((value) => value.toLowerCase())
+        : [],
+    );
 
-  return { draftIds, liveIds };
+  return {
+    draftIds: toIdSet(payload.draftIds),
+    liveIds: toIdSet(payload.liveIds),
+  };
 }
 
 export async function getMediaLibrary(workspaceId: string, offset = 0, assetId?: string) {
@@ -101,11 +74,11 @@ export async function getMediaLibrary(workspaceId: string, offset = 0, assetId?:
   if (assets.error) throw Error("Your media library could not be loaded.");
   return (assets.data || []).map(asset => ({
     ...asset,
-    usage: refs.liveIds.has(asset.id.toLowerCase())
+    usage: (refs.liveIds.has(asset.id.toLowerCase())
       ? "Used on live site"
       : refs.draftIds.has(asset.id.toLowerCase())
         ? "Used in draft"
-        : "Unused",
+        : "Unused") as "Used on live site" | "Used in draft" | "Unused",
   }));
 }
 
@@ -113,39 +86,46 @@ export async function retireMediaAssetForWorkspace(workspaceId: string, assetId:
   const db = createAdminClient();
   return retireWorkspaceMediaAsset(
     {
-      async findAsset(wsId, targetId) {
-        const { data, error } = await db
-          .from("media_assets")
-          .select("id,workspace_id,cloudinary_public_id,resource_type,lifecycle_state")
-          .eq("id", targetId)
-          .eq("workspace_id", wsId)
-          .maybeSingle();
-        if (error) throw new Error("Media asset lookup failed.");
-        return data;
+      async beginRetirement(wsId, targetId): Promise<BeginMediaRetirementOutcome> {
+        const { data, error } = await db.rpc("begin_media_asset_retirement", {
+          p_workspace_id: wsId,
+          p_asset_id: targetId,
+        });
+        if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+          throw new Error("Could not prepare media asset for deletion.");
+        }
+        const row = data as Record<string, unknown>;
+        if (row.outcome === "deleted") {
+          return {
+            outcome: "deleted",
+            alreadyDeleted: Boolean(row.alreadyDeleted),
+            providerDeleted: Boolean(row.providerDeleted),
+          };
+        }
+        if (row.outcome === "in_use") {
+          return {
+            outcome: "in_use",
+            scope: row.scope === "live" ? "live" : "draft",
+            message: typeof row.message === "string" ? row.message : "This image is still referenced on your website.",
+          };
+        }
+        if (row.outcome === "marked_pending_delete" && typeof row.id === "string" && typeof row.cloudinary_public_id === "string") {
+          return {
+            outcome: "marked_pending_delete",
+            id: row.id,
+            cloudinary_public_id: row.cloudinary_public_id,
+          };
+        }
+        return { outcome: "not_found" };
       },
-      async findReferences(wsId) {
-        return resolveWorkspaceImageReferences(db, wsId);
-      },
-      async markPendingDelete(wsId, targetId) {
-        const { data, error } = await db
-          .from("media_assets")
-          .update({ lifecycle_state: "pending_delete", updated_at: new Date().toISOString() })
-          .eq("id", targetId)
-          .eq("workspace_id", wsId)
-          .in("lifecycle_state", ["finalized", "published"])
-          .select("id")
-          .maybeSingle();
-        if (error) throw new Error("Could not mark media asset for deletion.");
-        return Boolean(data?.id);
-      },
-      async markDeleted(wsId, targetId) {
-        const { error } = await db
-          .from("media_assets")
-          .update({ lifecycle_state: "deleted", updated_at: new Date().toISOString() })
-          .eq("id", targetId)
-          .eq("workspace_id", wsId)
-          .eq("lifecycle_state", "pending_delete");
-        if (error) throw new Error("Could not finalize media asset deletion.");
+      async completeRetirement(wsId, targetId) {
+        const { error } = await db.rpc("complete_media_asset_retirement", {
+          p_workspace_id: wsId,
+          p_asset_id: targetId,
+        });
+        if (error) {
+          throw new Error("Could not finalize media asset deletion.");
+        }
       },
       destroyProviderAsset(publicId) {
         return destroyCloudinaryAuthenticatedAsset(publicId);

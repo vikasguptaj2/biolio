@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
-import { destroyCloudinaryAuthenticatedAsset } from "@/lib/server/media/cloudinary";
+import {
+  cloudinaryAssetPublicId,
+  destroyCloudinaryAuthenticatedAsset,
+} from "@/lib/server/media/cloudinary";
+import {
+  MEDIA_PURGE_BATCH_LIMIT,
+  purgeExpiredUploadIntentsBatch,
+  retryPendingDeleteMediaAssetsBatch,
+} from "@/lib/server/media/purge";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
@@ -24,14 +32,18 @@ function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
 }
 
 /**
- * DPDP RETENTION PURGE CRON WORKER (`GET /api/jobs/purge`)
+ * DPDP RETENTION & BOUNDED MEDIA PURGE WORKER (`GET /api/jobs/purge`)
  * Reference: SECURITY.md §10, DATABASE.md §8, ROUTES_AND_ACCESS.md §4
  *
- * Runs daily to enforce strict privacy compliance:
- * - Purges Instagram comment webhooks older than 30 days (Meta & DPDP contract).
+ * Runs daily to enforce strict privacy & storage hygiene:
+ * - Purges Instagram comment webhooks older than 30 days.
  * - Purges raw analytics click/view events older than 90 days.
- * - Purges stale admin login attempts older than 30 days.
+ * - Purges stale admin login attempts and expired admin sessions older than 30 days.
  * - Cleans abandoned pending checkout sessions older than 7 days.
+ * - Claims and destroys bounded batches (max 50) of abandoned Cloudinary upload intents
+ *   older than 1 day, deleting ONLY successfully processed reservations.
+ * - Retries bounded batches (max 50) of `pending_delete` Cloudinary media deletions.
+ * - Purges expired rate-limit buckets.
  */
 export async function GET(request: NextRequest) {
   const env = getServerEnv();
@@ -39,7 +51,7 @@ export async function GET(request: NextRequest) {
   if (!verifyCronAuth(request, env.CRON_SECRET)) {
     return NextResponse.json(
       { error: { code: "UNAUTHENTICATED", message: "Invalid cron secret." } },
-      { status: 401, headers: { "Cache-Control": "no-store" } }
+      { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -109,79 +121,108 @@ export async function GET(request: NextRequest) {
     results.purged_stale_checkouts = checkoutPurge.count ?? 0;
   }
 
-  // 5. Reconcile abandoned Cloudinary upload intents & retry pending media deletions before purging
-  const [staleIntents, pendingDeletes] = await Promise.all([
-    db
-      .from("media_upload_intents")
-      .select("id,workspace_id,purpose")
-      .lt("created_at", oneDayAgoIso)
-      .limit(50),
-    db
-      .from("media_assets")
-      .select("id,workspace_id,cloudinary_public_id")
-      .eq("lifecycle_state", "pending_delete")
-      .limit(50),
-  ]);
+  // 5. Reconcile bounded batch of abandoned upload intents & retry pending Cloudinary deletions
+  const intentCleanup = await purgeExpiredUploadIntentsBatch(
+    {
+      async claimStaleIntents(cutoff, limit) {
+        const { data, error } = await db.rpc("claim_stale_media_upload_intents", {
+          p_older_than: cutoff,
+          p_limit: limit,
+        });
+        if (error) {
+          console.error("[jobs/purge] claim_stale_media_upload_intents failed", { code: error.code });
+          throw error;
+        }
+        return data || [];
+      },
+      buildPublicId(intent) {
+        return cloudinaryAssetPublicId(intent.workspace_id, intent.purpose, intent.id);
+      },
+      destroyProviderAsset(publicId) {
+        return destroyCloudinaryAuthenticatedAsset(publicId);
+      },
+      async deleteProcessedIntents(intentIds) {
+        const { count, error } = await db
+          .from("media_upload_intents")
+          .delete({ count: "exact" })
+          .in("id", intentIds);
+        if (error) {
+          console.error("[jobs/purge] delete processed media_upload_intents failed", { code: error.code });
+          throw error;
+        }
+        return count ?? 0;
+      },
+      async releaseFailedIntents(intentIds) {
+        const { error } = await db.rpc("release_failed_media_upload_intents", {
+          p_ids: intentIds,
+        });
+        if (error) {
+          console.error("[jobs/purge] release_failed_media_upload_intents failed", { code: error.code });
+          throw error;
+        }
+      },
+    },
+    oneDayAgoIso,
+    MEDIA_PURGE_BATCH_LIMIT,
+  );
 
-  if (staleIntents.error) {
-    console.error("[jobs/purge] stale media_upload_intents lookup failed", { code: staleIntents.error.code });
-    failedSteps.push("cleaned_abandoned_upload_assets");
-    results.cleaned_abandoned_upload_assets = null;
-  } else {
-    let cleanedAbandonedUploadAssets = 0;
-    const expiredIntentIds = (staleIntents.data || []).map((intent) => intent.id);
-    let finalizedIntentIds = new Set<string>();
-    if (expiredIntentIds.length) {
-      const existingAssets = await db
-        .from("media_assets")
-        .select("id")
-        .in("id", expiredIntentIds);
-      if (existingAssets.error) {
-        console.error("[jobs/purge] finalized media_assets lookup failed", { code: existingAssets.error.code });
-        failedSteps.push("cleaned_abandoned_upload_assets");
-        results.cleaned_abandoned_upload_assets = null;
-      } else {
-        finalizedIntentIds = new Set((existingAssets.data || []).map((row) => row.id));
-      }
-    }
-
-    if (!failedSteps.includes("cleaned_abandoned_upload_assets")) {
-      for (const intent of staleIntents.data || []) {
-        if (finalizedIntentIds.has(intent.id)) continue;
-        const publicId = `biolio/workspaces/${intent.workspace_id}/${intent.purpose}/asset_${intent.id.replaceAll("-", "")}`;
-        const res = await destroyCloudinaryAuthenticatedAsset(publicId);
-        if (res.ok) cleanedAbandonedUploadAssets++;
-      }
-      results.cleaned_abandoned_upload_assets = cleanedAbandonedUploadAssets;
-    }
-  }
-
-  if (pendingDeletes.error) {
-    console.error("[jobs/purge] pending_delete media_assets lookup failed", { code: pendingDeletes.error.code });
-    failedSteps.push("purged_pending_media_assets");
-    results.purged_pending_media_assets = null;
-  } else {
-    let purgedPendingMediaAssets = 0;
-    for (const pending of pendingDeletes.data || []) {
-      const res = await destroyCloudinaryAuthenticatedAsset(pending.cloudinary_public_id);
-      if (res.ok) {
-        const { error: markErr } = await db
-          .from("media_assets")
-          .update({ lifecycle_state: "deleted", updated_at: nowIso })
-          .eq("id", pending.id)
-          .eq("workspace_id", pending.workspace_id)
-          .eq("lifecycle_state", "pending_delete");
-        if (!markErr) purgedPendingMediaAssets++;
-      }
-    }
-    results.purged_pending_media_assets = purgedPendingMediaAssets;
-  }
-
-  // 6. Purge expired rate-limit buckets and stale media upload intents (> 1 day old)
-  const [rateLimitsPurge, uploadIntentsPurge] = await Promise.all([
+  const [pendingDeleteRetry, rateLimitsPurge] = await Promise.all([
+    retryPendingDeleteMediaAssetsBatch(
+      {
+        async listPendingDeleteAssets(limit) {
+          const { data, error } = await db
+            .from("media_assets")
+            .select("id,workspace_id,cloudinary_public_id")
+            .eq("lifecycle_state", "pending_delete")
+            .order("updated_at", { ascending: true })
+            .order("id", { ascending: true })
+            .limit(limit);
+          if (error) {
+            console.error("[jobs/purge] pending_delete media_assets lookup failed", { code: error.code });
+            throw error;
+          }
+          return data || [];
+        },
+        destroyProviderAsset(publicId) {
+          return destroyCloudinaryAuthenticatedAsset(publicId);
+        },
+        async markAssetDeleted(wsId, assetId) {
+          const { data, error } = await db.rpc("complete_media_asset_retirement", {
+            p_workspace_id: wsId,
+            p_asset_id: assetId,
+          });
+          if (error) {
+            console.error("[jobs/purge] complete_media_asset_retirement failed", { code: error.code });
+            throw error;
+          }
+          const outcome = data && typeof data === "object" && !Array.isArray(data)
+            ? (data as Record<string, unknown>)
+            : null;
+          return outcome?.transitioned === true;
+        },
+      },
+      MEDIA_PURGE_BATCH_LIMIT,
+    ),
     db.from("rate_limits").delete({ count: "exact" }).lt("reset_at", oneDayAgoIso),
-    db.from("media_upload_intents").delete({ count: "exact" }).lt("created_at", oneDayAgoIso),
   ]);
+
+  results.cleaned_abandoned_upload_assets = intentCleanup.cleanedAbandonedUploadAssets;
+  results.purged_media_upload_intents = intentCleanup.deletedIntentReservations;
+  results.preserved_abandoned_upload_intents = intentCleanup.preservedFailedReservations;
+
+  if (intentCleanup.lookupError || intentCleanup.preservedFailedReservations > 0) {
+    failedSteps.push("cleaned_abandoned_upload_assets");
+  }
+  if (intentCleanup.intentDeleteError) {
+    failedSteps.push("purged_media_upload_intents");
+  }
+
+  results.purged_pending_media_assets = pendingDeleteRetry.purgedPendingMediaAssets;
+  results.preserved_pending_media_assets = pendingDeleteRetry.preservedPendingMediaAssets;
+  if (!pendingDeleteRetry.ok) {
+    failedSteps.push("purged_pending_media_assets");
+  }
+
   if (rateLimitsPurge.error) {
     console.error("[jobs/purge] rate_limits failed", { code: rateLimitsPurge.error.code });
     failedSteps.push("purged_rate_limits");
@@ -189,23 +230,21 @@ export async function GET(request: NextRequest) {
   } else {
     results.purged_rate_limits = rateLimitsPurge.count ?? 0;
   }
-  if (uploadIntentsPurge.error) {
-    console.error("[jobs/purge] media_upload_intents failed", { code: uploadIntentsPurge.error.code });
-    failedSteps.push("purged_media_upload_intents");
-    results.purged_media_upload_intents = null;
-  } else {
-    results.purged_media_upload_intents = uploadIntentsPurge.count ?? 0;
-  }
 
   if (failedSteps.length > 0) {
     return NextResponse.json(
       {
         ok: false,
         failedSteps,
+        providerFailureReasons: [
+          ...intentCleanup.providerFailureReasons,
+          ...pendingDeleteRetry.providerFailureReasons,
+        ],
         purged: results,
+        moreWorkLikely: intentCleanup.moreWorkLikely,
         completed_at: new Date().toISOString(),
       },
-      { status: 500, headers: { "Cache-Control": "no-store" } }
+      { status: 500, headers: { "Cache-Control": "no-store" } },
     );
   }
 
@@ -213,9 +252,9 @@ export async function GET(request: NextRequest) {
     {
       ok: true,
       purged: results,
+      moreWorkLikely: intentCleanup.moreWorkLikely,
       completed_at: new Date().toISOString(),
     },
-    { headers: { "Cache-Control": "no-store" } }
+    { headers: { "Cache-Control": "no-store" } },
   );
 }
-

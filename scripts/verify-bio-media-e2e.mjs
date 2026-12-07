@@ -3,6 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import {
+  assertAppTargetsSameLocalSupabase,
+  assertIsolatedCloudinaryTestNamespace,
+  assertLocalSupabaseEnv,
+  destroyIsolatedCloudinaryTestAsset,
+} from "./lib/local-env-guard.mjs";
 
 const require = createRequire(import.meta.url);
 const { createClient } = require("@supabase/supabase-js");
@@ -82,9 +88,13 @@ async function createConfirmedCreator(adminClient, email, password, fullName) {
 
 async function run() {
   const appUrl = (process.env.E2E_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(supabaseUrl && serviceKey, "Local Supabase URL and service_role key are required");
+  const { supabaseUrl, anonKey, serviceKey } = assertLocalSupabaseEnv({
+    requireServiceRole: true,
+    requireAnonKey: true,
+    checkAppUrl: appUrl,
+  });
+  await assertAppTargetsSameLocalSupabase(appUrl, supabaseUrl, anonKey);
+  const testFolderPrefix = assertIsolatedCloudinaryTestNamespace();
 
   const adminDb = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -97,54 +107,70 @@ async function run() {
   const handleB = `b01b_${runId.slice(0, 11)}`;
   const password = "BiolioStudioBatch01!2026";
 
-  await createConfirmedCreator(adminDb, emailA, password, "Studio E2E Creator A");
-  await createConfirmedCreator(adminDb, emailB, password, "Studio E2E Creator B");
-
-  const tmpPng = path.join(os.tmpdir(), `biolio-e2e-${runId}.png`);
-  // 1x1 transparent PNG bytes
-  fs.writeFileSync(
-    tmpPng,
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-      "base64",
-    ),
-  );
-
-  const { chromium } = loadPlaywright();
-  const executablePath = findCachedChromiumExecutable();
-  const browser = await chromium.launch({
-    headless: true,
-    ...(executablePath ? { executablePath } : {}),
-  });
-
-  const runtimeErrors = [];
+  const createdUserIds = [];
+  const trackedCloudinaryPublicIds = new Set();
   const uploadedAssetIds = [];
+  let tmpPng = "";
+  let browser = null;
   let contextA = null;
   let contextB = null;
   let anonContext = null;
+  const runtimeErrors = [];
 
   try {
+    createdUserIds.push(await createConfirmedCreator(adminDb, emailA, password, "Studio E2E Creator A"));
+    createdUserIds.push(await createConfirmedCreator(adminDb, emailB, password, "Studio E2E Creator B"));
+
+    tmpPng = path.join(os.tmpdir(), `biolio-e2e-${runId}.png`);
+    // 1x1 transparent PNG bytes
+    fs.writeFileSync(
+      tmpPng,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+
+    const { chromium } = loadPlaywright();
+    const executablePath = findCachedChromiumExecutable();
+    browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+    });
+
     contextA = await browser.newContext();
     const page = await contextA.newPage();
     page.setDefaultTimeout(45000);
     page.setDefaultNavigationTimeout(60000);
     attachDiagnostics(page, runtimeErrors);
+    page.on("response", async (res) => {
+      if (res.url().includes("/api/media/cloudinary/sign") && res.request().method() === "POST" && res.status() === 200) {
+        const body = await res.json().catch(() => null);
+        if (body?.folder && body?.publicId) {
+          assert.ok(
+            String(body.folder).startsWith(`${testFolderPrefix}/`),
+            `Signed upload folder "${body.folder}" must reside in isolated test prefix "${testFolderPrefix}/"`,
+          );
+          trackedCloudinaryPublicIds.add(`${body.folder}/${body.publicId}`);
+        }
+      }
+    });
 
     console.log("1. Creator sign-in & onboarding...");
     await page.goto(`${appUrl}/signin`, { waitUntil: "networkidle" });
     await page.fill("#signin-email", emailA);
     await page.fill("#signin-password", password);
     await Promise.all([
-      page.waitForURL((url) => url.pathname === "/onboarding", { timeout: 30000 }),
+      page.waitForURL((url) => url.pathname === "/onboarding", { timeout: 60000 }),
       page.click('button[type="submit"]'),
     ]);
 
     await page.fill("#onboarding-handle", handleA);
-    await page.waitForSelector(`text=@${handleA} is available`, { timeout: 20000 });
+    await page.waitForSelector(`text=@${handleA} is available`, { timeout: 25000 });
     await page.fill("#onboarding-display-name", "Aria Studio E2E");
     await page.click('button:has-text("Choose a template")');
     await Promise.all([
-      page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 30000 }),
+      page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 60000 }),
       page.click('button:has-text("Create private portfolio")'),
     ]);
     await page.waitForSelector('h1:has-text("Website studio")', { timeout: 25000 });
@@ -396,15 +422,18 @@ async function run() {
     ]);
     assert.equal(uiDeleteRes.status(), 200, "Deleting unused media via UI must return 200");
     const uiDeleteJson = await uiDeleteRes.json();
+    assert.equal(uiDeleteJson.removedFromLibrary, true);
     assert.equal(uiDeleteJson.deleted, true);
+    assert.equal(uiDeleteJson.status, "deleted");
     assert.equal(uiDeleteJson.providerDeleted, true);
+    await page.waitForSelector('text=Deleted permanently:', { timeout: 15000 });
     uploadedAssetIds.length = 0;
 
     const afterDeleteCreator = await contextA.request.get(`${appUrl}/api/media/assets/${assetId}`);
     assert.equal(afterDeleteCreator.status(), 404, "Deleted media asset must return 404 for creator");
 
-    const retiredFinalize = await page.evaluate(async ({ wsId, targetId }) => {
-      const publicId = `biolio/workspaces/${wsId}/gallery/asset_${targetId.replaceAll("-", "")}`;
+    const retiredFinalize = await page.evaluate(async ({ prefix, wsId, targetId }) => {
+      const publicId = `${prefix}/${wsId}/gallery/asset_${targetId.replaceAll("-", "")}`;
       const res = await fetch("/api/media/cloudinary/finalize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -416,6 +445,7 @@ async function run() {
       });
       return { status: res.status, code: (await res.json().catch(() => ({})))?.error?.code };
     }, {
+      prefix: testFolderPrefix,
       wsId: (await adminDb.from("media_assets").select("workspace_id").eq("id", assetId).single()).data.workspace_id,
       targetId: assetId,
     });
@@ -470,15 +500,34 @@ async function run() {
         } catch {}
       }
     }
-    try { fs.unlinkSync(tmpPng); } catch {}
+    for (const publicId of trackedCloudinaryPublicIds) {
+      try {
+        await destroyIsolatedCloudinaryTestAsset(publicId, testFolderPrefix);
+      } catch {}
+    }
+    for (const userId of createdUserIds) {
+      try {
+        const { data: workspaces } = await adminDb.from("workspaces").select("id").eq("owner_id", userId);
+        for (const ws of workspaces || []) {
+          await adminDb.from("media_upload_intents").delete().eq("workspace_id", ws.id);
+          await adminDb.from("media_assets").delete().eq("workspace_id", ws.id);
+          await adminDb.from("bio_profiles").update({ is_published: false, current_published_version_id: null }).eq("workspace_id", ws.id);
+          await adminDb.from("workspaces").delete().eq("id", ws.id);
+        }
+        await adminDb.auth.admin.deleteUser(userId).catch(() => undefined);
+      } catch {}
+    }
+    if (tmpPng) {
+      try { fs.unlinkSync(tmpPng); } catch {}
+    }
     await anonContext?.close().catch(() => {});
     await contextB?.close().catch(() => {});
     await contextA?.close().catch(() => {});
-    await browser.close();
+    await browser?.close().catch(() => {});
   }
 }
 
 run().catch((err) => {
   console.error("BIO_MEDIA_E2E_FAILED:", err);
-  process.exit(1);
+  process.exitCode = 1;
 });

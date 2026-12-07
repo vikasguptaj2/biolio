@@ -5,10 +5,17 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   buildCloudinaryAuthenticatedDeliveryUrl,
+  cloudinaryAssetPublicId,
   destroyCloudinaryAuthenticatedAsset,
   getCloudinaryConfig,
+  resolveCloudinaryFolderPrefix,
   signCloudinaryParams,
 } from "../lib/server/media/cloudinary.ts";
+import {
+  MEDIA_PURGE_BATCH_LIMIT,
+  purgeExpiredUploadIntentsBatch,
+  retryPendingDeleteMediaAssetsBatch,
+} from "../lib/server/media/purge.ts";
 import { retireWorkspaceMediaAsset } from "../lib/server/media/retire.ts";
 
 const root = process.cwd();
@@ -40,6 +47,14 @@ test("Cloudinary signing sorts parameters alphabetically and appends secret verb
   assert.match(
     deliveryUrl,
     /^https:\/\/res\.cloudinary\.com\/demo-cloud\/image\/authenticated\/s--[A-Za-z0-9_-]{8}--\/biolio\/workspaces\/ws%201\/gallery\/asset_1\.webp$/,
+  );
+
+  assert.equal(resolveCloudinaryFolderPrefix({}), "biolio/workspaces");
+  assert.equal(
+    cloudinaryAssetPublicId("ws1", "gallery", "11111111-1111-4111-8111-111111111111", {
+      CLOUDINARY_FOLDER_PREFIX: "biolio-e2e-test/workspaces/",
+    }),
+    "biolio-e2e-test/workspaces/ws1/gallery/asset_11111111111141118111111111111111",
   );
 });
 
@@ -95,32 +110,31 @@ test("destroyCloudinaryAuthenticatedAsset enforces config, validates public_id, 
   assert.equal(serverErr.reason, "CLOUDINARY_DESTROY_REJECTED");
 });
 
-test("retireWorkspaceMediaAsset protects live/draft assets and completes safe deletion lifecycle", async () => {
+test("retireWorkspaceMediaAsset protects live/draft assets and distinguishes pending_delete vs confirmed deletion", async () => {
   const wsId = "ws-111";
   const assetId = "11111111-1111-4111-8111-111111111111";
-  const baseAsset = {
-    id: assetId,
-    workspace_id: wsId,
-    cloudinary_public_id: `biolio/workspaces/${wsId}/gallery/asset_test`,
-    resource_type: "image",
-    lifecycle_state: "finalized",
-  };
+  const publicId = `biolio-e2e-test/workspaces/${wsId}/gallery/asset_test`;
 
   let destroyCalls = 0;
   let state = "finalized";
-  const makeDeps = (liveIds = new Set(), draftIds = new Set(), destroyOk = true) => ({
-    async findAsset(_ws, id) {
-      return id === assetId ? { ...baseAsset, lifecycle_state: state } : null;
+  const makeDeps = (refScope = null, destroyOk = true) => ({
+    async beginRetirement(_ws, id) {
+      if (id !== assetId) return { outcome: "not_found" };
+      if (state === "deleted") {
+        return { outcome: "deleted", alreadyDeleted: true, providerDeleted: true };
+      }
+      if (refScope === "live") {
+        return { outcome: "in_use", scope: "live", message: "In use on live site" };
+      }
+      if (refScope === "draft") {
+        return { outcome: "in_use", scope: "draft", message: "In use in draft" };
+      }
+      if (state === "finalized" || state === "published") {
+        state = "pending_delete";
+      }
+      return { outcome: "marked_pending_delete", id: assetId, cloudinary_public_id: publicId };
     },
-    async findReferences() {
-      return { liveIds, draftIds };
-    },
-    async markPendingDelete() {
-      if (!["finalized", "published"].includes(state)) return false;
-      state = "pending_delete";
-      return true;
-    },
-    async markDeleted() {
+    async completeRetirement() {
       state = "deleted";
     },
     async destroyProviderAsset() {
@@ -130,38 +144,188 @@ test("retireWorkspaceMediaAsset protects live/draft assets and completes safe de
   });
 
   // Missing / cross-workspace asset
-  assert.deepEqual(await retireWorkspaceMediaAsset(makeDeps(), wsId, "22222222-2222-4222-8222-222222222222"), {
-    outcome: "not_found",
-  });
+  assert.deepEqual(
+    await retireWorkspaceMediaAsset(makeDeps(), wsId, "22222222-2222-4222-8222-222222222222"),
+    { outcome: "not_found" },
+  );
 
-  // Protected live asset must NOT trigger provider deletion
-  const liveBlocked = await retireWorkspaceMediaAsset(makeDeps(new Set([assetId]), new Set()), wsId, assetId);
+  // Protected live & draft assets must NOT mark pending_delete or hit provider
+  const liveBlocked = await retireWorkspaceMediaAsset(makeDeps("live"), wsId, assetId);
   assert.equal(liveBlocked.outcome, "in_use");
   assert.equal(liveBlocked.scope, "live");
   assert.equal(destroyCalls, 0);
+  assert.equal(state, "finalized");
 
-  // Protected draft asset must NOT trigger provider deletion
-  const draftBlocked = await retireWorkspaceMediaAsset(makeDeps(new Set(), new Set([assetId])), wsId, assetId);
+  const draftBlocked = await retireWorkspaceMediaAsset(makeDeps("draft"), wsId, assetId);
   assert.equal(draftBlocked.outcome, "in_use");
   assert.equal(draftBlocked.scope, "draft");
   assert.equal(destroyCalls, 0);
+  assert.equal(state, "finalized");
 
-  // Transient provider failure keeps pending_delete so cron purge can retry safely
-  const pendingResult = await retireWorkspaceMediaAsset(makeDeps(new Set(), new Set(), false), wsId, assetId);
-  assert.equal(pendingResult.outcome, "pending_delete");
+  // Transient provider failure keeps pending_delete with removedFromLibrary=true, providerDeleted=false
+  const pendingResult = await retireWorkspaceMediaAsset(makeDeps(null, false), wsId, assetId);
+  assert.deepEqual(pendingResult, {
+    outcome: "pending_delete",
+    removedFromLibrary: true,
+    providerDeleted: false,
+    reason: "CLOUDINARY_NETWORK_ERROR",
+  });
   assert.equal(state, "pending_delete");
   assert.equal(destroyCalls, 1);
 
   // Retry succeeds -> transitions pending_delete -> deleted
-  const retriedResult = await retireWorkspaceMediaAsset(makeDeps(new Set(), new Set(), true), wsId, assetId);
-  assert.deepEqual(retriedResult, { outcome: "deleted", alreadyDeleted: false, providerDeleted: true });
+  const retriedResult = await retireWorkspaceMediaAsset(makeDeps(null, true), wsId, assetId);
+  assert.deepEqual(retriedResult, {
+    outcome: "deleted",
+    removedFromLibrary: true,
+    alreadyDeleted: false,
+    providerDeleted: true,
+  });
   assert.equal(state, "deleted");
   assert.equal(destroyCalls, 2);
 
   // Idempotent repeat DELETE returns alreadyDeleted without hitting Cloudinary again
-  const repeatResult = await retireWorkspaceMediaAsset(makeDeps(new Set(), new Set(), true), wsId, assetId);
-  assert.deepEqual(repeatResult, { outcome: "deleted", alreadyDeleted: true, providerDeleted: true });
+  const repeatResult = await retireWorkspaceMediaAsset(makeDeps(null, true), wsId, assetId);
+  assert.deepEqual(repeatResult, {
+    outcome: "deleted",
+    removedFromLibrary: true,
+    alreadyDeleted: true,
+    providerDeleted: true,
+  });
   assert.equal(destroyCalls, 2);
+});
+
+test("purgeExpiredUploadIntentsBatch bounds >50 expired intents, protects finalized assets, and preserves failed retries", async () => {
+  // Seed 65 expired intents: first 10 already have finalized media_assets; remaining 55 are unfinalized abandoned.
+  const store = Array.from({ length: 65 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    workspace_id: "ws-batch",
+    purpose: "gallery",
+    has_media_asset: index < 10,
+    claimed: false,
+  }));
+
+  let providerFailsLeft = 2; // Simulate 2 transient Cloudinary errors in Run 1
+  const destroyedIds = [];
+
+  const deps = {
+    async claimStaleIntents(_cutoff, limit) {
+      const batch = store.filter((r) => !r.claimed).slice(0, limit);
+      for (const item of batch) item.claimed = true;
+      return batch.map(({ id, workspace_id, purpose, has_media_asset }) => ({
+        id,
+        workspace_id,
+        purpose,
+        has_media_asset,
+      }));
+    },
+    buildPublicId(intent) {
+      return `biolio-e2e-test/workspaces/${intent.workspace_id}/${intent.purpose}/asset_${intent.id.replaceAll("-", "")}`;
+    },
+    async destroyProviderAsset(publicId) {
+      if (providerFailsLeft > 0) {
+        providerFailsLeft--;
+        return { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
+      }
+      destroyedIds.push(publicId);
+      return { ok: true, result: "ok" };
+    },
+    async deleteProcessedIntents(ids) {
+      const idSet = new Set(ids);
+      let removed = 0;
+      for (let i = store.length - 1; i >= 0; i--) {
+        if (idSet.has(store[i].id)) {
+          store.splice(i, 1);
+          removed++;
+        }
+      }
+      return removed;
+    },
+    async releaseFailedIntents(ids) {
+      const idSet = new Set(ids);
+      for (const row of store) {
+        if (idSet.has(row.id)) row.claimed = false;
+      }
+    },
+  };
+
+  // Run 1: Claims 50 (10 finalized protected + 40 abandoned: 38 succeed, 2 fail).
+  // Must delete ONLY the 48 processed records and preserve BOTH the 2 failed records AND the 15 unprocessed records (>50).
+  const run1 = await purgeExpiredUploadIntentsBatch(deps, "2026-12-05T00:00:00.000Z", MEDIA_PURGE_BATCH_LIMIT);
+  assert.equal(run1.ok, false);
+  assert.equal(run1.claimedCount, 50);
+  assert.equal(run1.cleanedAbandonedUploadAssets, 38);
+  assert.equal(run1.deletedIntentReservations, 48);
+  assert.equal(run1.preservedFailedReservations, 2);
+  assert.equal(run1.moreWorkLikely, true);
+  assert.equal(store.length, 17, "Must keep 2 failed + 15 unprocessed reservations");
+  assert.equal(destroyedIds.length, 38, "Must NEVER destroy the 10 finalized assets");
+
+  // Run 2 (retry): Picks up all 17 remaining (the 2 released failures + 15 older unprocessed intents) and drains cleanly.
+  const run2 = await purgeExpiredUploadIntentsBatch(deps, "2026-12-05T00:00:00.000Z", MEDIA_PURGE_BATCH_LIMIT);
+  assert.equal(run2.ok, true);
+  assert.equal(run2.claimedCount, 17);
+  assert.equal(run2.cleanedAbandonedUploadAssets, 17);
+  assert.equal(run2.deletedIntentReservations, 17);
+  assert.equal(run2.preservedFailedReservations, 0);
+  assert.equal(run2.moreWorkLikely, false);
+  assert.equal(store.length, 0);
+
+  // Partial DB failure when deleting processed intents must report intentDeleteError accurately
+  store.push({
+    id: "00000000-0000-4000-8000-000000000099",
+    workspace_id: "ws-batch",
+    purpose: "gallery",
+    has_media_asset: false,
+    claimed: false,
+  });
+  const dbFailRun = await purgeExpiredUploadIntentsBatch(
+    {
+      ...deps,
+      async deleteProcessedIntents() {
+        throw new Error("DB connection drop");
+      },
+    },
+    "2026-12-05T00:00:00.000Z",
+    MEDIA_PURGE_BATCH_LIMIT,
+  );
+  assert.equal(dbFailRun.ok, false);
+  assert.equal(dbFailRun.intentDeleteError, true);
+  assert.equal(dbFailRun.deletedIntentReservations, null);
+
+  // Pending-delete retry helper preserves failures and transitions successes
+  let pendingRow = { id: "a1", workspace_id: "ws1", cloudinary_public_id: "pid/a1", state: "pending_delete" };
+  const retryFail = await retryPendingDeleteMediaAssetsBatch({
+    async listPendingDeleteAssets() {
+      return pendingRow.state === "pending_delete" ? [pendingRow] : [];
+    },
+    async destroyProviderAsset() {
+      return { ok: false, reason: "CLOUDINARY_TIMEOUT" };
+    },
+    async markAssetDeleted() {
+      pendingRow.state = "deleted";
+      return true;
+    },
+  });
+  assert.equal(retryFail.ok, false);
+  assert.equal(retryFail.preservedPendingMediaAssets, 1);
+  assert.equal(pendingRow.state, "pending_delete");
+
+  const retryPass = await retryPendingDeleteMediaAssetsBatch({
+    async listPendingDeleteAssets() {
+      return pendingRow.state === "pending_delete" ? [pendingRow] : [];
+    },
+    async destroyProviderAsset() {
+      return { ok: true, result: "ok" };
+    },
+    async markAssetDeleted() {
+      pendingRow.state = "deleted";
+      return true;
+    },
+  });
+  assert.equal(retryPass.ok, true);
+  assert.equal(retryPass.purgedPendingMediaAssets, 1);
+  assert.equal(pendingRow.state, "deleted");
 });
 
 test("Phase 03 simplification: creator nav focuses on core Bio workflows and admin retains isolated single-admin mode", () => {
@@ -203,7 +367,7 @@ test("Phase 03 simplification: creator nav focuses on core Bio workflows and adm
   assert.doesNotMatch(contact, /Meta review questions/);
 });
 
-test("Phase 04 & 05 hardening: active APIs, Studio query batching, and Cloudinary lifecycle routes", () => {
+test("Phase 04 & 05 hardening: transactional locking, deletion semantics, purge safety, and local test guards", () => {
   const inquiriesRoute = read("app/api/bio/inquiries/route.ts");
   assert.match(inquiriesRoute, /readBoundedJson/);
   assert.match(inquiriesRoute, /UUID_REGEX\.test\(inquiryId\)/);
@@ -222,10 +386,20 @@ test("Phase 04 & 05 hardening: active APIs, Studio query batching, and Cloudinar
   assert.match(assetRoute, /export async function DELETE/);
   assert.match(assetRoute, /retireMediaAssetForWorkspace/);
   assert.match(assetRoute, /ASSET_IN_USE/);
+  assert.match(assetRoute, /removedFromLibrary:\s*true/);
+  assert.match(assetRoute, /status:\s*202/);
+  assert.match(assetRoute, /deleted:\s*false/);
+  assert.match(assetRoute, /providerDeleted:\s*false/);
+
+  const deleteButton = read("components/media/media-asset-delete-button.tsx");
+  assert.match(deleteButton, /pending_delete/);
+  const mediaGrid = read("components/media/media-library-grid.tsx");
+  assert.match(mediaGrid, /Storage cleanup pending/);
 
   const finalizeRoute = read("app/api/media/cloudinary/finalize/route.ts");
   assert.match(finalizeRoute, /ASSET_RETIRED/);
   assert.match(finalizeRoute, /RESERVATION_NOT_FOUND/);
+  assert.match(finalizeRoute, /finalize_media_upload/);
 
   const signRoute = read("app/api/media/cloudinary/sign/route.ts");
   assert.match(signRoute, /UPLOAD_UNAVAILABLE/);
@@ -234,6 +408,9 @@ test("Phase 04 & 05 hardening: active APIs, Studio query batching, and Cloudinar
   const purgeRoute = read("app/api/jobs/purge/route.ts");
   assert.match(purgeRoute, /cleaned_abandoned_upload_assets/);
   assert.match(purgeRoute, /purged_pending_media_assets/);
+  assert.match(purgeRoute, /claim_stale_media_upload_intents/);
+  assert.match(purgeRoute, /\.in\("id",\s*intentIds\)/);
+  assert.doesNotMatch(purgeRoute, /media_upload_intents[\s\S]*?\.lt\("created_at",\s*oneDayAgoIso\)/, "Purge must never delete unverified >1d intent rows blindly");
 
   const analyticsPage = read("app/dashboard/analytics/page.tsx");
   assert.match(analyticsPage, /export const instant = false/);
@@ -241,4 +418,15 @@ test("Phase 04 & 05 hardening: active APIs, Studio query batching, and Cloudinar
 
   const mediaPage = read("app/dashboard/media/page.tsx");
   assert.match(mediaPage, /export const instant = false/);
+
+  for (const scriptPath of [
+    "scripts/verify-data-api.mjs",
+    "scripts/verify-auth-e2e.mjs",
+    "scripts/verify-bio-media-e2e.mjs",
+    "scripts/verify-media-concurrency.mjs",
+  ]) {
+    const src = read(scriptPath);
+    assert.match(src, /assertLocalSupabaseEnv/, `${scriptPath} must enforce isolated local Supabase guard`);
+  }
+  assert.match(read("scripts/verify-bio-media-e2e.mjs"), /assertIsolatedCloudinaryTestNamespace/);
 });

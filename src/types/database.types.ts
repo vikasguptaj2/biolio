@@ -2296,6 +2296,7 @@ export type Database = {
       media_upload_intents: {
         Row: {
           actor_id: string
+          cleanup_claimed_at: string | null
           created_at: string
           id: string
           purpose: string
@@ -2303,6 +2304,7 @@ export type Database = {
         }
         Insert: {
           actor_id: string
+          cleanup_claimed_at?: string | null
           created_at?: string
           id?: string
           purpose: string
@@ -2310,6 +2312,7 @@ export type Database = {
         }
         Update: {
           actor_id?: string
+          cleanup_claimed_at?: string | null
           created_at?: string
           id?: string
           purpose?: string
@@ -3530,6 +3533,10 @@ export type Database = {
         }
         Returns: Json
       }
+      begin_media_asset_retirement: {
+        Args: { p_asset_id: string; p_workspace_id: string }
+        Returns: Json
+      }
       can_edit_workspace: {
         Args: { p_workspace_id: string }
         Returns: boolean
@@ -3565,6 +3572,19 @@ export type Database = {
           p_user_id: string
           p_workspace_id: string
         }
+        Returns: Json
+      }
+      claim_stale_media_upload_intents: {
+        Args: { p_limit?: number; p_older_than: string }
+        Returns: {
+          has_media_asset: boolean
+          id: string
+          purpose: string
+          workspace_id: string
+        }[]
+      }
+      complete_media_asset_retirement: {
+        Args: { p_asset_id: string; p_workspace_id: string }
         Returns: Json
       }
       complete_account_deletion: {
@@ -3615,6 +3635,22 @@ export type Database = {
         Args: { p_checkout_session_id: string; p_expired_before: string }
         Returns: Json
       }
+      finalize_media_upload: {
+        Args: {
+          p_actor_id: string
+          p_alt_text: string
+          p_bytes: number
+          p_cloudinary_asset_id: string
+          p_cloudinary_public_id: string
+          p_format: string
+          p_height: number | null
+          p_id: string
+          p_purpose: string
+          p_width: number | null
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       gen_opaque_token: {
         Args: { p_num_bytes?: number }
         Returns: string
@@ -3626,6 +3662,10 @@ export type Database = {
       get_instagram_credentials: {
         Args: { p_connection_id: string }
         Returns: string | null
+      }
+      get_workspace_media_references: {
+        Args: { p_workspace_id: string }
+        Returns: Json
       }
       has_admin_permission: {
         Args: { p_permission_id: string }
@@ -3754,6 +3794,10 @@ export type Database = {
       release_coupon_reservation: {
         Args: { p_redemption_id: string }
         Returns: boolean
+      }
+      release_failed_media_upload_intents: {
+        Args: { p_ids: string[] }
+        Returns: undefined
       }
       reserve_coupon_for_checkout: {
         Args: {

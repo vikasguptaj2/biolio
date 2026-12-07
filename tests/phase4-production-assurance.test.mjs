@@ -45,8 +45,8 @@ test("Phase 4: Cloudinary signing and finalization remain image-only and workspa
   assert.match(finalize, /resource\.resource_type !== resourceType/);
   assert.match(finalize, /IMAGE_FORMATS/);
   assert.match(finalize, /bytes > MAX_BYTES/);
-  assert.match(finalize, /workspace_id: access\.workspaceId/);
-  assert.match(finalize, /uploaded_by: access\.userId/);
+  assert.match(finalize, /workspace_id:\s*access\.workspaceId|p_workspace_id:\s*access\.workspaceId/);
+  assert.match(finalize, /uploaded_by:\s*access\.userId|p_actor_id:\s*access\.userId/);
 });
 
 test("Phase 4: Razorpay webhook verifies the raw payload and deduplicates provider events", () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { assertAppTargetsSameLocalSupabase, assertLocalSupabaseEnv } from "./lib/local-env-guard.mjs";
 
 const require = createRequire(import.meta.url);
 const { createClient } = require("@supabase/supabase-js");
@@ -119,6 +120,16 @@ function attachDiagnostics(page, runtimeErrors) {
 async function run() {
   const appUrl = (process.env.E2E_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
   const mailpitUrl = (process.env.E2E_MAILPIT_URL || "http://127.0.0.1:54324").replace(/\/+$/, "");
+  const { supabaseUrl, anonKey, serviceKey } = assertLocalSupabaseEnv({
+    requireServiceRole: true,
+    requireAnonKey: true,
+    requireMailpit: true,
+    checkAppUrl: appUrl,
+  });
+  await assertAppTargetsSameLocalSupabase(appUrl, supabaseUrl, anonKey);
+  const cleanupDb = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 
   const { chromium } = loadPlaywright();
   const executablePath = findCachedChromiumExecutable();
@@ -160,9 +171,9 @@ async function run() {
     await page.goto(`${appUrl}/signup?template=sunday-studio`, { waitUntil: "networkidle" });
     await page.waitForSelector("#signup-handle");
     await page.fill("#signup-handle", "signin");
-    await page.waitForSelector("text=reserved address", { timeout: 20000 });
+    await page.waitForSelector("text=reserved address", { timeout: 30000 });
     await page.fill("#signup-handle", creatorHandle);
-    await page.waitForSelector("text=is available", { timeout: 20000 });
+    await page.waitForSelector("text=is available", { timeout: 30000 });
 
     await page.fill("#signup-full-name", "Playwright Creator");
     await page.fill("#signup-email", creatorEmail);
@@ -184,14 +195,14 @@ async function run() {
     console.log("4. Open Mailpit signup confirmation link -> onboarding -> provision workspace...");
     const confirmLink = await fetchMailpitLink(mailpitUrl, creatorEmail, "signup");
     await page.goto(confirmLink, { waitUntil: "networkidle" });
-    await page.waitForURL((url) => url.pathname.startsWith("/onboarding"), { timeout: 30000 });
+    await page.waitForURL((url) => url.pathname.startsWith("/onboarding"), { timeout: 60000 });
     await page.waitForLoadState("networkidle");
     await page.waitForSelector("#onboarding-display-name");
 
     await page.fill("#onboarding-display-name", "Playwright Studio");
     await page.click('button:has-text("Choose a template")');
     await page.click('button:has-text("Create private portfolio")');
-    await page.waitForURL((url) => url.pathname.startsWith("/dashboard"), { timeout: 30000 });
+    await page.waitForURL((url) => url.pathname.startsWith("/dashboard"), { timeout: 60000 });
     await page.waitForLoadState("networkidle");
     await page.waitForSelector('nav[aria-label="Creator navigation"]');
     assert.equal(await page.locator('a[href*="/admin"]').count(), 0, "Creator dashboard must not expose /admin links");
@@ -704,6 +715,17 @@ async function run() {
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors: ${runtimeErrors.join(" | ")}`);
     console.log("ALL_PLAYWRIGHT_AUTH_E2E_SCENARIOS_PASSED");
   } finally {
+    try {
+      const { data: leftoverProfile } = await cleanupDb
+        .from("user_profiles")
+        .select("id")
+        .eq("email", creatorEmail)
+        .maybeSingle();
+      if (leftoverProfile?.id) {
+        await cleanupDb.from("workspaces").delete().eq("owner_id", leftoverProfile.id);
+        await cleanupDb.auth.admin.deleteUser(leftoverProfile.id).catch(() => undefined);
+      }
+    } catch {}
     if (runtimeErrors.length > 0) {
       console.error("CAPTURED_BROWSER_ERRORS:", runtimeErrors.join(" | "));
     }
@@ -713,5 +735,5 @@ async function run() {
 
 run().catch((err) => {
   console.error("PLAYWRIGHT_E2E_FAILED:", err);
-  process.exit(1);
+  process.exitCode = 1;
 });

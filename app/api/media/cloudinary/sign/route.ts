@@ -2,7 +2,7 @@ import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { NextResponse, type NextRequest } from "next/server";
 import { getServerEnv } from "@/lib/server/config/env";
-import { signCloudinaryParams } from "@/lib/server/media/cloudinary";
+import { resolveCloudinaryFolderPrefix, signCloudinaryParams } from "@/lib/server/media/cloudinary";
 import {
   handleRouteError,
   requireWorkspaceAccess,
@@ -35,7 +35,10 @@ export async function POST(request: NextRequest) {
     }
 
     const allowedFormats = "jpg,jpeg,png,webp,avif";
-    const folder = `biolio/workspaces/${access.workspaceId}/${purpose}`;
+    const folderPrefix = resolveCloudinaryFolderPrefix();
+    const folder = folderPrefix === "biolio/workspaces"
+      ? `biolio/workspaces/${access.workspaceId}/${purpose}`
+      : `${folderPrefix}/${access.workspaceId}/${purpose}`;
     const { data: ticket, error } = await createAdminClient().rpc("reserve_media_upload", {
       p_workspace: access.workspaceId, p_actor: access.userId, p_purpose: purpose,
     });

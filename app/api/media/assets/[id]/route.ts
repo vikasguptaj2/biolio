@@ -74,13 +74,33 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
       );
     }
 
+    if (result.outcome === "pending_delete") {
+      return NextResponse.json(
+        {
+          ok: true,
+          removedFromLibrary: true,
+          deleted: false,
+          status: "pending_delete",
+          alreadyDeleted: false,
+          providerDeleted: false,
+          retryScheduled: true,
+          message: "Removed from your active media library. Cloud storage deletion is pending and will retry automatically.",
+        },
+        { status: 202, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     return NextResponse.json(
       {
         ok: true,
+        removedFromLibrary: true,
         deleted: true,
-        status: result.outcome,
-        alreadyDeleted: result.outcome === "deleted" ? result.alreadyDeleted : false,
-        providerDeleted: result.outcome === "deleted" ? result.providerDeleted : false,
+        status: "deleted",
+        alreadyDeleted: result.alreadyDeleted,
+        providerDeleted: true,
+        message: result.alreadyDeleted
+          ? "Image was already permanently deleted from your library and storage."
+          : "Image permanently deleted from your library and storage.",
       },
       { headers: { "Cache-Control": "no-store" } },
     );

@@ -13,6 +13,37 @@ export interface CloudinaryDestroyResult {
   reason?: string;
 }
 
+const DEFAULT_CLOUDINARY_FOLDER_PREFIX = "biolio/workspaces";
+const SAFE_FOLDER_PREFIX = /^[a-z0-9][a-z0-9/_-]{1,120}$/i;
+
+export function resolveCloudinaryFolderPrefix(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw = (env.CLOUDINARY_FOLDER_PREFIX || "").trim().replace(/^\/+|\/+$/g, "");
+  if (!raw) return DEFAULT_CLOUDINARY_FOLDER_PREFIX;
+  if (!SAFE_FOLDER_PREFIX.test(raw) || raw.includes("..") || raw.includes("//")) {
+    throw new Error("Invalid CLOUDINARY_FOLDER_PREFIX configuration.");
+  }
+  return raw;
+}
+
+export function cloudinaryWorkspaceFolder(
+  workspaceId: string,
+  purpose: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return `${resolveCloudinaryFolderPrefix(env)}/${workspaceId}/${purpose}`;
+}
+
+export function cloudinaryAssetPublicId(
+  workspaceId: string,
+  purpose: string,
+  assetId: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return `${cloudinaryWorkspaceFolder(workspaceId, purpose, env)}/asset_${assetId.replaceAll("-", "")}`;
+}
+
 export function getCloudinaryConfig(
   env: Record<string, string | undefined> = process.env,
 ): CloudinaryConfig | null {
@@ -97,7 +128,7 @@ export async function destroyCloudinaryAuthenticatedAsset(
         headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
         body: form.toString(),
         cache: "no-store",
-        signal: AbortSignal.timeout(options.timeoutMs ?? 8_000),
+        signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
       },
     );
     const payload = await response.json().catch(() => null) as { result?: unknown } | null;

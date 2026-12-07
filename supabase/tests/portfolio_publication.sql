@@ -103,4 +103,122 @@ DO $withdrawn$
 BEGIN
   IF public.public_get_bio(current_setting('biolio.fixture_handle')) IS NOT NULL OR EXISTS(SELECT FROM public.public_list_bio_pages() WHERE handle=current_setting('biolio.fixture_handle')) THEN RAISE EXCEPTION 'Unpublished site remained public'; END IF;
 END $withdrawn$;
+SET LOCAL ROLE service_role;
+SELECT set_config('request.jwt.claims','{"role":"service_role"}',true);
+DO $media_concurrency$
+DECLARE
+  ws uuid := current_setting('biolio.fixture_workspace')::uuid;
+  actor uuid := current_setting('biolio.fixture_actor')::uuid;
+  asset uuid := current_setting('biolio.fixture_asset')::uuid;
+  retired_asset uuid := gen_random_uuid();
+  inline_asset uuid := gen_random_uuid();
+  retire_res jsonb;
+  refs_res jsonb;
+  save_res jsonb;
+  intent_claimed uuid;
+  intent_finalized uuid;
+  claimed_rows record;
+  claimed_ids uuid[] := ARRAY[]::uuid[];
+  fin_res jsonb;
+  v integer;
+BEGIN
+  -- 1. Draft reference from gallery blocks retirement
+  retire_res := public.begin_media_asset_retirement(ws, asset);
+  IF retire_res->>'outcome' <> 'in_use' OR retire_res->>'scope' <> 'draft' THEN
+    RAISE EXCEPTION 'Draft gallery asset must block retirement cleanly: %', retire_res;
+  END IF;
+
+  -- 2. Inline TipTap image URL reference inside blog post protects asset in draft + live snapshot
+  INSERT INTO public.media_assets (id, workspace_id, uploaded_by, purpose, cloudinary_public_id, resource_type, delivery_type, format, bytes, secure_url, lifecycle_state)
+    VALUES (inline_asset, ws, actor, 'gallery', 'fixture/' || inline_asset, 'image', 'authenticated', 'png', 64, '/api/media/assets/' || inline_asset, 'finalized');
+  INSERT INTO public.media_assets (id, workspace_id, uploaded_by, purpose, cloudinary_public_id, resource_type, delivery_type, format, bytes, secure_url, lifecycle_state)
+    VALUES (retired_asset, ws, actor, 'gallery', 'fixture/' || retired_asset, 'image', 'authenticated', 'png', 64, '/api/media/assets/' || retired_asset, 'finalized');
+
+  SELECT draft_version INTO STRICT v FROM public.bio_profiles WHERE workspace_id = ws;
+  save_res := public.save_bio_studio(
+    ws, actor, v, '{}', null, '[]', null,
+    jsonb_build_array(jsonb_build_object(
+      'title', 'Inline Image Story',
+      'slug', 'inline-image-story',
+      'status', 'published',
+      'content_json', jsonb_build_object(
+        'type', 'doc',
+        'content', jsonb_build_array(jsonb_build_object('type', 'image', 'attrs', jsonb_build_object('src', '/api/media/assets/' || inline_asset)))
+      )
+    )),
+    false
+  );
+  IF save_res->>'ok' <> 'true' THEN
+    RAISE EXCEPTION 'Studio inline image save failed: %', save_res;
+  END IF;
+  v := (save_res->>'draft_version')::int;
+
+  refs_res := public.get_workspace_media_references(ws);
+  IF NOT ((refs_res->'draftIds') @> to_jsonb(inline_asset::text)) THEN
+    RAISE EXCEPTION 'Inline TipTap image missing from draft references: %', refs_res;
+  END IF;
+
+  -- Publish so inline_asset is also protected in live snapshot, even if removed from draft next
+  IF (public.change_bio_publication(ws, actor, v, 'publish', gen_random_uuid())->>'published') IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'Republish failed for inline image check';
+  END IF;
+  IF (public.begin_media_asset_retirement(ws, inline_asset)->>'scope') <> 'live' THEN
+    RAISE EXCEPTION 'Inline TipTap asset in published snapshot must report live in_use';
+  END IF;
+
+  -- 3. Unused asset transitions pending_delete -> Studio save cannot attach retired asset -> complete deleted
+  retire_res := public.begin_media_asset_retirement(ws, retired_asset);
+  IF retire_res->>'outcome' <> 'marked_pending_delete' THEN
+    RAISE EXCEPTION 'Unused asset must mark pending_delete: %', retire_res;
+  END IF;
+  SELECT draft_version INTO STRICT v FROM public.bio_profiles WHERE workspace_id = ws;
+  save_res := public.save_bio_studio(
+    ws, actor, v, '{}', null,
+    jsonb_build_array(jsonb_build_object('title', 'Raced Retired Image', 'media_type', 'image', 'media_asset_id', retired_asset, 'external_url', '/api/media/assets/' || retired_asset)),
+    null, null, false
+  );
+  IF save_res->>'ok' <> 'false' OR save_res->>'code' <> 'INVALID_MEDIA_REFERENCE' THEN
+    RAISE EXCEPTION 'Studio save must reject pending_delete asset atomically: %', save_res;
+  END IF;
+  PERFORM public.complete_media_asset_retirement(ws, retired_asset);
+  IF (SELECT lifecycle_state FROM public.media_assets WHERE id = retired_asset) <> 'deleted' THEN
+    RAISE EXCEPTION 'complete_media_asset_retirement did not mark asset deleted';
+  END IF;
+
+  -- 4. Bounded stale intent claim protects finalized asset and rejects late finalization
+  INSERT INTO public.media_upload_intents (id, workspace_id, actor_id, purpose, created_at)
+    VALUES
+      (gen_random_uuid(), ws, actor, 'gallery', now() - interval '2 days'),
+      (inline_asset, ws, actor, 'gallery', now() - interval '2 days')
+    ON CONFLICT DO NOTHING;
+  DELETE FROM public.media_upload_intents WHERE workspace_id = ws;
+  intent_claimed := gen_random_uuid();
+  intent_finalized := inline_asset;
+  INSERT INTO public.media_upload_intents (id, workspace_id, actor_id, purpose, created_at)
+    VALUES
+      (intent_claimed, ws, actor, 'gallery', now() - interval '2 days'),
+      (intent_finalized, ws, actor, 'gallery', now() - interval '2 days');
+  FOR claimed_rows IN SELECT * FROM public.claim_stale_media_upload_intents(now() - interval '1 day', 50) LOOP
+    claimed_ids := array_append(claimed_ids, claimed_rows.id);
+    IF claimed_rows.id = intent_finalized AND claimed_rows.has_media_asset IS NOT TRUE THEN
+      RAISE EXCEPTION 'Finalized stale intent must report has_media_asset = true';
+    END IF;
+    IF claimed_rows.id = intent_claimed AND claimed_rows.has_media_asset IS TRUE THEN
+      RAISE EXCEPTION 'Abandoned stale intent must report has_media_asset = false';
+    END IF;
+  END LOOP;
+  IF NOT (claimed_ids @> ARRAY[intent_claimed, intent_finalized]) THEN
+    RAISE EXCEPTION 'Expected claimed stale intents missing: %', claimed_ids;
+  END IF;
+  fin_res := public.finalize_media_upload(
+    intent_claimed, ws, actor, 'gallery', 'late', 'cld_late', 'fixture/late', 'png', 100, 1, 1
+  );
+  IF fin_res->>'ok' <> 'false' OR fin_res->>'code' <> 'ASSET_RETIRED' THEN
+    RAISE EXCEPTION 'finalize_media_upload must reject cleanup-claimed intent: %', fin_res;
+  END IF;
+  PERFORM public.release_failed_media_upload_intents(ARRAY[intent_claimed]);
+  IF (SELECT cleanup_claimed_at FROM public.media_upload_intents WHERE id = intent_claimed) IS NOT NULL THEN
+    RAISE EXCEPTION 'release_failed_media_upload_intents did not clear claim timestamp';
+  END IF;
+END $media_concurrency$;
 ROLLBACK;

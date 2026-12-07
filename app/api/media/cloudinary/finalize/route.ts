@@ -2,6 +2,7 @@ import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import { NextResponse, type NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getServerEnv } from "@/lib/server/config/env";
+import { cloudinaryWorkspaceFolder } from "@/lib/server/media/cloudinary";
 import {
   handleRouteError,
   requireWorkspaceAccess,
@@ -59,8 +60,8 @@ export async function POST(request: NextRequest) {
     }
     const supabase = createAdminClient();
     const hex = assetSuffix.slice(6);
-    const id = [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join("-");
-    const expectedFolder = `biolio/workspaces/${access.workspaceId}/${purpose}`;
+    const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+    const expectedFolder = cloudinaryWorkspaceFolder(access.workspaceId, purpose);
     if (publicId !== expectedFolder + "/" + assetSuffix) {
       return errorResponse("VALIDATION_ERROR", "Invalid workspace upload.", 422);
     }
@@ -104,15 +105,24 @@ export async function POST(request: NextRequest) {
       return errorResponse("VALIDATION_ERROR", "Cloudinary asset conflict detected for this workspace.", 409);
     }
 
-    const ticket = await supabase.from("media_upload_intents").select("id").eq("id", id)
-      .eq("workspace_id", access.workspaceId).eq("actor_id", access.userId).eq("purpose", purpose)
-      .gte("created_at", new Date(Date.now() - 86400000).toISOString()).maybeSingle();
+    const ticket = await supabase
+      .from("media_upload_intents")
+      .select("id, cleanup_claimed_at")
+      .eq("id", id)
+      .eq("workspace_id", access.workspaceId)
+      .eq("actor_id", access.userId)
+      .eq("purpose", purpose)
+      .gte("created_at", new Date(Date.now() - 86400000).toISOString())
+      .maybeSingle();
     if (ticket.error || !ticket.data) {
       return errorResponse(
         ticket.error ? "MEDIA_UNAVAILABLE" : "RESERVATION_NOT_FOUND",
         "Could not verify this upload reservation.",
         ticket.error ? 503 : 404,
       );
+    }
+    if (ticket.data.cleanup_claimed_at) {
+      return errorResponse("ASSET_RETIRED", "This upload reservation expired during cleanup. Upload the image again.", 409);
     }
 
     const encodedPublicId = publicId.split("/").map((part) => encodeURIComponent(part)).join("/");
@@ -159,41 +169,34 @@ export async function POST(request: NextRequest) {
 
     const width = Number.isSafeInteger(resource.width) && Number(resource.width) > 0 ? Number(resource.width) : null;
     const height = Number.isSafeInteger(resource.height) && Number(resource.height) > 0 ? Number(resource.height) : null;
-    const { data: inserted, error: insertError } = await supabase
-      .from("media_assets")
-      .insert({
-        id,
-        workspace_id: access.workspaceId,
-        uploaded_by: access.userId,
-        alt_text: altText,
-        purpose,
-        cloudinary_asset_id: resource.asset_id,
-        cloudinary_public_id: resource.public_id || publicId,
-        resource_type: resourceType,
-        delivery_type: "authenticated",
-        format,
-        bytes,
-        width,
-        height,
-        secure_url: "/api/media/assets/" + id,
-        lifecycle_state: "finalized",
-      })
-      .select(columns)
-      .single();
 
-    if (insertError?.code === "23505") {
-      const retry = await findSaved();
-      if (retry.data) {
-        if (retry.data.lifecycle_state === "pending_delete" || retry.data.lifecycle_state === "deleted") {
-          return errorResponse("ASSET_RETIRED", "This image asset has already been removed. Upload a new image instead.", 409);
-        }
-        return success(toClientAsset(retry.data));
-      }
-    }
-    if (insertError || !inserted) {
+    const { data: finalizedRaw, error: finalizeRpcError } = await supabase.rpc("finalize_media_upload", {
+      p_id: id,
+      p_workspace_id: access.workspaceId,
+      p_actor_id: access.userId,
+      p_purpose: purpose,
+      p_alt_text: altText,
+      p_cloudinary_asset_id: resource.asset_id,
+      p_cloudinary_public_id: resource.public_id || publicId,
+      p_format: format,
+      p_bytes: bytes,
+      p_width: width,
+      p_height: height,
+    });
+
+    if (finalizeRpcError || !finalizedRaw || typeof finalizedRaw !== "object" || Array.isArray(finalizedRaw)) {
       return errorResponse("SAVE_FAILED", "The verified image could not be saved. Retry the upload verification.", 503);
     }
-    return success(toClientAsset(inserted));
+    const finalized = finalizedRaw as Record<string, unknown>;
+    if (finalized.ok !== true) {
+      return errorResponse(
+        typeof finalized.code === "string" ? finalized.code : "SAVE_FAILED",
+        typeof finalized.message === "string" ? finalized.message : "Could not finalize upload.",
+        typeof finalized.status === "number" ? finalized.status : 409,
+      );
+    }
+
+    return NextResponse.json({ ok: true, mediaAsset: finalized.mediaAsset }, { headers: NO_STORE });
   } catch (error) {
     return handleRouteError(error);
   }
