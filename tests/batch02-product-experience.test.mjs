@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { safeJsonLd } from "../lib/seo-jsonld.ts";
+import { normalizeDatabaseSearchTerm } from "../lib/search-term.ts";
 
 const root = process.cwd();
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), "utf8");
@@ -116,7 +117,32 @@ test("Inquiries API/UI and Analytics provide DB search, pagination, workspace un
   const cloudinaryLib = read("lib/server/media/cloudinary.ts");
   assert.match(cloudinaryLib, /maxAttempts/);
 
+  const purgeLib = read("lib/server/media/purge.ts");
+  assert.match(purgeLib, /MEDIA_PURGE_DEADLINE_MS/);
+  assert.match(purgeLib, /deadlineExceeded/);
+
+  const adminUsersRoute = read("app/api/admin/users/route.ts");
+  assert.match(adminUsersRoute, /hasMore/);
+  assert.match(adminUsersRoute, /\.range\(offset,\s*offset \+ PAGE_SIZE\)/);
+
+  const adminWorkspacesPage = read("app/admin/workspaces/page.tsx");
+  assert.match(adminWorkspacesPage, /admin-workspace-search/);
+  assert.match(adminWorkspacesPage, /\.range\(offset,\s*offset \+ PAGE_SIZE\)/);
+
+  const adminModerationRoute = read("app/api/admin/moderation/route.ts");
+  assert.match(adminModerationRoute, /hasMore/);
+  assert.match(adminModerationRoute, /\.range\(offset,\s*offset \+ PAGE_SIZE\)/);
+
+  const adminAuditPage = read("app/admin/audit/page.tsx");
+  assert.match(adminAuditPage, /\.range\(offset,\s*offset \+ PAGE_SIZE\)/);
+
   const analyticsPage = read("app/dashboard/analytics/page.tsx");
   assert.match(analyticsPage, /linkClicks\.get\(b\.id\)/);
   assert.match(analyticsPage, /00:00 UTC/);
+
+  assert.equal(
+    normalizeDatabaseSearchTerm("ops_mxee42r8hjnm, (admin)*%"),
+    "ops_mxee42r8hjnm admin",
+    "DB search normalization must preserve underscores in creator handles while stripping operators",
+  );
 });

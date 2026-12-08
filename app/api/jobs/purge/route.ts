@@ -7,6 +7,8 @@ import {
 } from "@/lib/server/media/cloudinary";
 import {
   MEDIA_PURGE_BATCH_LIMIT,
+  MEDIA_PURGE_CONCURRENCY,
+  MEDIA_PURGE_DEADLINE_MS,
   purgeExpiredUploadIntentsBatch,
   retryPendingDeleteMediaAssetsBatch,
 } from "@/lib/server/media/purge";
@@ -122,6 +124,7 @@ export async function GET(request: NextRequest) {
   }
 
   // 5. Reconcile bounded batch of abandoned upload intents & retry pending Cloudinary deletions
+  const mediaPurgeDeadlineMs = Date.now() + MEDIA_PURGE_DEADLINE_MS;
   const intentCleanup = await purgeExpiredUploadIntentsBatch(
     {
       async claimStaleIntents(cutoff, limit) {
@@ -164,6 +167,8 @@ export async function GET(request: NextRequest) {
     },
     oneDayAgoIso,
     MEDIA_PURGE_BATCH_LIMIT,
+    MEDIA_PURGE_CONCURRENCY,
+    mediaPurgeDeadlineMs,
   );
 
   const [pendingDeleteRetry, rateLimitsPurge] = await Promise.all([
@@ -202,6 +207,8 @@ export async function GET(request: NextRequest) {
         },
       },
       MEDIA_PURGE_BATCH_LIMIT,
+      MEDIA_PURGE_CONCURRENCY,
+      mediaPurgeDeadlineMs,
     ),
     db.from("rate_limits").delete({ count: "exact" }).lt("reset_at", oneDayAgoIso),
   ]);
@@ -210,7 +217,7 @@ export async function GET(request: NextRequest) {
   results.purged_media_upload_intents = intentCleanup.deletedIntentReservations;
   results.preserved_abandoned_upload_intents = intentCleanup.preservedFailedReservations;
 
-  if (intentCleanup.lookupError || intentCleanup.preservedFailedReservations > 0) {
+  if (intentCleanup.lookupError || intentCleanup.providerFailureReasons.length > 0) {
     failedSteps.push("cleaned_abandoned_upload_assets");
   }
   if (intentCleanup.intentDeleteError) {
@@ -231,6 +238,9 @@ export async function GET(request: NextRequest) {
     results.purged_rate_limits = rateLimitsPurge.count ?? 0;
   }
 
+  const budgetExceeded = intentCleanup.deadlineExceeded || pendingDeleteRetry.deadlineExceeded;
+  const moreWorkLikely = intentCleanup.moreWorkLikely || pendingDeleteRetry.moreWorkLikely;
+
   if (failedSteps.length > 0) {
     return NextResponse.json(
       {
@@ -241,7 +251,8 @@ export async function GET(request: NextRequest) {
           ...pendingDeleteRetry.providerFailureReasons,
         ],
         purged: results,
-        moreWorkLikely: intentCleanup.moreWorkLikely,
+        budgetExceeded,
+        moreWorkLikely,
         completed_at: new Date().toISOString(),
       },
       { status: 500, headers: { "Cache-Control": "no-store" } },
@@ -252,7 +263,8 @@ export async function GET(request: NextRequest) {
     {
       ok: true,
       purged: results,
-      moreWorkLikely: intentCleanup.moreWorkLikely,
+      budgetExceeded,
+      moreWorkLikely,
       completed_at: new Date().toISOString(),
     },
     { headers: { "Cache-Control": "no-store" } },

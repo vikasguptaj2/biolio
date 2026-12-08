@@ -738,7 +738,7 @@ async function run() {
             title: "Governance Verification Link",
             url: "https://example.org/governance",
             is_visible: true,
-            sort_order: 0,
+            position: 0,
           });
         assert.ifError(opsLinkErr);
         const { data: opsPubData, error: opsPubErr } = await adminDbCheck.rpc("change_bio_publication", {
@@ -754,67 +754,140 @@ async function run() {
         const pubBeforeOps = await fetch(`${appUrl}/${opsHandle}`);
         assert.equal(pubBeforeOps.status, 200, "Target creator site must serve 200 before moderation");
 
-        // Moderate portfolio -> soft_hidden -> verify 404 -> restore normal -> verify 200
-        await adminPage.goto(`${appUrl}/admin/moderation`, { waitUntil: "networkidle" });
-        const modCard = adminPage.locator(`article:has-text("/@${opsHandle}")`);
-        await modCard.waitFor({ timeout: 15000 });
-        await modCard.locator("select").selectOption("soft_hidden");
-        await modCard.locator("input").fill("E2E moderation visibility hold check");
-        await Promise.all([
-          adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "POST" && res.status() === 200),
-          modCard.locator('button:has-text("Apply")').click(),
-        ]);
-        const pubAfterHide = await fetch(`${appUrl}/${opsHandle}`);
-        assert.equal(pubAfterHide.status, 404, "Soft-hidden portfolio must immediately return 404 publicly");
+        async function assertMutation200(waitPromise, actionLabel) {
+          const response = await waitPromise;
+          if (response.status() !== 200) {
+            const payload = await response.json().catch(() => ({}));
+            const errCode = payload?.error?.code || "NONE";
+            const errMsg = payload?.error?.message || "(no error body)";
+            throw new Error(`${actionLabel} failed with HTTP ${response.status()} (${errCode}): ${errMsg}`);
+          }
+          return response;
+        }
 
-        await modCard.locator("select").selectOption("normal");
-        await modCard.locator("input").fill("E2E moderation visibility restored");
-        await Promise.all([
-          adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "POST" && res.status() === 200),
-          modCard.locator('button:has-text("Apply")').click(),
-        ]);
-        const pubAfterRestore = await fetch(`${appUrl}/${opsHandle}`);
-        assert.equal(pubAfterRestore.status, 200, "Restored portfolio must serve 200 publicly");
+        // Sign in isolated creator browser context BEFORE suspension to test real auth denial later
+        const opsCreatorContext = await browser.newContext();
+        const opsCreatorPage = await opsCreatorContext.newPage();
+        opsCreatorPage.setDefaultTimeout(30000);
+        attachDiagnostics(opsCreatorPage, runtimeErrors);
+        try {
+          await opsCreatorPage.goto(`${appUrl}/signin`, { waitUntil: "load" });
+          await opsCreatorPage.waitForLoadState("networkidle");
+          await opsCreatorPage.fill("#signin-email", opsEmail);
+          await opsCreatorPage.fill("#signin-password", opsPassword);
+          await Promise.all([
+            opsCreatorPage.waitForURL((url) => url.pathname === "/dashboard", { timeout: 30000 }),
+            opsCreatorPage.click('button[type="submit"]'),
+          ]);
+          const studioActiveRes = await opsCreatorContext.request.get(`${appUrl}/api/bio/studio`);
+          assert.equal(studioActiveRes.status(), 200, "Active creator must reach /api/bio/studio cleanly");
 
-        // Workspace suspend -> verify 404 -> reactivate -> verify 200
-        await adminPage.goto(`${appUrl}/admin/workspaces`, { waitUntil: "networkidle" });
-        const wsRow = adminPage.locator(`tr:has-text("@${opsHandle}")`);
-        await wsRow.waitFor({ timeout: 15000 });
-        await wsRow.locator('button:has-text("Suspend")').click();
-        await adminPage.fill('div[role="dialog"] textarea', "E2E workspace suspend check");
-        await Promise.all([
-          adminPage.waitForResponse((res) => res.url().includes(`/api/admin/workspaces/${opsWsId}`) && res.request().method() === "PATCH" && res.status() === 200),
-          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
-        ]);
-        assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 404, "Suspended workspace site must return 404");
+          // Moderate portfolio -> soft_hidden -> verify 404 -> restore normal -> verify 200
+          await adminPage.goto(`${appUrl}/admin/moderation`, { waitUntil: "load" });
+          await adminPage.waitForLoadState("networkidle");
+          await adminPage.fill("#admin-moderation-search", opsHandle);
+          await Promise.all([
+            adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "GET"),
+            adminPage.click('button:has-text("Search")'),
+          ]);
+          const modCard = adminPage.locator(`article:has-text("/@${opsHandle}")`);
+          await modCard.waitFor({ timeout: 15000 });
+          await modCard.locator("select").selectOption("soft_hidden");
+          await modCard.locator("input").fill("E2E moderation visibility hold check");
+          await assertMutation200(
+            Promise.all([
+              adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "POST"),
+              modCard.locator('button:has-text("Apply")').click(),
+            ]).then(([res]) => res),
+            "POST /api/admin/moderation (soft_hidden)",
+          );
+          const pubAfterHide = await fetch(`${appUrl}/${opsHandle}`);
+          assert.equal(pubAfterHide.status, 404, "Soft-hidden portfolio must immediately return 404 publicly");
 
-        await wsRow.locator('button:has-text("Reactivate")').click();
-        await adminPage.fill('div[role="dialog"] textarea', "E2E workspace reactivated check");
-        await Promise.all([
-          adminPage.waitForResponse((res) => res.url().includes(`/api/admin/workspaces/${opsWsId}`) && res.request().method() === "PATCH" && res.status() === 200),
-          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
-        ]);
-        assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 200, "Reactivated workspace site must serve 200");
+          await modCard.locator("select").selectOption("normal");
+          await modCard.locator("input").fill("E2E moderation visibility restored");
+          await assertMutation200(
+            Promise.all([
+              adminPage.waitForResponse((res) => res.url().includes("/api/admin/moderation") && res.request().method() === "POST"),
+              modCard.locator('button:has-text("Apply")').click(),
+            ]).then(([res]) => res),
+            "POST /api/admin/moderation (normal)",
+          );
+          const pubAfterRestore = await fetch(`${appUrl}/${opsHandle}`);
+          assert.equal(pubAfterRestore.status, 200, "Restored portfolio must serve 200 publicly");
 
-        // User account suspend & restore
-        await adminPage.goto(`${appUrl}/admin/users`, { waitUntil: "networkidle" });
-        await adminPage.fill("#admin-user-search", opsEmail);
-        await adminPage.click('button:has-text("Search accounts")');
-        const userRow = adminPage.locator(`tr:has-text("${opsEmail}")`);
-        await userRow.waitFor({ timeout: 15000 });
-        await userRow.locator('button:has-text("Suspend")').click();
-        await adminPage.fill('div[role="dialog"] textarea', "E2E account suspend compliance test");
-        await Promise.all([
-          adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "PATCH" && res.status() === 200),
-          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
-        ]);
-        await userRow.locator('button:has-text("Reactivate")').waitFor({ timeout: 15000 });
-        await userRow.locator('button:has-text("Reactivate")').click();
-        await adminPage.fill('div[role="dialog"] textarea', "E2E account reactivate compliance test");
-        await Promise.all([
-          adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "PATCH" && res.status() === 200),
-          adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
-        ]);
+          // Workspace search + suspend -> verify 404 -> reactivate -> verify 200
+          await adminPage.goto(`${appUrl}/admin/workspaces?q=${encodeURIComponent(opsHandle)}`, { waitUntil: "domcontentloaded" });
+          const wsRow = adminPage.locator(`tr:has-text("@${opsHandle}")`);
+          await wsRow.waitFor({ timeout: 15000 });
+          await wsRow.locator('button:has-text("Suspend")').click();
+          await adminPage.fill('div[role="dialog"] textarea', "E2E workspace suspend check");
+          await assertMutation200(
+            Promise.all([
+              adminPage.waitForResponse((res) => res.url().includes(`/api/admin/workspaces/${opsWsId}`) && res.request().method() === "PATCH"),
+              adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+            ]).then(([res]) => res),
+            "PATCH /api/admin/workspaces/[id] (suspended)",
+          );
+          assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 404, "Suspended workspace site must return 404");
+
+          await wsRow.locator('button:has-text("Reactivate")').click();
+          await adminPage.fill('div[role="dialog"] textarea', "E2E workspace reactivated check");
+          await assertMutation200(
+            Promise.all([
+              adminPage.waitForResponse((res) => res.url().includes(`/api/admin/workspaces/${opsWsId}`) && res.request().method() === "PATCH"),
+              adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+            ]).then(([res]) => res),
+            "PATCH /api/admin/workspaces/[id] (active)",
+          );
+          assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 200, "Reactivated workspace site must serve 200");
+
+          // User account suspend -> prove ACTUAL creator auth & API denial -> restore -> prove recovery
+          await adminPage.goto(`${appUrl}/admin/users`, { waitUntil: "domcontentloaded" });
+          await adminPage.fill("#admin-user-search", opsEmail);
+          await Promise.all([
+            adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "GET"),
+            adminPage.click('button:has-text("Search accounts")'),
+          ]);
+          const userRow = adminPage.locator(`tr:has-text("${opsEmail}")`);
+          await userRow.waitFor({ timeout: 15000 });
+          await userRow.locator('button:has-text("Suspend")').click();
+          await adminPage.fill('div[role="dialog"] textarea', "E2E account suspend compliance test");
+          await assertMutation200(
+            Promise.all([
+              adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "PATCH"),
+              adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+            ]).then(([res]) => res),
+            "PATCH /api/admin/users (suspended)",
+          );
+
+          await opsCreatorPage.goto(`${appUrl}/dashboard`, { waitUntil: "domcontentloaded" });
+          await opsCreatorPage.waitForSelector('h1:has-text("Account Suspended")', { timeout: 15000 });
+          const studioSuspendedRes = await opsCreatorContext.request.get(`${appUrl}/api/bio/studio`);
+          assert.equal(studioSuspendedRes.status(), 403, "Suspended creator account must be rejected (403) on /api/bio/studio");
+
+          await userRow.locator('button:has-text("Reactivate")').waitFor({ timeout: 15000 });
+          await userRow.locator('button:has-text("Reactivate")').click();
+          await adminPage.fill('div[role="dialog"] textarea', "E2E account reactivate compliance test");
+          await assertMutation200(
+            Promise.all([
+              adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "PATCH"),
+              adminPage.click('div[role="dialog"] button:has-text("Confirm")'),
+            ]).then(([res]) => res),
+            "PATCH /api/admin/users (active)",
+          );
+
+          await opsCreatorPage.goto(`${appUrl}/dashboard`, { waitUntil: "domcontentloaded" });
+          await opsCreatorPage.waitForSelector('a[href="/dashboard/bio"]', { timeout: 15000 });
+          const studioRestoredRes = await opsCreatorContext.request.get(`${appUrl}/api/bio/studio`);
+          assert.equal(studioRestoredRes.status(), 200, "Reactivated creator account must regain access to /api/bio/studio");
+
+          // Creator must never be permitted onto /admin APIs
+          const creatorAdminDeny = await opsCreatorContext.request.get(`${appUrl}/api/admin/users`);
+          assert.ok(creatorAdminDeny.status() === 401 || creatorAdminDeny.status() === 403, "Creator session must be denied /api/admin/users");
+        } finally {
+          await opsCreatorContext.close().catch(() => {});
+        }
 
         // Visit read-only & operational consoles to confirm clean rendering + audit records
         for (const [adminRoute, expectedHeading] of [
@@ -825,7 +898,7 @@ async function run() {
           ["/admin/coupons", "Bio promotions"],
           ["/admin/audit", "Audit"],
         ]) {
-          await adminPage.goto(`${appUrl}${adminRoute}`, { waitUntil: "networkidle" });
+          await adminPage.goto(`${appUrl}${adminRoute}`, { waitUntil: "domcontentloaded" });
           await adminPage.waitForSelector(`h1:has-text("${expectedHeading}")`, { timeout: 15000 });
         }
         await adminPage.waitForSelector('text=E2E account reactivate compliance test', { timeout: 15000 });
@@ -874,6 +947,19 @@ async function run() {
     console.log("10. Verify zero unexpected runtime/console/5xx errors...");
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors: ${runtimeErrors.join(" | ")}`);
     console.log("ALL_PLAYWRIGHT_AUTH_E2E_SCENARIOS_PASSED");
+  } catch (err) {
+    if (process.env.BATCH02_SCREENSHOT_DIR) {
+      fs.mkdirSync(process.env.BATCH02_SCREENSHOT_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.BATCH02_SCREENSHOT_DIR, "auth-e2e-failure.png") }).catch(() => {});
+      for (const ctx of browser.contexts()) {
+        const p = ctx.pages()[0];
+        if (p && p !== page) {
+          await p.screenshot({ path: path.join(process.env.BATCH02_SCREENSHOT_DIR, "auth-e2e-failure-ctx.png") }).catch(() => {});
+          break;
+        }
+      }
+    }
+    throw err;
   } finally {
     try {
       const { data: leftoverProfile } = await cleanupDb

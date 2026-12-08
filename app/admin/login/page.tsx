@@ -1,15 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ShieldAlert, Lock, Loader2, AlertCircle, KeyRound } from "lucide-react";
+
+const emptySubscribe = () => () => {};
 
 /**
  * HARDENED SUPER ADMIN LOGIN PAGE (`app/admin/login/page.tsx`)
  * Single-Admin Mode: authenticates the configured Super Admin with server-verified credentials.
  */
 export default function AdminLoginPage() {
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -117,7 +120,7 @@ export default function AdminLoginPage() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={!hydrated || loading}
             className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#a62639] py-3.5 text-sm font-bold text-white shadow-lg transition hover:bg-[#8c1f30] disabled:opacity-50"
           >
             {loading ? (

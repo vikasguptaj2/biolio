@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useRef, useState, useSyncExternalStore } from "react";
 import { Send, CheckCircle2, AlertCircle, Loader2, Mail } from "lucide-react";
+
+const emptySubscribe = () => () => {};
 
 export interface PublicContactFormProps {
   handle?: string;
@@ -18,6 +20,7 @@ export function PublicContactForm({
   surfaceColor = "#fffdf8",
   inkColor = "#211b29",
 }: PublicContactFormProps) {
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [senderName, setSenderName] = useState("");
   const [senderEmail, setSenderEmail] = useState("");
   const [budgetRange, setBudgetRange] = useState("Under $1,000");
@@ -99,6 +102,8 @@ export function PublicContactForm({
 
   return (
     <form
+      method="post"
+      data-hydrated={hydrated ? "true" : "false"}
       onSubmit={handleSubmit}
       className="space-y-5 border p-5 text-left sm:p-7"
       style={{ ...fieldStyle, borderRadius: "12px" }}
@@ -202,7 +207,7 @@ export function PublicContactForm({
 
       <button
         type="submit"
-        disabled={loading}
+        disabled={!hydrated || loading}
         className="inline-flex min-h-12 w-full items-center justify-center gap-2 px-4 py-3 text-sm font-bold text-white transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-50"
         style={{ backgroundColor: accentColor, color: accentTextColor }}
       >

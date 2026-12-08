@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Search, ShieldCheck, UserRound, X } from "lucide-react";
 
@@ -14,48 +14,96 @@ interface AdminUserRow {
   workspaces: Array<{ id: string; slug: string; status: string }>;
 }
 
-async function fetchAdminUsers(search: string): Promise<AdminUserRow[]> {
-  const response = await fetch(`/api/admin/users?q=${encodeURIComponent(search)}`, { cache: "no-store" });
+interface AdminUsersResponse {
+  users: AdminUserRow[];
+  page: number;
+  hasMore: boolean;
+}
+
+async function fetchAdminUsers(
+  search: string,
+  page: number,
+  signal?: AbortSignal,
+): Promise<AdminUsersResponse> {
+  const params = new URLSearchParams();
+  if (search.trim()) params.set("q", search.trim());
+  params.set("page", String(page));
+  const response = await fetch(`/api/admin/users?${params.toString()}`, {
+    cache: "no-store",
+    signal,
+  });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !Array.isArray(payload.users)) throw new Error(payload?.error?.message || "User data could not be loaded.");
-  return payload.users as AdminUserRow[];
+  return {
+    users: payload.users as AdminUserRow[],
+    page: typeof payload.page === "number" ? payload.page : page,
+    hasMore: Boolean(payload.hasMore),
+  };
 }
 
 export function AdminUsersTable({ canSuspend, canReactivate }: { canSuspend: boolean; canReactivate: boolean }) {
   const router = useRouter();
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [selected, setSelected] = useState<AdminUserRow | null>(null);
   const [reason, setReason] = useState("");
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const loadUsers = useCallback(async (search: string) => {
+  const loadUsers = useCallback(async (search: string, targetPage = 1) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     setLoading(true);
     setLoadError(null);
     try {
-      setUsers(await fetchAdminUsers(search));
+      const result = await fetchAdminUsers(search, targetPage, controller.signal);
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+      setUsers(result.users);
+      setPage(result.page);
+      setHasMore(result.hasMore);
     } catch (error) {
+      if ((error instanceof DOMException && error.name === "AbortError") || controller.signal.aborted) return;
+      if (seq !== requestSeqRef.current) return;
       setLoadError(error instanceof Error ? error.message : "User data could not be loaded.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchAdminUsers("").then((users) => {
-      if (cancelled) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
+    fetchAdminUsers("", 1, controller.signal).then((result) => {
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
       setLoadError(null);
-      setUsers(users);
+      setUsers(result.users);
+      setPage(result.page);
+      setHasMore(result.hasMore);
     }).catch((error: unknown) => {
-      if (!cancelled) setLoadError(error instanceof Error ? error.message : "User data could not be loaded.");
+      if ((error instanceof DOMException && error.name === "AbortError") || controller.signal.aborted) return;
+      if (seq !== requestSeqRef.current) return;
+      setLoadError(error instanceof Error ? error.message : "User data could not be loaded.");
     }).finally(() => {
-      if (!cancelled) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     });
-    return () => { cancelled = true; };
+    return () => {
+      controller.abort();
+    };
   }, []);
 
   async function changeStatus() {
@@ -73,7 +121,7 @@ export function AdminUsersTable({ canSuspend, canReactivate }: { canSuspend: boo
       if (!response.ok) throw new Error(payload?.error?.message || "Account status update failed.");
       setSelected(null);
       setReason("");
-      await loadUsers(query);
+      await loadUsers(query, page);
       router.refresh();
     } catch (error) {
       setActionError(`${error instanceof Error ? error.message : "Account status update failed."}${error instanceof Error && error.message.includes("privileged") ? " Verify step-up in the admin sidebar." : ""}`);
@@ -84,10 +132,11 @@ export function AdminUsersTable({ canSuspend, canReactivate }: { canSuspend: boo
 
   return <>
     <section className="rounded-lg border border-[#e5dcd1] bg-[#fffdf8] p-4 shadow-[0_8px_28px_rgba(33,27,41,0.055)]">
-      <form onSubmit={(event) => { event.preventDefault(); setLoading(true); setLoadError(null); void loadUsers(query); }} className="flex flex-col gap-2 sm:flex-row">
-        <label className="sr-only" htmlFor="admin-user-search">Search accounts by email</label>
-        <input id="admin-user-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by email" maxLength={100} className="min-w-0 flex-1 rounded-lg border border-[#ded5ca] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#f36b3f]" />
+      <form onSubmit={(event) => { event.preventDefault(); void loadUsers(query, 1); }} className="flex flex-col gap-2 sm:flex-row">
+        <label className="sr-only" htmlFor="admin-user-search">Search accounts by email or name</label>
+        <input id="admin-user-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by email or name" maxLength={100} className="min-w-0 flex-1 rounded-lg border border-[#ded5ca] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#f36b3f]" />
         <button type="submit" disabled={loading} className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#211b29] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"><Search className="h-3.5 w-3.5" />Search accounts</button>
+        {query ? <button type="button" disabled={loading} onClick={() => { setQuery(""); void loadUsers("", 1); }} className="rounded-lg border border-[#ded5ca] bg-white px-3 py-2.5 text-xs font-bold text-[#514754] disabled:opacity-50">Clear</button> : null}
       </form>
     </section>
 
@@ -107,7 +156,15 @@ export function AdminUsersTable({ canSuspend, canReactivate }: { canSuspend: boo
           </tbody>
         </table>
       </div>
-      <div className="border-t border-[#eee8e0] px-4 py-3 text-[10px] text-[#7c727e]">Showing up to 100 matching accounts. Account status changes are audited and enforced by the database access checks.</div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eee8e0] px-4 py-3 text-[10px] text-[#7c727e]">
+        <span>Page {page} &middot; Showing {users.length} accounts. Status changes are audited and enforced by database access checks.</span>
+        {(page > 1 || hasMore) ? (
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={loading || page <= 1} onClick={() => void loadUsers(query, page - 1)} className="rounded border border-[#ded5ca] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] disabled:opacity-40">Previous</button>
+            <button type="button" disabled={loading || !hasMore} onClick={() => void loadUsers(query, page + 1)} className="rounded border border-[#ded5ca] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] disabled:opacity-40">Next</button>
+          </div>
+        ) : null}
+      </div>
     </div>
 
     {selected ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby="user-status-title">

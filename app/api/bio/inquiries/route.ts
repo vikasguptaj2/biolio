@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { normalizeDatabaseSearchTerm } from "@/lib/search-term";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import {
@@ -22,8 +23,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const status = searchParams.get("status") || "all";
     const rawSearch = (searchParams.get("q") || "").trim();
-    // Strip PostgREST/LIKE metacharacters while keeping words, spaces, digits, @, ., -, + intact
-    const safeSearch = rawSearch.slice(0, 100).replace(/[\\%_*,()"']/g, " ").replace(/\s+/g, " ").trim();
+    const safeSearch = normalizeDatabaseSearchTerm(rawSearch);
     const parsedLimit = Number.parseInt(searchParams.get("limit") || "25", 10);
     const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 25;
     const parsedOffset = Number.parseInt(searchParams.get("offset") || "0", 10);

@@ -26,7 +26,6 @@ function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
 }
 
 async function handleDrain(request: NextRequest) {
-  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const env = getServerEnv();
 
   if (!verifyCronAuth(request, env.CRON_SECRET)) {
@@ -35,6 +34,7 @@ async function handleDrain(request: NextRequest) {
       { status: 401, headers: { "Cache-Control": "no-store" } }
     );
   }
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
 
   try {
     const adminDb = createAdminClient();

@@ -18,7 +18,7 @@ export default function PaymentHistory() {
     }).catch(err=>{if(!controller.signal.aborted) setError(err.message);});
     return ()=>controller.abort();
   },[attempt]);
-  return <main className="mx-auto max-w-3xl"><h1 className="font-editorial text-4xl">Payment history</h1>
+  return <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:p-10"><h1 className="font-editorial text-4xl">Payment history</h1>
     <p className="mt-3 text-sm">Your creator portfolio is free during the pilot. Previous payments and refunds appear here.</p>
     {error ? <div role="alert" className="mt-6">{error} <button className="underline" onClick={()=>{setError("");setAttempt(n=>n+1);}}>Retry</button></div> :
       !receipts ? <p role="status" className="mt-6">Loading receipts…</p> :
@@ -26,5 +26,5 @@ export default function PaymentHistory() {
       <ul className="mt-6 divide-y rounded-xl border bg-white px-5">{receipts.map(r=><li className="grid gap-2 py-4 sm:grid-cols-2" key={r.id}>
         <div><strong>{r.receipt_number || r.payment_id}</strong><p className="text-sm">{new Date(r.date).toLocaleDateString()} · {r.status.replaceAll("_"," ")}</p></div>
         <div className="sm:text-right">{amount(r.amount_minor,r.currency)}{r.refunded_amount_minor>0 && <p className="text-sm">Refunded {amount(r.refunded_amount_minor,r.currency)}</p>}</div></li>)}</ul>}
-  </main>;
+  </div>;
 }

@@ -92,6 +92,7 @@ async function waitForStudioSave(page) {
 async function auditResponsiveLayout(page, label, screenshotDir) {
   for (const vp of VIEWPORTS) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.waitForLoadState("load");
     await page.waitForTimeout(150);
 
     const layoutReport = await page.evaluate(async () => {
@@ -100,24 +101,36 @@ async function auditResponsiveLayout(page, label, screenshotDir) {
       const h1 = document.querySelector("h1");
       const h1Rect = h1 ? h1.getBoundingClientRect() : null;
       const imgs = Array.from(document.querySelectorAll("img"));
+      for (const img of imgs) {
+        if (!img.complete) {
+          img.scrollIntoView({ behavior: "instant", block: "center" });
+        }
+      }
       await Promise.all(
-        imgs.map((img) =>
-          img.complete
-            ? Promise.resolve()
-            : new Promise((resolve) => {
-                img.addEventListener("load", resolve, { once: true });
-                img.addEventListener("error", resolve, { once: true });
-                setTimeout(resolve, 4000);
-              }),
-        ),
+        imgs.map((img) => {
+          if (img.complete) {
+            return Promise.resolve();
+          }
+          return new Promise((resolve) => {
+            const done = () => resolve();
+            img.addEventListener("load", done, { once: true });
+            img.addEventListener("error", done, { once: true });
+            // Wait slightly past /api/media/assets/[id]'s 12s Cloudinary upstream timeout.
+            setTimeout(done, 15000);
+          });
+        }),
       );
+      window.scrollTo(0, 0);
       const brokenImgs = imgs
         .filter((img) => {
           const rect = img.getBoundingClientRect();
           const visible = rect.width > 0 && rect.height > 0;
           return visible && (!img.complete || img.naturalWidth === 0);
         })
-        .map((img) => img.getAttribute("src") || "(no-src)");
+        .map(
+          (img) =>
+            `${img.getAttribute("src") || "(no-src)"} (complete=${img.complete}, naturalWidth=${img.naturalWidth}, currentSrc=${img.currentSrc || "none"})`,
+        );
 
       return {
         scrollWidth: Math.max(docEl.scrollWidth, bodyEl ? bodyEl.scrollWidth : 0),
@@ -383,9 +396,11 @@ async function run() {
     }
 
     console.log("5. Verify public SEO JSON-LD, work detail, blog post, tracked link /r/[token], and inquiry submission...");
-    const profileJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
-    assert.ok(profileJsonLd && profileJsonLd.includes('"ProfilePage"'), "Public page must render ProfilePage JSON-LD");
-    assert.ok(profileJsonLd.includes("Maya Atelier Studio"), "ProfilePage JSON-LD must include creator name");
+    await anonPage.waitForSelector('script[type="application/ld+json"]', { state: "attached", timeout: 25000 });
+    const profileJsonLdRaw = await anonPage.locator('script[type="application/ld+json"]').first().textContent();
+    const profileJsonLd = profileJsonLdRaw ? JSON.parse(profileJsonLdRaw) : null;
+    assert.equal(profileJsonLd?.["@type"], "ProfilePage", "Public page must render ProfilePage JSON-LD");
+    assert.equal(profileJsonLd?.mainEntity?.name, "Maya Atelier Studio", "ProfilePage JSON-LD must include creator name");
 
     const linkHref = await anonPage.locator('#links a:has-text("Studio Field Notes")').getAttribute("href");
     assert.ok(linkHref, "Published link must render an anchor href");
@@ -401,9 +416,10 @@ async function run() {
     const workHref = await anonPage.locator('a[href*="/work/"]').first().getAttribute("href");
     assert.ok(workHref && workHref.includes(`/${handle}/work/`), "Project card must link to detail route");
     await anonPage.goto(`${appUrl}${workHref}`, { waitUntil: "domcontentloaded" });
-    await anonPage.waitForSelector('script[type="application/ld+json"]', { timeout: 25000 });
-    const workJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
-    assert.ok(workJsonLd && workJsonLd.includes('"CreativeWork"'), "Project detail page must emit CreativeWork JSON-LD");
+    await anonPage.waitForSelector('script[type="application/ld+json"]', { state: "attached", timeout: 25000 });
+    const workJsonLdRaw = await anonPage.locator('script[type="application/ld+json"]').first().textContent();
+    const workJsonLd = workJsonLdRaw ? JSON.parse(workJsonLdRaw) : null;
+    assert.equal(workJsonLd?.["@type"], "CreativeWork", "Project detail page must emit CreativeWork JSON-LD");
 
     await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
     await anonPage.waitForSelector('#journal a:has-text("Framing Quiet Architecture")', { timeout: 25000 });
@@ -412,16 +428,24 @@ async function run() {
       anonPage.click('#journal a:has-text("Framing Quiet Architecture")'),
     ]);
     await anonPage.waitForSelector('h2:has-text("Morning Light in Concrete Spaces")', { timeout: 15000 });
-    const blogJsonLd = await anonPage.locator('script[type="application/ld+json"]').textContent();
-    assert.ok(blogJsonLd && blogJsonLd.includes('"BlogPosting"'), "Journal article must emit BlogPosting JSON-LD");
+    await anonPage.waitForSelector('script[type="application/ld+json"]', { state: "attached", timeout: 25000 });
+    const blogJsonLdRaw = await anonPage.locator('script[type="application/ld+json"]').first().textContent();
+    const blogJsonLd = blogJsonLdRaw ? JSON.parse(blogJsonLdRaw) : null;
+    assert.equal(blogJsonLd?.["@type"], "BlogPosting", "Journal article must emit BlogPosting JSON-LD");
 
-    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
-    await anonPage.waitForSelector("#inquiry-name", { timeout: 25000 });
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "load" });
+    await anonPage.waitForSelector('#contact form[data-hydrated="true"]', { timeout: 25000 });
+    await anonPage.waitForSelector("#inquiry-name", { timeout: 15000 });
     await anonPage.fill("#inquiry-name", "Jamie Batch02");
     await anonPage.fill("#inquiry-email", "jamie.b02@client.invalid");
-    const budgetInput = anonPage.locator('#inquiry-budget');
+    const budgetInput = anonPage.locator("#inquiry-budget");
     if (await budgetInput.count()) {
-      await budgetInput.fill("$2,500");
+      const tagName = await budgetInput.evaluate((el) => el.tagName);
+      if (tagName === "SELECT") {
+        await budgetInput.selectOption("$1,000 - $5,000");
+      } else {
+        await budgetInput.fill("$2,500");
+      }
     }
     await anonPage.fill("#inquiry-message", "Commission inquiry for autumn architectural essay.");
     const [contactRes] = await Promise.all([
@@ -434,13 +458,13 @@ async function run() {
     assert.equal(contactRes.status(), 200);
     await anonPage.waitForSelector('text=Message Delivered', { timeout: 15000 });
 
-    console.log("6. Verify Inquiries inbox (accessible buttons, mobile back toggle) & Dashboard Copy link + Analytics...");
-    await page.goto(`${appUrl}/dashboard`, { waitUntil: "networkidle" });
+    console.log("6. Verify Inquiries inbox (mobile back toggle, >500 DB search, pagination) & Dashboard Copy link + Analytics...");
+    await page.goto(`${appUrl}/dashboard`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('button:has-text("Copy link")', { timeout: 15000 });
     await page.waitForSelector(`a[href="/${handle}"]`, { timeout: 15000 });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${appUrl}/dashboard/inquiries`, { waitUntil: "networkidle" });
+    await page.goto(`${appUrl}/dashboard/inquiries`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('button:has-text("New (1)")', { timeout: 15000 });
     const inquiryBtn = page.locator('button:has-text("Jamie Batch02")');
     await inquiryBtn.waitFor({ timeout: 15000 });
@@ -454,25 +478,78 @@ async function run() {
     await page.click('button:has-text("Back to all inquiries")');
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // Verify DB-backed search across email/name/message & clear filter
-    await page.fill('input[aria-label="Search inquiries"]', "jamie.b02@client.invalid");
-    await Promise.all([
+    // Seed >500 newer inquiry records + 1 oldest record to prove DB search finds matches beyond 500
+    const { data: wsRow } = await adminDb
+      .from("workspaces")
+      .select("id")
+      .eq("owner_id", createdUserIds[0])
+      .single();
+    assert.ok(wsRow?.id);
+    const { data: bioRow } = await adminDb
+      .from("bio_profiles")
+      .select("id")
+      .eq("workspace_id", wsRow.id)
+      .single();
+    assert.ok(bioRow?.id);
+
+    const bulkRows = Array.from({ length: 520 }, (_, idx) => ({
+      workspace_id: wsRow.id,
+      bio_profile_id: bioRow.id,
+      sender_name: `Volume Lead ${idx + 1}`,
+      sender_email: `volume${idx + 1}@filler.invalid`,
+      inquiry_type: "General",
+      message: `Routine volume inquiry number ${idx + 1}.`,
+      status: "read",
+      created_at: new Date(Date.now() - (idx + 1) * 1000).toISOString(),
+    }));
+    bulkRows.push({
+      workspace_id: wsRow.id,
+      bio_profile_id: bioRow.id,
+      sender_name: "Ancient Needle Lead",
+      sender_email: "ancient.needle.b02@client.invalid",
+      inquiry_type: "Editorial",
+      message: "Historical archive inquiry placed past 520 rows.",
+      status: "archived",
+      created_at: "2024-01-15T12:00:00.000Z",
+    });
+    const { error: bulkInsertErr } = await adminDb.from("bio_contact_submissions").insert(bulkRows);
+    assert.ifError(bulkInsertErr);
+
+    // Search for oldest archived inquiry beyond row 520 via UI -> API Postgres .or()
+    await page.fill('input[aria-label="Search inquiries"]', "ancient.needle.b02@client.invalid");
+    const [deepSearchRes] = await Promise.all([
       page.waitForResponse(
-        (res) => res.url().includes("/api/bio/inquiries") && res.url().includes("jamie.b02"),
+        (res) => res.url().includes("/api/bio/inquiries") && res.url().includes("ancient.needle.b02"),
         { timeout: 15000 },
       ),
       page.click('button:has-text("Search")'),
     ]);
-    await page.waitForSelector('button:has-text("Jamie Batch02")', { timeout: 15000 });
-    await Promise.all([
-      page.waitForResponse((res) => res.url().includes("/api/bio/inquiries"), { timeout: 15000 }),
+    assert.equal(deepSearchRes.status(), 200);
+    await page.waitForSelector('button:has-text("Ancient Needle Lead")', { timeout: 15000 });
+
+    const [clearSearchRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/inquiries") && !res.url().includes("ancient.needle.b02"),
+        { timeout: 15000 },
+      ),
       page.click('button:has-text("Clear")'),
     ]);
+    assert.equal(clearSearchRes.status(), 200);
+    await page.waitForSelector('button:has-text("Load more inquiries")', { timeout: 15000 });
+    const [loadMoreRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/inquiries") && res.url().includes("offset=25"),
+        { timeout: 15000 },
+      ),
+      page.click('button:has-text("Load more inquiries")'),
+    ]);
+    assert.equal(loadMoreRes.status(), 200);
 
     // Wait briefly for Next.js `after()` analytics inserts to commit, then assert non-zero metrics
     let analyticsOk = false;
     for (let attempt = 0; attempt < 6; attempt++) {
-      await page.goto(`${appUrl}/dashboard/analytics`, { waitUntil: "networkidle" });
+      await page.goto(`${appUrl}/dashboard/analytics`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector('h1:has-text("Analytics")', { timeout: 15000 });
       const bodyText = await page.locator("main").innerText();
       if (
         !bodyText.includes("No visits recorded yet") &&
@@ -485,7 +562,7 @@ async function run() {
     }
     assert.ok(analyticsOk, "Real visitor page views, clicks, and UTC note must reflect on /dashboard/analytics");
 
-    console.log("7. Verify Unpublish removes public route cleanly before test cleanup...");
+    console.log("7. Verify Unpublish revokes public route and Republish restores it cleanly...");
     await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('button:has-text("Unpublish")', { timeout: 25000 });
     page.once("dialog", (dialog) => void dialog.accept());
@@ -500,8 +577,37 @@ async function run() {
     const afterUnpub = await visitorContext.request.get(`${appUrl}/${handle}`);
     assert.equal(afterUnpub.status(), 404);
 
+    // Verify Creator can republish after unpublishing without losing portfolio data
+    await page.waitForSelector('button:has-text("Publish website")', { timeout: 15000 });
+    const [repubAfterUnpubRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
+        { timeout: 25000 },
+      ),
+      page.click('button:has-text("Publish website")'),
+    ]);
+    assert.equal(repubAfterUnpubRes.status(), 200);
+    const afterRepublish = await visitorContext.request.get(`${appUrl}/${handle}`);
+    assert.equal(afterRepublish.status(), 200, "Republishing after unpublish must restore HTTP 200 on public portfolio");
+
+    page.once("dialog", (dialog) => void dialog.accept());
+    const [finalUnpubRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/api/bio/studio/publication") && res.request().method() === "POST",
+        { timeout: 25000 },
+      ),
+      page.click('button:has-text("Unpublish")'),
+    ]);
+    assert.equal(finalUnpubRes.status(), 200);
+
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors: ${runtimeErrors.join(" | ")}`);
     console.log("ALL_BATCH02_PRODUCT_E2E_SCENARIOS_PASSED");
+  } catch (err) {
+    if (screenshotDir) {
+      await creatorContext?.pages()[0]?.screenshot({ path: path.join(screenshotDir, "batch02-failure-creator.png") }).catch(() => {});
+      await visitorContext?.pages()[0]?.screenshot({ path: path.join(screenshotDir, "batch02-failure-visitor.png") }).catch(() => {});
+    }
+    throw err;
   } finally {
     if (uploadedAssetIds.length && creatorContext) {
       for (const id of uploadedAssetIds) {

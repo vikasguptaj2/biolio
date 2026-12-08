@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useState, useSyncExternalStore, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { AlertCircle, CheckCircle2, Mail, Loader2, Sparkles, ShieldCheck } from "lucide-react";
@@ -8,6 +8,8 @@ import { sanitizeNextPath } from "@/lib/creator-navigation";
 import { continuationPath } from "@/lib/creator-auth-flow";
 import { createClient } from "@/lib/supabase/client";
 import { PasswordField } from "@/components/auth/password-field";
+
+const emptySubscribe = () => () => {};
 
 const ERROR_MESSAGES: Record<string, string> = {
   auth_link_failed:
@@ -39,6 +41,7 @@ function mapSignInError(message: string | undefined): string {
 }
 
 function SignInScreen() {
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const searchParams = useSearchParams();
   const nextParam =
     searchParams?.get("next") || searchParams?.get("redirectTo") || "/dashboard";
@@ -223,7 +226,7 @@ function SignInScreen() {
             <div className="border-t border-[#e5dcd1] w-full" />
           </div>
 
-          <form onSubmit={handleEmailSignIn} className="space-y-4">
+          <form method="post" onSubmit={handleEmailSignIn} className="space-y-4">
             <div>
               <label htmlFor="signin-email" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
                 Email Address
@@ -261,7 +264,7 @@ function SignInScreen() {
 
             <button
               type="submit"
-              disabled={emailLoading || googleLoading}
+              disabled={!hydrated || emailLoading || googleLoading}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#f36b3f] py-3 px-5 text-sm font-bold text-white shadow-sm hover:bg-[#e25c30] disabled:opacity-50 transition-all cursor-pointer"
             >
               {emailLoading ? (

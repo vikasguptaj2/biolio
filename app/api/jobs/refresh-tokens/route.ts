@@ -43,7 +43,6 @@ function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
  * Refreshes long-lived tokens expiring within 10 days to maintain continuous automation.
  */
 export async function GET(request: NextRequest) {
-  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   const env = getServerEnv();
 
   if (!verifyCronAuth(request, env.CRON_SECRET)) {
@@ -52,6 +51,7 @@ export async function GET(request: NextRequest) {
       { status: 401, headers: { "Cache-Control": "no-store" } }
     );
   }
+  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
 
   const db = createAdminClient();
   const tenDaysFromNow = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();

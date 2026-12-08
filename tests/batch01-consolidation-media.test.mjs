@@ -362,6 +362,50 @@ test("purgeExpiredUploadIntentsBatch bounds >50 expired intents, protects finali
   assert.equal(retryPass.ok, true);
   assert.equal(retryPass.purgedPendingMediaAssets, 1);
   assert.equal(pendingRow.state, "deleted");
+
+  // Overall deadline stops remaining items gracefully and releases skipped claims
+  const deadlineStore = Array.from({ length: 6 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 201).padStart(12, "0")}`,
+    workspace_id: "ws-deadline",
+    purpose: "gallery",
+    has_media_asset: false,
+    claimed: false,
+  }));
+  let destroyedDuringDeadline = 0;
+  const deadlineRun = await purgeExpiredUploadIntentsBatch(
+    {
+      async claimStaleIntents(_cutoff, limit) {
+        const batch = deadlineStore.filter((r) => !r.claimed).slice(0, limit);
+        for (const row of batch) row.claimed = true;
+        return batch;
+      },
+      buildPublicId(intent) {
+        return `biolio-e2e-test/workspaces/${intent.workspace_id}/${intent.purpose}/asset_${intent.id.replaceAll("-", "")}`;
+      },
+      async destroyProviderAsset() {
+        destroyedDuringDeadline += 1;
+        return { ok: true, result: "ok" };
+      },
+      async deleteProcessedIntents() {
+        return 0;
+      },
+      async releaseFailedIntents(ids) {
+        const idSet = new Set(ids);
+        for (const row of deadlineStore) {
+          if (idSet.has(row.id)) row.claimed = false;
+        }
+      },
+    },
+    "2026-12-05T00:00:00.000Z",
+    MEDIA_PURGE_BATCH_LIMIT,
+    2,
+    Date.now() - 10,
+  );
+  assert.equal(deadlineRun.deadlineExceeded, true);
+  assert.equal(deadlineRun.moreWorkLikely, true);
+  assert.equal(deadlineRun.preservedFailedReservations, 6);
+  assert.equal(destroyedDuringDeadline, 0);
+  assert.equal(deadlineStore.every((row) => row.claimed === false), true);
 });
 
 test("Phase 03 simplification: creator nav focuses on core Bio workflows and admin retains isolated single-admin mode", () => {

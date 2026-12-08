@@ -1,23 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/lib/admin-auth";
 import { adminErrorResponse, adminRpcErrorResponse, readAdminJson } from "@/lib/server/admin/http";
+import { normalizeDatabaseSearchTerm } from "@/lib/search-term";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifySameOrigin } from "@/lib/server/http/guard";
+
+const PAGE_SIZE = 50;
 
 export async function GET(request: NextRequest) {
   try {
     await requireAdminPermission("users.read", { stepUp: false });
-    const term = (request.nextUrl.searchParams.get("q") || "").trim().replace(/[%_]/g, "").slice(0, 100);
+    const rawSearch = (request.nextUrl.searchParams.get("q") || "").trim();
+    const term = normalizeDatabaseSearchTerm(rawSearch);
+    const parsedPage = Number.parseInt(request.nextUrl.searchParams.get("page") || "1", 10);
+    const page = Number.isFinite(parsedPage) ? Math.min(Math.max(parsedPage, 1), 10_000) : 1;
+    const offset = (page - 1) * PAGE_SIZE;
+
+    if (rawSearch && !term) {
+      return NextResponse.json(
+        { users: [], page, hasMore: false },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const adminDb = createAdminClient();
     let query = adminDb
       .from("user_profiles")
       .select("id,email,full_name,account_status,created_at");
-    if (term) query = query.ilike("email", `%${term}%`);
-    const { data: profileRows, error } = await query.order("created_at", { ascending: false }).limit(100);
+    if (term) {
+      const pattern = `"*${term}*"`;
+      query = query.or(`email.ilike.${pattern},full_name.ilike.${pattern}`);
+    }
+    const { data: profileRows, error } = await query
+      .order("created_at", { ascending: false })
+      .range(offset, offset + PAGE_SIZE);
     if (error) throw new Error("User records are unavailable.");
-    const rows = profileRows || [];
+    const allRows = profileRows || [];
+    const hasMore = allRows.length > PAGE_SIZE;
+    const rows = allRows.slice(0, PAGE_SIZE);
     const ids = rows.map((row) => row.id);
-    if (!ids.length) return NextResponse.json({ users: [] }, { headers: { "Cache-Control": "no-store" } });
+    if (!ids.length) {
+      return NextResponse.json(
+        { users: [], page, hasMore: false },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     const [roleResult, workspaceResult] = await Promise.all([
       adminDb.from("admin_user_roles").select("user_id,is_active,revoked_at").in("user_id", ids),
@@ -43,7 +70,7 @@ export async function GET(request: NextRequest) {
       createdAt: row.created_at,
       isAdmin: adminIds.has(row.id),
       workspaces: workspacesByOwner.get(row.id) || [],
-    })) }, { headers: { "Cache-Control": "no-store" } });
+    })), page, hasMore }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return adminErrorResponse(error);
   }

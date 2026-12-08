@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useState, useSyncExternalStore, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { resolveBioTemplate } from "@/lib/design-tokens";
@@ -23,6 +23,8 @@ import {
   Loader2,
 } from "lucide-react";
 
+const emptySubscribe = () => () => {};
+
 function mapSignUpError(message: string | undefined): string {
   const normalized = (message || "").toLowerCase();
   if (normalized.includes("rate limit") || normalized.includes("too many")) {
@@ -35,6 +37,7 @@ function mapSignUpError(message: string | undefined): string {
 }
 
 function SignUpScreen() {
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const searchParams = useSearchParams();
   const desiredHandle = (searchParams?.get("handle") || "")
     .toLowerCase()
@@ -245,7 +248,7 @@ function SignUpScreen() {
           </div>
         )}
 
-        <form onSubmit={handleContinueWithGoogle} className="space-y-3">
+        <form method="post" onSubmit={handleContinueWithGoogle} className="space-y-3">
           <div>
             <label htmlFor="signup-handle" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
               Desired Handle (Optional)
@@ -291,7 +294,7 @@ function SignUpScreen() {
 
           <button
             type="submit"
-            disabled={googleLoading || emailLoading}
+            disabled={!hydrated || googleLoading || emailLoading}
             className="w-full inline-flex items-center justify-center gap-3 rounded-2xl bg-[#211b29] py-3.5 px-5 text-sm font-extrabold text-white shadow-md hover:bg-[#3a3040] disabled:opacity-50 transition-all cursor-pointer"
           >
             <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
@@ -312,7 +315,7 @@ function SignUpScreen() {
           <div className="border-t border-[#e5dcd1] w-full" />
         </div>
 
-        <form onSubmit={handleEmailSignUp} className="space-y-3.5">
+        <form method="post" onSubmit={handleEmailSignUp} className="space-y-3.5">
           <div>
             <label htmlFor="signup-full-name" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1">
               Full Name
@@ -370,7 +373,7 @@ function SignUpScreen() {
 
           <button
             type="submit"
-            disabled={emailLoading || googleLoading}
+            disabled={!hydrated || emailLoading || googleLoading}
             className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#f36b3f] py-3 px-5 text-sm font-bold text-white shadow-sm hover:bg-[#e25c30] disabled:opacity-50 transition-all cursor-pointer"
           >
             {emailLoading ? (

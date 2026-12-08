@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { normalizeDatabaseSearchTerm } from "@/lib/search-term";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdminPagePermission } from "@/lib/admin-auth";
 import { WorkspaceStatusControl } from "@/components/admin/admin-controls";
@@ -6,15 +7,42 @@ import { ExternalLink, Globe2, UserRound, Users } from "lucide-react";
 
 export const instant = false;
 
-export default async function AdminWorkspacesPage() {
+const PAGE_SIZE = 50;
+
+export default async function AdminWorkspacesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string; page?: string }>;
+}) {
   const actor = await requireAdminPagePermission("workspaces.read");
+  const sp = await searchParams;
+  const rawSearch = (sp.q || "").trim();
+  const search = normalizeDatabaseSearchTerm(rawSearch);
+  const parsedPage = Number.parseInt(sp.page || "1", 10);
+  const page = Number.isFinite(parsedPage) ? Math.min(Math.max(parsedPage, 1), 10_000) : 1;
+  const offset = (page - 1) * PAGE_SIZE;
+
   const adminDb = createAdminClient();
-  const { data, error } = await adminDb
-    .from("workspaces")
-    .select("id,owner_id,name,slug,status,created_at")
-    .order("created_at", { ascending: false })
-    .limit(100);
-  const workspaces = data || [];
+  let workspaces: Array<{ id: string; owner_id: string; name: string; slug: string; status: string; created_at: string }> = [];
+  let error: unknown = null;
+  let hasMore = false;
+
+  if (!rawSearch || search) {
+    let wsQuery = adminDb
+      .from("workspaces")
+      .select("id,owner_id,name,slug,status,created_at");
+    if (search) {
+      const pattern = `"*${search}*"`;
+      wsQuery = wsQuery.or(`slug.ilike.${pattern},name.ilike.${pattern}`);
+    }
+    const res = await wsQuery
+      .order("created_at", { ascending: false })
+      .range(offset, offset + PAGE_SIZE);
+    error = res.error;
+    const rows = res.data || [];
+    hasMore = rows.length > PAGE_SIZE;
+    workspaces = rows.slice(0, PAGE_SIZE);
+  }
   const ownerIds = [...new Set(workspaces.map((workspace) => workspace.owner_id))];
   const workspaceIds = workspaces.map((workspace) => workspace.id);
 
@@ -51,6 +79,13 @@ export default async function AdminWorkspacesPage() {
 
       {error || relatedDataError ? <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">Some workspace records could not be loaded. Review the database connection before taking action.</div> : null}
 
+      <form action="/admin/workspaces" method="GET" className="flex flex-col gap-2 rounded-lg border border-[#e5dcd1] bg-[#fffdf8] p-4 shadow-[0_8px_28px_rgba(33,27,41,0.055)] sm:flex-row">
+        <label className="sr-only" htmlFor="admin-workspace-search">Search workspaces by handle or name</label>
+        <input id="admin-workspace-search" name="q" defaultValue={rawSearch} placeholder="Search by handle slug or workspace name" maxLength={100} className="min-w-0 flex-1 rounded-lg border border-[#ded5ca] bg-white px-3 py-2 text-xs outline-none focus:border-[#f36b3f]" />
+        <button type="submit" className="rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white">Search workspaces</button>
+        {rawSearch ? <Link href="/admin/workspaces" className="inline-flex items-center justify-center rounded-lg border border-[#ded5ca] bg-white px-3 py-2 text-xs font-bold text-[#514754]">Clear</Link> : null}
+      </form>
+
       <div className="overflow-hidden rounded-lg border border-[#e5dcd1] bg-[#fffdf8] shadow-[0_8px_28px_rgba(33,27,41,0.055)]">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
@@ -71,7 +106,15 @@ export default async function AdminWorkspacesPage() {
             </tbody>
           </table>
         </div>
-        <div className="border-t border-[#eee8e0] px-4 py-3 text-[10px] text-[#7c727e]">Showing at most 100 recently created workspaces.</div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eee8e0] px-4 py-3 text-[10px] text-[#7c727e]">
+          <span>Page {page} &middot; Showing {workspaces.length} workspaces.</span>
+          {(page > 1 || hasMore) ? (
+            <div className="flex items-center gap-2">
+              {page > 1 ? <Link href={`/admin/workspaces?page=${page - 1}${rawSearch ? `&q=${encodeURIComponent(rawSearch)}` : ""}`} className="rounded border border-[#ded5ca] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29]">Previous</Link> : null}
+              {hasMore ? <Link href={`/admin/workspaces?page=${page + 1}${rawSearch ? `&q=${encodeURIComponent(rawSearch)}` : ""}`} className="rounded border border-[#ded5ca] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29]">Next</Link> : null}
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

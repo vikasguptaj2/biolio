@@ -44,3 +44,6 @@ next-env.d.ts
 # local supabase cli state
 /supabase/.branches/
 /supabase/.temp/
+
+# local release verification logs and screenshots
+/.verify-artifacts/

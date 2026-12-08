@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
 const PRODUCTION_PROJECT_REF = "ainjrwbmsndsypbblqqo";
+const FORBIDDEN_REMOTE_PROJECT_REFS = [
+  "ainjrwbmsndsypbblqqo",
+  "gwemtoyfzhzbkolfggpf",
+  "uvqmqruezufgbinzpvgd",
+];
 
 function decodeJwtPayload(token) {
   if (typeof token !== "string") return null;
@@ -61,16 +66,26 @@ export function assertLocalSupabaseEnv(options = {}) {
   }
   if (
     supabaseUrl.toLowerCase().includes("supabase.co") ||
-    supabaseUrl.toLowerCase().includes(PRODUCTION_PROJECT_REF)
+    FORBIDDEN_REMOTE_PROJECT_REFS.some((ref) => supabaseUrl.toLowerCase().includes(ref))
   ) {
-    throw new Error(`SAFETY_ABORT: Hosted production Supabase URL detected ("${supabaseUrl}").`);
+    throw new Error(`SAFETY_ABORT: Hosted Supabase URL detected ("${supabaseUrl}").`);
+  }
+
+  for (const refKey of ["SUPABASE_PROJECT_ID", "SUPABASE_PROJECT_REF"]) {
+    const rawRef = (env[refKey] || "").trim().toLowerCase();
+    if (rawRef) {
+      throw new Error(`SAFETY_ABORT: ${refKey}="${rawRef}" is set during local-only test execution.`);
+    }
   }
 
   for (const keyName of ["SUPABASE_DB_URL", "DATABASE_URL"]) {
     const dbUrl = (env[keyName] || "").trim();
     if (!dbUrl) continue;
-    if (dbUrl.toLowerCase().includes(PRODUCTION_PROJECT_REF) || dbUrl.toLowerCase().includes("supabase.co")) {
-      throw new Error(`SAFETY_ABORT: ${keyName} points to hosted production database.`);
+    if (
+      FORBIDDEN_REMOTE_PROJECT_REFS.some((ref) => dbUrl.toLowerCase().includes(ref)) ||
+      dbUrl.toLowerCase().includes("supabase.co")
+    ) {
+      throw new Error(`SAFETY_ABORT: ${keyName} points to a hosted Supabase database.`);
     }
     let parsedDb;
     try {
@@ -95,14 +110,18 @@ export function assertLocalSupabaseEnv(options = {}) {
     ["SUPABASE_SERVICE_ROLE_KEY", serviceKey],
   ]) {
     if (!token) continue;
-    if (token.toLowerCase().includes(PRODUCTION_PROJECT_REF)) {
-      throw new Error(`SAFETY_ABORT: ${label} references hosted production project ${PRODUCTION_PROJECT_REF}.`);
+    if (FORBIDDEN_REMOTE_PROJECT_REFS.some((ref) => token.toLowerCase().includes(ref))) {
+      throw new Error(`SAFETY_ABORT: ${label} references a hosted Supabase project.`);
     }
     const claims = decodeJwtPayload(token);
     if (claims) {
       const ref = typeof claims.ref === "string" ? claims.ref : "";
       const iss = typeof claims.iss === "string" ? claims.iss : "";
-      if (ref === PRODUCTION_PROJECT_REF || iss.includes("supabase.co") || iss.includes(PRODUCTION_PROJECT_REF)) {
+      if (
+        FORBIDDEN_REMOTE_PROJECT_REFS.includes(ref) ||
+        iss.includes("supabase.co") ||
+        FORBIDDEN_REMOTE_PROJECT_REFS.some((bad) => iss.includes(bad))
+      ) {
         throw new Error(`SAFETY_ABORT: ${label} JWT belongs to hosted Supabase project ("${ref || iss}").`);
       }
     }
