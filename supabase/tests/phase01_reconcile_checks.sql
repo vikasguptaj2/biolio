@@ -424,6 +424,38 @@ BEGIN
   IF v_health IS NULL THEN
     RAISE EXCEPTION 'admin_get_health_snapshot returned NULL';
   END IF;
+
+  -- Admin permissions: active super_admin must hold all console & RPC permissions
+  PERFORM 1
+    FROM (
+      VALUES
+        ('admin.dashboard.read'),
+        ('workspaces.read'),
+        ('workspaces.suspend'),
+        ('users.read'),
+        ('users.suspend'),
+        ('users.reactivate'),
+        ('bio.moderate'),
+        ('flags.manage'),
+        ('settings.manage'),
+        ('system.health.read'),
+        ('queues.read'),
+        ('webhooks.read'),
+        ('audit.read'),
+        ('billing.read'),
+        ('billing.refund'),
+        ('promotions.manage'),
+        ('admin_team.manage')
+    ) AS req(perm_id)
+   WHERE NOT EXISTS (
+     SELECT 1
+       FROM public.admin_role_permissions arp
+      WHERE arp.role_id = 'super_admin'
+        AND arp.permission_id = req.perm_id
+   );
+  IF FOUND THEN
+    RAISE EXCEPTION 'super_admin role is missing one or more required Admin Console permissions';
+  END IF;
 END
 $functional$;
 

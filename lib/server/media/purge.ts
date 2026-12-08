@@ -59,7 +59,7 @@ export interface PendingDeleteAssetRecord {
 export interface ExpiredUploadPurgeDeps {
   claimStaleIntents(cutoffIso: string, batchLimit: number): Promise<StaleUploadIntentRecord[]>;
   buildPublicId(intent: StaleUploadIntentRecord): string;
-  destroyProviderAsset(publicId: string): Promise<CloudinaryDestroyResult>;
+  destroyProviderAsset(publicId: string, deadlineMs?: number): Promise<CloudinaryDestroyResult>;
   deleteProcessedIntents(intentIds: string[]): Promise<number>;
   releaseFailedIntents(intentIds: string[]): Promise<void>;
 }
@@ -113,9 +113,12 @@ export async function purgeExpiredUploadIntentsBatch(
       }
 
       const publicId = deps.buildPublicId(intent);
-      const destroyRes = await deps.destroyProviderAsset(publicId);
+      const destroyRes = await deps.destroyProviderAsset(publicId, deadlineMs);
       if (destroyRes.ok) {
         return { intentId: intent.id, status: "processed", destroyedAbandoned: true };
+      }
+      if (destroyRes.reason === "DEADLINE_EXCEEDED") {
+        return { intentId: intent.id, status: "deadline_skipped" };
       }
 
       return {
@@ -189,7 +192,7 @@ export async function purgeExpiredUploadIntentsBatch(
 
 export interface PendingDeleteRetryDeps {
   listPendingDeleteAssets(batchLimit: number): Promise<PendingDeleteAssetRecord[]>;
-  destroyProviderAsset(publicId: string): Promise<CloudinaryDestroyResult>;
+  destroyProviderAsset(publicId: string, deadlineMs?: number): Promise<CloudinaryDestroyResult>;
   markAssetDeleted(workspaceId: string, assetId: string): Promise<boolean>;
 }
 
@@ -232,8 +235,11 @@ export async function retryPendingDeleteMediaAssetsBatch(
     pendingAssets,
     concurrency,
     async (pending): Promise<PendingDeleteRetryOutcome> => {
-      const destroyRes = await deps.destroyProviderAsset(pending.cloudinary_public_id);
+      const destroyRes = await deps.destroyProviderAsset(pending.cloudinary_public_id, deadlineMs);
       if (!destroyRes.ok) {
+        if (destroyRes.reason === "DEADLINE_EXCEEDED") {
+          return { status: "deadline_skipped" };
+        }
         return {
           status: "failed",
           dbError: false,

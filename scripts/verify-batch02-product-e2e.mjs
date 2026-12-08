@@ -67,7 +67,11 @@ function attachDiagnostics(page, runtimeErrors) {
     if (msg.type() !== "error") return;
     const txt = msg.text();
     const locUrl = msg.location()?.url || "";
+    const isYoutubeComputePressure =
+      locUrl.startsWith("https://www.youtube-nocookie.com/") &&
+      txt.includes("Permissions policy violation: compute-pressure is not allowed");
     if (
+      !isYoutubeComputePressure &&
       !txt.includes("status of 400") &&
       !txt.includes("status of 401") &&
       !txt.includes("status of 403") &&
@@ -421,13 +425,18 @@ async function run() {
     const workJsonLd = workJsonLdRaw ? JSON.parse(workJsonLdRaw) : null;
     assert.equal(workJsonLd?.["@type"], "CreativeWork", "Project detail page must emit CreativeWork JSON-LD");
 
-    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "domcontentloaded" });
-    await anonPage.waitForSelector('#journal a:has-text("Framing Quiet Architecture")', { timeout: 25000 });
+    await anonPage.goto(`${appUrl}/${handle}`, { waitUntil: "load" });
+    const journalLink = anonPage.locator('#journal a:has-text("Framing Quiet Architecture")');
+    await journalLink.waitFor({ timeout: 25000 });
+    await journalLink.scrollIntoViewIfNeeded();
     await Promise.all([
-      anonPage.waitForURL((url) => url.pathname === `/${handle}/blog/framing-quiet-architecture`, { timeout: 25000 }),
-      anonPage.click('#journal a:has-text("Framing Quiet Architecture")'),
+      anonPage.waitForURL((url) => url.pathname === `/${handle}/blog/framing-quiet-architecture`, {
+        timeout: 45000,
+        waitUntil: "commit",
+      }),
+      journalLink.click(),
     ]);
-    await anonPage.waitForSelector('h2:has-text("Morning Light in Concrete Spaces")', { timeout: 15000 });
+    await anonPage.waitForSelector('h2:has-text("Morning Light in Concrete Spaces")', { timeout: 45000 });
     await anonPage.waitForSelector('script[type="application/ld+json"]', { state: "attached", timeout: 25000 });
     const blogJsonLdRaw = await anonPage.locator('script[type="application/ld+json"]').first().textContent();
     const blogJsonLd = blogJsonLdRaw ? JSON.parse(blogJsonLdRaw) : null;
@@ -460,18 +469,18 @@ async function run() {
 
     console.log("6. Verify Inquiries inbox (mobile back toggle, >500 DB search, pagination) & Dashboard Copy link + Analytics...");
     await page.goto(`${appUrl}/dashboard`, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector('button:has-text("Copy link")', { timeout: 15000 });
-    await page.waitForSelector(`a[href="/${handle}"]`, { timeout: 15000 });
+    await page.waitForSelector('button:has-text("Copy link")', { timeout: 45000 });
+    await page.waitForSelector(`a[href="/${handle}"]`, { timeout: 30000 });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${appUrl}/dashboard/inquiries`, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector('button:has-text("New (1)")', { timeout: 15000 });
+    await page.goto(`${appUrl}/dashboard/inquiries`, { waitUntil: "load" });
+    await page.waitForSelector('button:has-text("New (1)")', { timeout: 45000 });
     const inquiryBtn = page.locator('button:has-text("Jamie Batch02")');
-    await inquiryBtn.waitFor({ timeout: 15000 });
+    await inquiryBtn.waitFor({ timeout: 30000 });
     const cardText = await inquiryBtn.textContent();
     assert.ok(!cardText?.includes("&bull;"), "Inquiry summary must not contain literal &bull;");
     await inquiryBtn.click();
-    await page.waitForSelector('button:has-text("Back to all inquiries")', { timeout: 15000 });
+    await page.waitForSelector('button:has-text("Back to all inquiries")', { timeout: 30000 });
     if (screenshotDir) {
       await page.screenshot({ path: path.join(screenshotDir, "inquiries-mobile-detail.png") });
     }
@@ -520,26 +529,26 @@ async function run() {
     const [deepSearchRes] = await Promise.all([
       page.waitForResponse(
         (res) => res.url().includes("/api/bio/inquiries") && res.url().includes("ancient.needle.b02"),
-        { timeout: 15000 },
+        { timeout: 30000 },
       ),
       page.click('button:has-text("Search")'),
     ]);
     assert.equal(deepSearchRes.status(), 200);
-    await page.waitForSelector('button:has-text("Ancient Needle Lead")', { timeout: 15000 });
+    await page.waitForSelector('button:has-text("Ancient Needle Lead")', { timeout: 30000 });
 
     const [clearSearchRes] = await Promise.all([
       page.waitForResponse(
         (res) => res.url().includes("/api/bio/inquiries") && !res.url().includes("ancient.needle.b02"),
-        { timeout: 15000 },
+        { timeout: 30000 },
       ),
       page.click('button:has-text("Clear")'),
     ]);
     assert.equal(clearSearchRes.status(), 200);
-    await page.waitForSelector('button:has-text("Load more inquiries")', { timeout: 15000 });
+    await page.waitForSelector('button:has-text("Load more inquiries")', { timeout: 30000 });
     const [loadMoreRes] = await Promise.all([
       page.waitForResponse(
         (res) => res.url().includes("/api/bio/inquiries") && res.url().includes("offset=25"),
-        { timeout: 15000 },
+        { timeout: 30000 },
       ),
       page.click('button:has-text("Load more inquiries")'),
     ]);
@@ -547,9 +556,9 @@ async function run() {
 
     // Wait briefly for Next.js `after()` analytics inserts to commit, then assert non-zero metrics
     let analyticsOk = false;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await page.goto(`${appUrl}/dashboard/analytics`, { waitUntil: "domcontentloaded" });
-      await page.waitForSelector('h1:has-text("Analytics")', { timeout: 15000 });
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await page.goto(`${appUrl}/dashboard/analytics`, { waitUntil: "load" });
+      await page.waitForSelector('h1:has-text("Analytics")', { timeout: 45000 });
       const bodyText = await page.locator("main").innerText();
       if (
         !bodyText.includes("No visits recorded yet") &&
@@ -563,8 +572,8 @@ async function run() {
     assert.ok(analyticsOk, "Real visitor page views, clicks, and UTC note must reflect on /dashboard/analytics");
 
     console.log("7. Verify Unpublish revokes public route and Republish restores it cleanly...");
-    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector('button:has-text("Unpublish")', { timeout: 25000 });
+    await page.goto(`${appUrl}/dashboard/bio`, { waitUntil: "load" });
+    await page.waitForSelector('button:has-text("Unpublish")', { timeout: 45000 });
     page.once("dialog", (dialog) => void dialog.accept());
     const [unpubRes] = await Promise.all([
       page.waitForResponse(

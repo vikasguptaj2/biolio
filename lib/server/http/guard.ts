@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { NextRequest, NextResponse } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
@@ -159,17 +160,26 @@ export function verifySameOrigin(request: NextRequest): void {
   );
 }
 
+async function fetchCreatorAuthUser(supabase: Awaited<ReturnType<typeof createClient>>) {
+  const firstAttempt = await supabase.auth.getUser();
+  if (!firstAttempt.error || !authTemporarilyUnavailable(firstAttempt.error)) {
+    return firstAttempt;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  return supabase.auth.getUser();
+}
+
 /**
  * Resolves the verified Supabase Auth identity, `user_profiles`, admin-separation
  * check, `workspace_members` (with explicit non-active check & multi-workspace
  * ambiguity detection), and workspace record into an 8-state contract.
  */
-export async function resolveCreatorSessionContext(): Promise<CreatorSessionContext> {
+async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionContext> {
   const supabase = await createClient();
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await fetchCreatorAuthUser(supabase);
 
   const authUnavailable = authTemporarilyUnavailable(authError);
   if (authUnavailable || authError || !user) {
@@ -396,6 +406,12 @@ export async function resolveCreatorSessionContext(): Promise<CreatorSessionCont
   };
 }
 
+export const getCachedCreatorSessionContext = cache(resolveCreatorSessionContextUncached);
+
+export async function resolveCreatorSessionContext(): Promise<CreatorSessionContext> {
+  return resolveCreatorSessionContextUncached();
+}
+
 function throwInconsistentAccessError(reason: string | null): never {
   if (reason === "WORKSPACE_AMBIGUOUS") {
     throw new RouteAccessError(
@@ -430,7 +446,7 @@ function throwInconsistentAccessError(reason: string | null): never {
  * workspace-provisioned) for account security routes like password change and session revocation.
  */
 export async function requireAuthenticatedCreator(): Promise<AuthenticatedCreatorContext> {
-  const ctx = await resolveCreatorSessionContext();
+  const ctx = await getCachedCreatorSessionContext();
 
   if (ctx.authState === "service_unavailable") {
     throw new RouteAccessError(
@@ -476,7 +492,7 @@ export async function requireWorkspaceAccess(options?: {
   minRole?: WorkspaceMemberRole;
   module?: "bio" | "instagram_automation" | "none";
 }): Promise<WorkspaceAccessContext> {
-  const ctx = await resolveCreatorSessionContext();
+  const ctx = await getCachedCreatorSessionContext();
 
   if (ctx.authState === "service_unavailable") {
     throw new RouteAccessError(

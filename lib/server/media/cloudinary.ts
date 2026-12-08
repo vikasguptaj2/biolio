@@ -90,6 +90,7 @@ export async function destroyCloudinaryAuthenticatedAsset(
     nowSeconds?: number;
     maxAttempts?: number;
     retryDelayMs?: number;
+    deadlineMs?: number;
   } = {},
 ): Promise<CloudinaryDestroyResult> {
   const config = getCloudinaryConfig(options.env);
@@ -127,6 +128,17 @@ export async function destroyCloudinaryAuthenticatedAsset(
   let lastFailure: CloudinaryDestroyResult = { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const perAttemptTimeoutMs = options.timeoutMs ?? 8_000;
+    const remainingBeforeAttemptMs =
+      options.deadlineMs !== undefined ? options.deadlineMs - Date.now() : undefined;
+    if (remainingBeforeAttemptMs !== undefined && remainingBeforeAttemptMs <= 0) {
+      return { ok: false, reason: "DEADLINE_EXCEEDED" };
+    }
+    const effectiveTimeoutMs =
+      remainingBeforeAttemptMs !== undefined
+        ? Math.max(1, Math.min(perAttemptTimeoutMs, remainingBeforeAttemptMs))
+        : perAttemptTimeoutMs;
+
     try {
       const response = await fetchImpl(
         `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/destroy`,
@@ -135,7 +147,7 @@ export async function destroyCloudinaryAuthenticatedAsset(
           headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
           body: form.toString(),
           cache: "no-store",
-          signal: AbortSignal.timeout(options.timeoutMs ?? 8_000),
+          signal: AbortSignal.timeout(effectiveTimeoutMs),
         },
       );
       const payload = await response.json().catch(() => null) as { result?: unknown } | null;
@@ -157,7 +169,18 @@ export async function destroyCloudinaryAuthenticatedAsset(
         }
         return lastFailure;
       }
-    } catch {
+    } catch (error) {
+      const abortedByDeadline =
+        options.deadlineMs !== undefined &&
+        (Date.now() >= options.deadlineMs - 5 ||
+          (remainingBeforeAttemptMs !== undefined &&
+            remainingBeforeAttemptMs <= perAttemptTimeoutMs &&
+            error instanceof Error &&
+            (error.name === "TimeoutError" || error.name === "AbortError")));
+      if (abortedByDeadline) {
+        return { ok: false, reason: "DEADLINE_EXCEEDED" };
+      }
+
       lastFailure = { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
       if (attempt >= maxAttempts) {
         if (!options.fetchImpl) {
@@ -167,8 +190,17 @@ export async function destroyCloudinaryAuthenticatedAsset(
       }
     }
 
-    if (baseDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt));
+    if (attempt < maxAttempts) {
+      const delayMs = baseDelayMs * attempt;
+      if (options.deadlineMs !== undefined) {
+        const remainingAfterFailureMs = options.deadlineMs - Date.now();
+        if (remainingAfterFailureMs <= 0 || remainingAfterFailureMs <= delayMs) {
+          return { ok: false, reason: "DEADLINE_EXCEEDED" };
+        }
+      }
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
   }
 

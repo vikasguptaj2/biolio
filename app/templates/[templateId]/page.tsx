@@ -26,6 +26,8 @@ const demos = {
   },
 } satisfies Record<BioTemplateId, Record<string, string>>;
 
+export const instant = false;
+
 type PreviewProps = { params: Promise<{ templateId: string }> };
 
 export function generateStaticParams() {

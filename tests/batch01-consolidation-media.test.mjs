@@ -408,6 +408,125 @@ test("purgeExpiredUploadIntentsBatch bounds >50 expired intents, protects finali
   assert.equal(deadlineStore.every((row) => row.claimed === false), true);
 });
 
+test("destroyCloudinaryAuthenticatedAsset aborts retries cleanly on deadlineMs and purge treats DEADLINE_EXCEEDED as budgetExceeded", async () => {
+  const validEnv = {
+    CLOUDINARY_CLOUD_NAME: "cloud-test",
+    CLOUDINARY_API_KEY: "key-test",
+    CLOUDINARY_API_SECRET: "secret-test",
+  };
+
+  // Already-expired deadline exits immediately without invoking fetch
+  let expiredCalls = 0;
+  const alreadyExpired = await destroyCloudinaryAuthenticatedAsset("biolio/workspaces/w/expired", {
+    env: validEnv,
+    deadlineMs: Date.now() - 25,
+    fetchImpl: async () => {
+      expiredCalls += 1;
+      return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
+    },
+  });
+  assert.deepEqual(alreadyExpired, { ok: false, reason: "DEADLINE_EXCEEDED" });
+  assert.equal(expiredCalls, 0);
+
+  // Transient 503 with insufficient budget for retry backoff stops immediately instead of sleeping
+  const startMs = Date.now();
+  let retryCalls = 0;
+  const skippedSleep = await destroyCloudinaryAuthenticatedAsset("biolio/workspaces/w/no-sleep", {
+    env: validEnv,
+    maxAttempts: 4,
+    retryDelayMs: 500,
+    deadlineMs: startMs + 150,
+    fetchImpl: async () => {
+      retryCalls += 1;
+      return new Response(JSON.stringify({ error: { message: "transient" } }), { status: 503 });
+    },
+  });
+  assert.deepEqual(skippedSleep, { ok: false, reason: "DEADLINE_EXCEEDED" });
+  assert.equal(retryCalls, 1);
+  assert.ok(Date.now() - startMs < 400, "Must abort retry loop promptly before backoff sleep exceeds deadlineMs");
+
+  // Clean 65-intent multi-pass bounded batch: pass 1 deletes 50, pass 2 deletes remaining 15
+  const store65 = Array.from({ length: 65 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 501).padStart(12, "0")}`,
+    workspace_id: "ws-65",
+    purpose: "gallery",
+    has_media_asset: false,
+    claimed: false,
+  }));
+  const deps65 = {
+    async claimStaleIntents(_cutoff, limit) {
+      const batch = store65.filter((r) => !r.claimed).slice(0, limit);
+      for (const item of batch) item.claimed = true;
+      return batch;
+    },
+    buildPublicId(intent) {
+      return `biolio-e2e-test/workspaces/${intent.workspace_id}/${intent.purpose}/asset_${intent.id.replaceAll("-", "")}`;
+    },
+    async destroyProviderAsset() {
+      return { ok: true, result: "ok" };
+    },
+    async deleteProcessedIntents(ids) {
+      const idSet = new Set(ids);
+      let removed = 0;
+      for (let i = store65.length - 1; i >= 0; i--) {
+        if (idSet.has(store65[i].id)) {
+          store65.splice(i, 1);
+          removed++;
+        }
+      }
+      return removed;
+    },
+    async releaseFailedIntents(ids) {
+      const idSet = new Set(ids);
+      for (const row of store65) {
+        if (idSet.has(row.id)) row.claimed = false;
+      }
+    },
+  };
+  const cleanPass1 = await purgeExpiredUploadIntentsBatch(deps65, "2026-12-08T00:00:00.000Z", MEDIA_PURGE_BATCH_LIMIT);
+  assert.equal(cleanPass1.ok, true);
+  assert.equal(cleanPass1.deletedIntentReservations, 50);
+  assert.equal(cleanPass1.moreWorkLikely, true);
+  assert.equal(store65.length, 15);
+  const cleanPass2 = await purgeExpiredUploadIntentsBatch(deps65, "2026-12-08T00:00:00.000Z", MEDIA_PURGE_BATCH_LIMIT);
+  assert.equal(cleanPass2.ok, true);
+  assert.equal(cleanPass2.deletedIntentReservations, 15);
+  assert.equal(cleanPass2.moreWorkLikely, false);
+  assert.equal(store65.length, 0);
+
+  // In-flight DEADLINE_EXCEEDED from destroyProviderAsset releases claims cleanly without flagging provider error
+  const inFlightStore = [
+    { id: "00000000-0000-4000-8000-000000000901", workspace_id: "ws-inf", purpose: "gallery", has_media_asset: false, claimed: false },
+  ];
+  const inFlightRes = await purgeExpiredUploadIntentsBatch(
+    {
+      async claimStaleIntents() {
+        inFlightStore[0].claimed = true;
+        return [{ ...inFlightStore[0] }];
+      },
+      buildPublicId: () => "biolio-e2e-test/workspaces/ws-inf/gallery/asset_1",
+      async destroyProviderAsset() {
+        return { ok: false, reason: "DEADLINE_EXCEEDED" };
+      },
+      async deleteProcessedIntents() {
+        return 0;
+      },
+      async releaseFailedIntents() {
+        inFlightStore[0].claimed = false;
+      },
+    },
+    "2026-12-08T00:00:00.000Z",
+    MEDIA_PURGE_BATCH_LIMIT,
+    1,
+    Date.now() + 5_000,
+  );
+  assert.equal(inFlightRes.ok, true);
+  assert.equal(inFlightRes.deadlineExceeded, true);
+  assert.equal(inFlightRes.moreWorkLikely, true);
+  assert.deepEqual(inFlightRes.providerFailureReasons, []);
+  assert.equal(inFlightStore[0].claimed, false);
+});
+
 test("Phase 03 simplification: creator nav focuses on core Bio workflows and admin retains isolated single-admin mode", () => {
   const dashboardLayout = read("app/dashboard/layout.tsx");
   assert.doesNotMatch(dashboardLayout, /href:\s*"\/dashboard\/billing"/, "Primary creator sidebar must not promote deferred billing");

@@ -141,8 +141,8 @@ export async function GET(request: NextRequest) {
       buildPublicId(intent) {
         return cloudinaryAssetPublicId(intent.workspace_id, intent.purpose, intent.id);
       },
-      destroyProviderAsset(publicId) {
-        return destroyCloudinaryAuthenticatedAsset(publicId);
+      destroyProviderAsset(publicId, deadlineMs) {
+        return destroyCloudinaryAuthenticatedAsset(publicId, { deadlineMs });
       },
       async deleteProcessedIntents(intentIds) {
         const { count, error } = await db
@@ -188,8 +188,8 @@ export async function GET(request: NextRequest) {
           }
           return data || [];
         },
-        destroyProviderAsset(publicId) {
-          return destroyCloudinaryAuthenticatedAsset(publicId);
+        destroyProviderAsset(publicId, deadlineMs) {
+          return destroyCloudinaryAuthenticatedAsset(publicId, { deadlineMs });
         },
         async markAssetDeleted(wsId, assetId) {
           const { data, error } = await db.rpc("complete_media_asset_retirement", {

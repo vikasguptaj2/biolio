@@ -1,7 +1,6 @@
 import "server-only";
-import { cache } from "react";
 import {
-  resolveCreatorSessionContext,
+  getCachedCreatorSessionContext,
   type CreatorSessionContext,
   type SessionMembershipRow,
   type SessionProfileRow,
@@ -22,6 +21,4 @@ export type {
  * Request-memoized authoritative creator session context for Server Components
  * and Route Handlers.
  */
-export const getSessionContext = cache(async function getSessionContext() {
-  return resolveCreatorSessionContext();
-});
+export const getSessionContext = getCachedCreatorSessionContext;

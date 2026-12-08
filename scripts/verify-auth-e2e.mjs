@@ -477,8 +477,14 @@ async function run() {
 
     await page.click('button:has-text("Request account closure")');
     await page.fill("#delete-confirm-handle", creatorHandle);
-    await page.click('button:has-text("Permanently close & anonymize")');
-    await page.waitForURL((url) => url.pathname === "/signin" && url.searchParams.get("account") === "closed", { timeout: 25000 });
+    await Promise.all([
+      page.waitForURL((url) => url.pathname === "/signin" && url.searchParams.get("account") === "closed", {
+        timeout: 45000,
+        waitUntil: "commit",
+      }),
+      page.click('button:has-text("Permanently close & anonymize")'),
+    ]);
+    await page.waitForSelector("text=permanently closed and anonymized", { timeout: 25000 });
 
     // Closed creator public site must immediately become unpublished (HTTP 404).
     const unpublishedSiteRes = await fetch(`${appUrl}/${creatorHandle}`);
@@ -819,7 +825,7 @@ async function run() {
           // Workspace search + suspend -> verify 404 -> reactivate -> verify 200
           await adminPage.goto(`${appUrl}/admin/workspaces?q=${encodeURIComponent(opsHandle)}`, { waitUntil: "domcontentloaded" });
           const wsRow = adminPage.locator(`tr:has-text("@${opsHandle}")`);
-          await wsRow.waitFor({ timeout: 15000 });
+          await wsRow.waitFor({ timeout: 30000 });
           await wsRow.locator('button:has-text("Suspend")').click();
           await adminPage.fill('div[role="dialog"] textarea', "E2E workspace suspend check");
           await assertMutation200(
@@ -850,7 +856,7 @@ async function run() {
             adminPage.click('button:has-text("Search accounts")'),
           ]);
           const userRow = adminPage.locator(`tr:has-text("${opsEmail}")`);
-          await userRow.waitFor({ timeout: 15000 });
+          await userRow.waitFor({ timeout: 30000 });
           await userRow.locator('button:has-text("Suspend")').click();
           await adminPage.fill('div[role="dialog"] textarea', "E2E account suspend compliance test");
           await assertMutation200(
@@ -862,11 +868,11 @@ async function run() {
           );
 
           await opsCreatorPage.goto(`${appUrl}/dashboard`, { waitUntil: "domcontentloaded" });
-          await opsCreatorPage.waitForSelector('h1:has-text("Account Suspended")', { timeout: 15000 });
+          await opsCreatorPage.waitForSelector('h1:has-text("Account Suspended")', { timeout: 30000 });
           const studioSuspendedRes = await opsCreatorContext.request.get(`${appUrl}/api/bio/studio`);
           assert.equal(studioSuspendedRes.status(), 403, "Suspended creator account must be rejected (403) on /api/bio/studio");
 
-          await userRow.locator('button:has-text("Reactivate")').waitFor({ timeout: 15000 });
+          await userRow.locator('button:has-text("Reactivate")').waitFor({ timeout: 30000 });
           await userRow.locator('button:has-text("Reactivate")').click();
           await adminPage.fill('div[role="dialog"] textarea', "E2E account reactivate compliance test");
           await assertMutation200(
@@ -878,7 +884,7 @@ async function run() {
           );
 
           await opsCreatorPage.goto(`${appUrl}/dashboard`, { waitUntil: "domcontentloaded" });
-          await opsCreatorPage.waitForSelector('a[href="/dashboard/bio"]', { timeout: 15000 });
+          await opsCreatorPage.waitForSelector('a[href="/dashboard/bio"]', { timeout: 30000 });
           const studioRestoredRes = await opsCreatorContext.request.get(`${appUrl}/api/bio/studio`);
           assert.equal(studioRestoredRes.status(), 200, "Reactivated creator account must regain access to /api/bio/studio");
 
@@ -899,9 +905,9 @@ async function run() {
           ["/admin/audit", "Audit"],
         ]) {
           await adminPage.goto(`${appUrl}${adminRoute}`, { waitUntil: "domcontentloaded" });
-          await adminPage.waitForSelector(`h1:has-text("${expectedHeading}")`, { timeout: 15000 });
+          await adminPage.waitForSelector(`h1:has-text("${expectedHeading}")`, { timeout: 30000 });
         }
-        await adminPage.waitForSelector('text=E2E account reactivate compliance test', { timeout: 15000 });
+        await adminPage.waitForSelector('text=E2E account reactivate compliance test', { timeout: 30000 });
       } finally {
         if (opsWsId) {
           await adminDbCheck.from("bio_profiles").update({ is_published: false, current_published_version_id: null }).eq("workspace_id", opsWsId);

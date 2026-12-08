@@ -301,49 +301,81 @@ async function run() {
       p_ids: (raceClaim.data || []).map((r) => r.id),
     });
 
-    console.log("4. Bounded HTTP GET /api/jobs/purge over 65 expired intents protects finalized assets & preserves unprocessed rows...");
-    const purge1Res = await fetch(`${appUrl}/api/jobs/purge`, {
-      headers: { "x-cron-secret": process.env.CRON_SECRET },
+    // Deterministic SQL batch-50 cap check before bounded live HTTP purge loop
+    const { data: cap50Claim, error: cap50Err } = await adminDb.rpc("claim_stale_media_upload_intents", {
+      p_older_than: oneDayAgo,
+      p_limit: 50,
     });
-    const purge1Json = await purge1Res.json();
-    assert.equal(purge1Res.status, 200, `Purge batch 1 must succeed: ${JSON.stringify(purge1Json)}`);
-    assert.equal(purge1Json.ok, true);
-    assert.equal(purge1Json.purged?.purged_media_upload_intents, 50, "First run must delete only the 50 processed intents");
-    assert.equal(purge1Json.moreWorkLikely, true, "First run must signal remaining expired intents");
-
-    const { count: remainingAfterBatch1 } = await adminDb
-      .from("media_upload_intents")
-      .select("id", { count: "exact", head: true })
-      .eq("workspace_id", workspaceId);
-    assert.equal(remainingAfterBatch1, 15, "Unprocessed 15 intents must be preserved for next execution");
-
-    const { data: protectedAssetCheck } = await adminDb
-      .from("media_assets")
-      .select("lifecycle_state")
-      .eq("id", finalizedExpiredId)
-      .single();
-    assert.equal(protectedAssetCheck?.lifecycle_state, "finalized", "Finalized asset with >1d intent must stay finalized");
-
-    const purge2Res = await fetch(`${appUrl}/api/jobs/purge`, {
-      headers: { "x-cron-secret": process.env.CRON_SECRET },
+    assert.ifError(cap50Err);
+    assert.equal(cap50Claim?.length, 50, "claim_stale_media_upload_intents must cap at 50 when 65 expired intents exist");
+    const claimedFinalizedEntry = cap50Claim.find((r) => r.id === finalizedExpiredId);
+    if (claimedFinalizedEntry) {
+      assert.equal(claimedFinalizedEntry.has_media_asset, true, "Finalized expired intent must flag has_media_asset=true");
+    }
+    const { error: rel50Err } = await adminDb.rpc("release_failed_media_upload_intents", {
+      p_ids: cap50Claim.map((r) => r.id),
     });
-    const purge2Json = await purge2Res.json();
-    assert.equal(purge2Res.status, 200, `Purge batch 2 must succeed: ${JSON.stringify(purge2Json)}`);
-    assert.equal(purge2Json.ok, true);
-    assert.equal(purge2Json.purged?.purged_media_upload_intents, 15, "Second run must finish remaining 15 intents");
+    assert.ifError(rel50Err);
 
-    const { count: remainingAfterBatch2 } = await adminDb
-      .from("media_upload_intents")
-      .select("id", { count: "exact", head: true })
-      .eq("workspace_id", workspaceId);
-    assert.equal(remainingAfterBatch2, 0);
+    console.log("4. Bounded HTTP GET /api/jobs/purge over 65 expired intents protects finalized assets & drains within budget...");
+    let remaining = 65;
+    let cumulativeDeleted = 0;
+    let pass = 0;
+    let lastJson = null;
+    const maxPurgePasses = 6;
 
-    const { data: protectedAssetCheck2 } = await adminDb
-      .from("media_assets")
-      .select("lifecycle_state")
-      .eq("id", finalizedExpiredId)
-      .single();
-    assert.equal(protectedAssetCheck2?.lifecycle_state, "finalized", "Finalized asset remains intact after batch 2");
+    while (remaining > 0 && pass < maxPurgePasses) {
+      pass += 1;
+      const purgeRes = await fetch(`${appUrl}/api/jobs/purge`, {
+        headers: { "x-cron-secret": process.env.CRON_SECRET },
+      });
+      const purgeJson = await purgeRes.json();
+      assert.equal(purgeRes.status, 200, `Purge pass ${pass} must succeed: ${JSON.stringify(purgeJson)}`);
+      assert.equal(purgeJson.ok, true);
+
+      const deletedThisPass = purgeJson.purged?.purged_media_upload_intents ?? 0;
+      assert.ok(
+        deletedThisPass >= 1 && deletedThisPass <= 50,
+        `Purge pass ${pass} must process between 1 and 50 intents cleanly (got ${deletedThisPass}, budgetExceeded=${Boolean(purgeJson.budgetExceeded)})`,
+      );
+      cumulativeDeleted += deletedThisPass;
+
+      const { count: remainingNow, error: remErr } = await adminDb
+        .from("media_upload_intents")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", workspaceId);
+      assert.ifError(remErr);
+      remaining = remainingNow ?? 0;
+
+      assert.equal(
+        cumulativeDeleted + remaining,
+        65,
+        `Conservation check failed on pass ${pass}: cumulativeDeleted=${cumulativeDeleted}, remaining=${remaining}`,
+      );
+
+      if (pass === 1) {
+        assert.ok(
+          remaining >= 15,
+          `Pass 1 over 65 expired intents must leave >= 15 unprocessed/budget-preserved rows (got ${remaining})`,
+        );
+        assert.equal(purgeJson.moreWorkLikely, true, "First pass over 65 expired intents must signal remaining work");
+      }
+
+      const { data: protectedAssetCheck } = await adminDb
+        .from("media_assets")
+        .select("lifecycle_state")
+        .eq("id", finalizedExpiredId)
+        .single();
+      assert.equal(
+        protectedAssetCheck?.lifecycle_state,
+        "finalized",
+        `Finalized asset with >1d intent must stay finalized after purge pass ${pass}`,
+      );
+      lastJson = purgeJson;
+    }
+
+    assert.equal(remaining, 0, `All 65 expired intents must drain within ${maxPurgePasses} bounded purge runs (remaining=${remaining}, last=${JSON.stringify(lastJson)})`);
+    assert.equal(cumulativeDeleted, 65, "Total purged intents across bounded passes must equal all 65 seeded intents");
 
     const { count: remainingPendingCount } = await adminDb
       .from("media_assets")
