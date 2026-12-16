@@ -266,8 +266,10 @@ test("AUTH-05: account deletion persists authDisabled checkpoint and server reco
 test("AUTH-02, Settings, Export & Reconcile structural security invariants", () => {
   // Single authoritative session resolver across server, guard, delete
   const serverTs = readRel("lib/supabase/server.ts");
-  assert.match(serverTs, /resolveCreatorSessionContext/);
+  assert.match(serverTs, /getCachedCreatorSessionContext/);
+  assert.match(serverTs, /export const getSessionContext = getCachedCreatorSessionContext/);
   const guardTs = readRel("lib/server/http/guard.ts");
+  assert.match(guardTs, /export const getCachedCreatorSessionContext\s*=\s*cache\(resolveCreatorSessionContextUncached\)/);
   assert.match(guardTs, /export async function resolveCreatorSessionContext/);
   assert.match(guardTs, /export async function requireAuthenticatedCreator/);
   const deleteTs = readRel("app/api/account/delete/route.ts");

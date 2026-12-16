@@ -1,27 +1,39 @@
-# Biolio
+# Biolio Web Application
 
-Biolio gives a creator one public URL for a portfolio, social links, external videos, collaborations, articles and business inquiries. Visitors can browse and contact a published creator without an account.
+Biolio is a creator digital identity and portfolio platform. This directory (`Projects/Biolio/web`) is the single authoritative application repository and local development workspace.
 
-## Run locally
+- **Production Domain:** `https://www.biolio.site` (`biolio.site`)
+- **Hosted Supabase Project:** `ainjrwbmsndsypbblqqo` (`linksy`, organization `tsvieefitcgnhwistbmq`)
+- **Stack:** Next.js App Router (16.4.6), React, TypeScript, Tailwind CSS v4, pnpm, Supabase Auth & PostgreSQL 17, Cloudinary, Tiptap, Vercel
 
-Use pnpm in this directory. Configure the project’s Supabase and Cloudinary environment variables in `.env.local` using `.env.example` as a reference. Set `NEXT_PUBLIC_SITE_URL` to the local origin for local use and to the public HTTPS origin on the deployed server. `NEXT_PUBLIC_APP_URL` is also supported. The Supabase service-role key and Cloudinary API secret belong on the server.
+## Quick Start
 
-```sh
-pnpm install --frozen-lockfile
-pnpm dev
-```
+1. Configure `.env.local` from [`.env.example`](.env.example) without committing credentials.
+2. Install dependencies:
+   ```powershell
+   pnpm install
+   ```
+3. Start the isolated local Supabase stack (PostgreSQL 17 + Auth + Mailpit) and reset local migrations:
+   ```powershell
+   npx --yes supabase start
+   npx --yes supabase db reset
+   ```
+4. Run the development server:
+   ```powershell
+   pnpm dev
+   ```
 
-Open [the local application](http://localhost:3000). To serve a production build locally, run `pnpm build` followed by `pnpm start`.
+## Verification Commands
 
-## Publish a portfolio
+- **Static checks (no Docker required):** `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -StaticOnly`
+- **Focused checks:** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`
+- **Full local release gate (Docker + local Supabase + SQL suites + E2E):** `pnpm verify:full`
+- **Hosted Supabase inspection (read-only, fail-closed):** `pnpm supabase:inspect`
 
-1. Sign in, choose a handle and open **Website studio**. Choose Sunday Studio, Night Signal or Sticker Club.
-2. Add content. Upload in a specific field to attach a profile photo, cover, gallery image, collaboration logo or journal image. For an existing upload, open **Media library**, choose **Place on site**, and select its placement in the editor. Add videos by pasting public links.
-3. Preview the draft and select **Publish**. Use **Copy link** to share the confirmed public URL. A visitor opening a draft-only handle sees a 404.
-4. Later edits stay in your draft until the next publication. **Unpublish** takes the public site offline. Business inquiries appear in **Inquiry inbox**.
+## Canonical Documentation
 
-## Pilot and verification
-
-Creator portfolios are free during the pilot. Instagram Auto DM and new payment transactions are paused. Existing payment records remain available to authorized accounts.
-
-Run `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` to check the application. The SQL fixtures in `supabase/tests/` verify workspace isolation and the publication lifecycle inside transactions that roll back. Database changes are forward migrations in `supabase/migrations/`. Check the linked project’s migration history before applying any migration manually.
+- [AGENTS.md](AGENTS.md) — Agent working rules, safety guardrails, and verification entry points
+- [docs/PRODUCT.md](docs/PRODUCT.md) — Biolio Bio V1.0 active product scope, templates, and deferred modules
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Application architecture, auth, tenancy, media, and analytics design
+- [docs/OPERATIONS.md](docs/OPERATIONS.md) — Environment configuration, Supabase migration ledger safety, backups, cron jobs, and deployment
+- [docs/STATUS.md](docs/STATUS.md) — Current implementation status, verification baseline, and remaining release blockers
