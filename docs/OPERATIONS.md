@@ -22,8 +22,9 @@ Reference [`.env.example`](../.env.example) and [`lib/server/config/env.ts`](../
 | `ADMIN_SESSION_SECRET`, `ADMIN_SESSION_EPOCH`, `ADMIN_IP_ALLOWLIST` | Admin Session **Secrets** | **Yes** (`>=32` chars secret) | Increment `ADMIN_SESSION_EPOCH` to invalidate all active admin sessions globally |
 | `CRON_SECRET` | Bearer **Secret** | **Yes** | Constant-time auth (`x-cron-secret` or `Authorization: Bearer`) for `/api/jobs/reconcile` (`0 2 * * *`) and `/api/jobs/purge` (`0 3 * * *`) in `vercel.json` |
 | `VISITOR_HASH_SALT` | Privacy Salt (**Secret**) | **Yes** (`>=32` chars) | Daily HMAC for analytics visitor deduplication and inquiry IP rate-limiting |
-| `COUPON_HASH_PEPPER`, `TOKEN_ENCRYPTION_SECRET`, `OAUTH_STATE_SECRET` | Crypto **Secrets** | Conditional / Future | Kept blank or set safely while commercial billing / IG automation remain paused |
-| `RAZORPAY_*`, `META_*`, `INSTAGRAM_*` | Integration **Secrets** | Optional (Paused) | Must not break Biolio Bio when unset |
+| `COUPON_HASH_PEPPER`, `TOKEN_ENCRYPTION_SECRET`, `OAUTH_STATE_SECRET` | Crypto **Secrets** | Conditional / Required for MFA & Credentials | `INSTAGRAM_TOKEN_ENCRYPTION_KEY` (with optional rotation list `INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS`) & `INSTAGRAM_OAUTH_STATE_SECRET` encrypt IG tokens (`v1.<keyId8>.<payload>`) and sign OAuth states (never falls back to `ADMIN_SESSION_SECRET` / `SUPABASE_SERVICE_ROLE_KEY`). `TOKEN_ENCRYPTION_SECRET` signs creator MFA backup recovery codes cleanly. |
+| `INSTADM_MODE`, `INSTAGRAM_SANDBOX`, `RESEND_API_KEY`, `EMAIL_FROM` | Mode & Mail (**Config/Secret**) | Optional (Fail-Closed) | `INSTADM_MODE` defaults fail-closed to `disabled` in production and `sandbox` locally (`live` blocked while `CREATOR_PILOT.automationPaused = true`; `INSTAGRAM_SANDBOX=true` rejected if `NODE_ENV=production`). Transactional invite mail reports `delivered: false` unless `RESEND_API_KEY` + `EMAIL_FROM` confirm HTTP 2xx |
+| `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `INSTAGRAM_REDIRECT_URI`, `INSTAGRAM_WEBHOOK_VERIFY_TOKEN`, `META_GRAPH_API_VERSION` | Instagram Login (**Config/Secret**) | Optional until Live OAuth | Official *Instagram API with Instagram Login* credentials prioritized ahead of legacy `META_APP_*` fallback; Graph API defaults to `v24.0`. `RAZORPAY_*` stays paused until billing launch. |
 
 Note: Loopback HTTP (`localhost` / `127.0.0.1`) omits `Strict-Transport-Security` and CSP `upgrade-insecure-requests` (`next.config.ts`, `proxy.ts`), while real HTTPS production origins enforce both.
 
@@ -41,6 +42,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites media_concurrency -SkipStatic
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites auth_e2e -SkipStatic
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites batch02_product_e2e -SkipStatic
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites instadm_phase3_e2e -SkipStatic
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites instadm_phase4_e2e -SkipStatic
+
+# Local SQL verification fixtures & concurrent DB queue verification (loopback Docker Postgres only)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-sql-tests.ps1
 
 # Full clean release gate (Docker, clean supabase db reset, 4 SQL tests, prod audit, clean build + smoke, all 5 runtime suites)
 pnpm verify:full
@@ -73,3 +79,53 @@ pnpm verify:full
 - [ ] **Legacy Edge Function `creator-api` Disposition:** Inspect 30-day invocations in Dashboard (`5e3d3816-4a6f-456c-982a-435f1c71c6d0`); back up `creator_pages`/`page_tabs`/`page_blocks` if any legacy rows remain, then disable/remove `creator-api` with founder sign-off (`verify_jwt: false` service-role surface).
 - [ ] **Founder Super Admin Bootstrap:** Provision the dedicated single founder `auth.users` account (holding ZERO creator workspaces), configure `ADMIN_EMAIL` and `ADMIN_PASSWORD_HASH` (scrypt hash, no hardcoded fallbacks) + `ADMIN_SESSION_SECRET` + `ADMIN_IP_ALLOWLIST`, and execute `public.admin_bootstrap_super_admin('<uuid>'::uuid)`.
 - [ ] **Vercel Production Deployment:** Verify environment variables, custom canonical domain consistency (`https://www.biolio.site`), cron schedules (`/api/jobs/reconcile`, `/api/jobs/purge`) authenticating with `CRON_SECRET`, and run non-destructive live smoke checks (`/api/health`, `/api/ready`, marketing pages, creator login/public handle check, admin login gate).
+
+---
+
+## 5. Meta Developer Configuration Guide (Instagram API with Instagram Login)
+
+Follow this sequence before enabling Live Instagram OAuth on `https://biolio.site`:
+
+> [!IMPORTANT]
+> **Instagram App ID vs Parent Facebook App ID:** Under *Meta App Dashboard → Instagram → API setup with Instagram login*, Meta displays an **Instagram App ID** and **Instagram App Secret** distinct from the top-level Facebook App ID/Secret. Always place those Instagram Login values in `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET` (kept prioritized ahead of `META_APP_*`). Using the parent Facebook App ID breaks token exchange on `api.instagram.com/oauth/access_token`.
+
+### 9-Step Setup Sequence
+
+1. **Create App:** In [Meta Developers](https://developers.facebook.com/), create a Business/Other app named `Biolio` (or select the existing `Biolio` app).
+2. **Add Product:** Add **Instagram** and open **API setup with Instagram login** (do not configure legacy Basic Display or Facebook-Page-linked Login unless deliberately bridging legacy apps).
+3. **Copy Credentials:** Copy **Instagram App ID** (`INSTAGRAM_APP_ID`) and **Instagram App Secret** (`INSTAGRAM_APP_SECRET`) into server environment secrets.
+4. **Configure OAuth Redirect URI:** Under *Instagram Business Login Settings*, add:
+   - Production: `https://biolio.site/api/instagram/callback` (set `INSTAGRAM_REDIRECT_URI` identically if pinned explicitly)
+   - Local Live OAuth Test (optional): `http://localhost:3000/api/instagram/callback`
+5. **Configure Compliance & Deletion Endpoints:** Under *App Settings → Basic* and Instagram webhooks/compliance hooks:
+   - **Deauthorize Callback URL:** `https://biolio.site/api/webhooks/instagram/deauthorize`
+   - **Data Deletion Request URL:** `https://biolio.site/api/webhooks/instagram/data-deletion`
+   - **Privacy / Deletion Confirmation Status URL:** `https://biolio.site/privacy/data-deletion`
+6. **Configure Encryption & State Secrets:** Generate distinct 32+ character secrets for `INSTAGRAM_TOKEN_ENCRYPTION_KEY` (zero fallback to admin/service-role keys) and `INSTAGRAM_OAUTH_STATE_SECRET`, plus `INSTAGRAM_WEBHOOK_VERIFY_TOKEN`. For zero-downtime key rotation, prepend the new key to `INSTAGRAM_TOKEN_ENCRYPTION_KEY` and list retired keys comma-separated in `INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS`.
+7. **Configure Webhooks & Ingestion Gate:** Point Meta Webhook callback to `https://biolio.site/api/webhooks/instagram` with `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` and subscribe to `comments`, `messages`, `messaging_postbacks`, `live_comments`. `GET /api/webhooks/instagram` verifies the Meta handshake cleanly even before live dispatch opens; `POST /api/webhooks/instagram` validates `X-Hub-Signature-256` on bounded raw bytes (`<= 256 KB`) and safely returns `200 { status: "paused_live_ingestion" }` while `CREATOR_PILOT.automationPaused = true` or `feature.instagram_webhook_ingestion_enabled = false`. Keep `feature.instagram_automation_enabled = false` until Phases 6–7 launch unlock.
+8. **Tester Roles Before App Review:** While the Meta app is in Development mode, add target Professional (`Business` / `Creator`) Instagram accounts under *App Roles → Roles → Instagram Testers* and accept the tester invite from the Instagram account's *Apps and Websites → Tester Invites* settings.
+9. **App Review & Live Publish:** Record screencasts for `instagram_business_basic`, `instagram_business_manage_comments`, and `instagram_business_manage_messages`, complete Data Use Checkup, and switch the Meta app to Live mode only after end-to-end sandbox/staging approval and founder sign-off to unpause automation.
+
+### Phase 5 Local Verification Commands
+
+```powershell
+# Static, typecheck, lint & production build
+pnpm test; pnpm typecheck; pnpm lint; pnpm build
+
+# Transactional SQL suites (Phases 1-5) + DB concurrency verification
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-sql-tests.ps1
+
+# Focused concurrency & Playwright browser suites
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites instadm_phase5_db,instadm_phase5_e2e,instadm_phase4_e2e,instadm_phase3_e2e,auth_e2e,batch02_product_e2e -SkipStatic
+```
+
+### Troubleshooting Reference
+
+| Symptom / Code | Cause | Resolution |
+| :--- | :--- | :--- |
+| `PERSONAL_ACCOUNT_UNSUPPORTED` | Creator connected a Personal Instagram profile | Switch Instagram profile to **Creator** or **Business** in Instagram Settings and reconnect |
+| `Invalid platform app` / `OAuthException` on token exchange | Parent Facebook App ID placed in `INSTAGRAM_APP_ID` | Replace with **Instagram App ID** & **Instagram App Secret** from *API setup with Instagram login* |
+| `OAUTH_NONCE_INVALID` / `TOKEN_INVALID` | Replayed callback link, expired 10m state, or wrong user session | Initiate a fresh connection from **Dashboard → Automation → Instagram accounts** |
+| `CHANNEL_NEEDS_REAUTH` (`190` / `401`) | Creator revoked access on Instagram or token expired past refresh window | Use **Reconnect** button on the account card (dependent rules remain paused until restored) |
+| `MESSAGING_WINDOW_CLOSED` | DM reply outside Instagram's 24-hour customer service window | Expected Meta policy enforcement; wait for a new user DM/postback or use a valid human-agent window |
+| `Waiting for webhook events` badge | Live connection healthy (`>=15m` since verify/connect) with no webhook traffic | Confirm Meta tester role is active, Webhook subscriptions (`POST .../subscribe`) succeeded, and app is enabled |

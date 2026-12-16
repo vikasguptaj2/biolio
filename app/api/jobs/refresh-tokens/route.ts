@@ -2,49 +2,26 @@ import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
+import { refreshExpiringInstagramTokens } from "@/lib/server/instadm/accounts/service";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { decryptToken, encryptToken } from "@/lib/server/crypto/token";
-
-interface IgRefreshResponse {
-  access_token?: string;
-  token_type?: string;
-  expires_in?: number;
-  error?: {
-    message: string;
-    type: string;
-    code: number;
-  };
-}
 
 function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
   if (!envSecret) return false;
-
-  const xSecret = request.headers.get("x-cron-secret");
-  if (xSecret && constantTimeCompare(xSecret, envSecret)) {
-    return true;
-  }
-
-  const authHeader = request.headers.get("authorization") || "";
-  if (authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (constantTimeCompare(token, envSecret)) {
-      return true;
-    }
-  }
-
-  return false;
+  const supplied =
+    request.headers.get("x-cron-secret") ||
+    (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  return Boolean(supplied && constantTimeCompare(supplied.trim(), envSecret));
 }
 
 /**
- * INSTAGRAM TOKEN REFRESH CRON WORKER (`GET /api/jobs/refresh-tokens`)
- * Reference: META_INTEGRATION.md §3, ROUTES_AND_ACCESS.md §4
+ * INSTAGRAM TOKEN REFRESH CRON WORKER (`GET / POST /api/jobs/refresh-tokens`)
  *
- * Runs daily via Vercel Cron or external scheduler.
- * Refreshes long-lived tokens expiring within 10 days to maintain continuous automation.
+ * Refreshes long-lived Instagram tokens expiring within 10 days and rotates
+ * encrypted credentials when key IDs change, using optimistic token versioning.
+ * Keeps live Meta dispatch/token cron paused during the Bio pilot.
  */
-export async function GET(request: NextRequest) {
+async function handleRefreshCron(request: NextRequest) {
   const env = getServerEnv();
-
   if (!verifyCronAuth(request, env.CRON_SECRET)) {
     return NextResponse.json(
       { error: { code: "UNAUTHENTICATED", message: "Invalid cron secret." } },
@@ -53,98 +30,49 @@ export async function GET(request: NextRequest) {
   }
   if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
 
-  const db = createAdminClient();
-  const tenDaysFromNow = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+  const adminDb = createAdminClient();
+  const { data: flags } = await adminDb
+    .from("feature_flags")
+    .select("key, is_enabled")
+    .in("key", ["killswitch.instadm_global", "killswitch.automation_dispatch"]);
 
-  // 1. Find all active connections whose tokens expire in <= 10 days
-  const { data: expiringConns, error: queryErr } = await db
-    .from("instagram_connections")
-    .select("id, workspace_id, ig_user_id, ig_username, token_expires_at")
-    .eq("status", "connected")
-    .lte("token_expires_at", tenDaysFromNow)
-    .limit(50);
-
-  if (queryErr) {
+  const killswitchActive = (flags || []).some((f) => Boolean(f.is_enabled));
+  if (killswitchActive) {
     return NextResponse.json(
-      { error: { code: "QUERY_FAILED", message: "Failed to scan expiring tokens." } },
-      { status: 500 }
+      { ok: true, status: "paused_by_killswitch", scanned: 0, refreshed: 0 },
+      { headers: { "Cache-Control": "no-store" } }
     );
   }
 
-  let refreshedCount = 0;
-  let expiredCount = 0;
-
-  for (const conn of expiringConns || []) {
-    try {
-      // 2. Fetch encrypted token via encapsulated service_role RPC
-      const { data: encodedToken, error: credErr } = await db.rpc("get_instagram_credentials", {
-        p_connection_id: conn.id,
-      });
-
-      if (credErr || !encodedToken) {
-        continue;
-      }
-
-      const encryptedString = Buffer.from(encodedToken, "base64").toString("utf8");
-      const rawToken = decryptToken(encryptedString);
-
-      // 3. Request fresh 60-day token from Meta Graph API
-      const refreshUrl = new URL("https://graph.instagram.com/refresh_access_token");
-      refreshUrl.searchParams.set("grant_type", "ig_refresh_token");
-      refreshUrl.searchParams.set("access_token", rawToken);
-
-      const res = await fetch(refreshUrl.toString());
-      const json = (await res.json()) as IgRefreshResponse;
-
-      if (!res.ok || !json.access_token) {
-        // Token was revoked or expired on Meta side
-        await db
-          .from("instagram_connections")
-          .update({
-            status: "expired",
-            last_error_category: "token_revoked_by_meta",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", conn.id);
-
-        expiredCount++;
-        continue;
-      }
-
-      const newExpiresIn = json.expires_in || 60 * 24 * 60 * 60;
-      const newExpiresAt = new Date(Date.now() + newExpiresIn * 1000).toISOString();
-
-      // 4. Persist updated encrypted token and expiration timestamp
-      const newEncryptedString = encryptToken(json.access_token);
-      const { error: upsertCredErr } = await db.rpc("upsert_instagram_credentials", {
-        p_connection_id: conn.id,
-        p_encrypted_access_token: newEncryptedString,
-        p_key_version: 1,
-      });
-      if (upsertCredErr) {
-        continue;
-      }
-
-      await db
-        .from("instagram_connections")
-        .update({
-          token_expires_at: newExpiresAt,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", conn.id);
-
-      refreshedCount++;
-    } catch {
-      // Continue processing remaining connections
-    }
-  }
-
-  return NextResponse.json({
-    ok: true,
-    scanned: expiringConns?.length || 0,
-    refreshed: refreshedCount,
-    expired: expiredCount,
-    timestamp: new Date().toISOString(),
+  const summary = await refreshExpiringInstagramTokens({
+    includeSandbox: false,
+    limit: 50,
   });
+
+  return NextResponse.json(
+    { ok: true, ...summary },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }
 
+export async function GET(request: NextRequest) {
+  try {
+    return await handleRefreshCron(request);
+  } catch (error) {
+    if (error && typeof error === "object" && "status" in error && "code" in error) {
+      const e = error as { status: number; code: string; message: string };
+      return NextResponse.json(
+        { error: { code: e.code, message: e.message } },
+        { status: e.status, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    return NextResponse.json(
+      { error: { code: "INTERNAL_ERROR", message: "Token refresh failed." } },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+}
+
+export async function POST(request: NextRequest) {
+  return GET(request);
+}

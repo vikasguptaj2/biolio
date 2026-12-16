@@ -131,13 +131,17 @@ function Test-MailpitReady([string]$preferredUrl) {
   return $null
 }
 
-$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e")
+$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e")
 $suiteScriptMap = @{
   data_api = "scripts\verify-data-api.mjs"
   auth_e2e = "scripts\verify-auth-e2e.mjs"
   bio_media_e2e = "scripts\verify-bio-media-e2e.mjs"
   media_concurrency = "scripts\verify-media-concurrency.mjs"
   batch02_product_e2e = "scripts\verify-batch02-product-e2e.mjs"
+  instadm_phase3_e2e = "scripts\verify-instadm-phase3-e2e.mjs"
+  instadm_phase4_e2e = "scripts\verify-instadm-phase4-e2e.mjs"
+  instadm_phase5_db = "scripts\verify-instadm-phase5-db.mjs"
+  instadm_phase5_e2e = "scripts\verify-instadm-phase5-e2e.mjs"
 }
 
 if ($StaticOnly) {
@@ -330,21 +334,23 @@ if ($needsDatabase) {
 
     $dbContainer = ((Invoke-Cmd "docker ps --filter ""name=supabase_db_"" --format ""{{.Names}}""").Lines | Select-Object -First 1)
     if ($dbContainer -and $resetOk) {
-      $sqlPassCount = 0
-      foreach ($sqlFile in @(
+      $sqlFiles = @(
         "supabase/tests/phase01_reconcile_checks.sql",
         "supabase/tests/phase02_auth_lifecycle.sql",
         "supabase/tests/phase4_rls_isolation.sql",
-        "supabase/tests/portfolio_publication.sql"
-      )) {
+        "supabase/tests/portfolio_publication.sql",
+        "supabase/tests/instadm_phase2_rls_and_queues.sql"
+      )
+      $sqlPassCount = 0
+      foreach ($sqlFile in $sqlFiles) {
         $rawSql = Get-Content -LiteralPath (Join-Path $webRoot $sqlFile) -Raw
-        $res = $rawSql | & docker exec -i $dbContainer psql -U postgres -d postgres -v ON_ERROR_STOP=1 2>&1
+        $res = $rawSql | & docker exec -i $dbContainer psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 2>&1
         $code = $LASTEXITCODE
         $dbLines += "SQL [$sqlFile] exit=$code"
         $dbLines += ($res | ForEach-Object { $_.ToString() }) -join "`n"
         if ($code -eq 0) { $sqlPassCount++ }
       }
-      $allSqlPassed = ($sqlPassCount -eq 4)
+      $allSqlPassed = ($sqlPassCount -eq $sqlFiles.Count)
     }
   } else {
     $migUpRes = Invoke-Cmd "npx --yes supabase migration up --local"
@@ -388,12 +394,20 @@ if ($foundMp) { $localMailpit = $foundMp }
 
 # Reuse cached Playwright package outside web root without downloading browsers again.
 $pwRunnerDir = Join-Path $env:TEMP "biolio-pw"
-if (-not (Test-Path (Join-Path $webRoot "node_modules\playwright")) -and -not (Test-Path (Join-Path $pwRunnerDir "node_modules\playwright"))) {
+$hasLocalPw = Test-Path (Join-Path $webRoot "node_modules\playwright\index.js")
+$hasTempPw = (Test-Path (Join-Path $pwRunnerDir "node_modules\playwright\index.js")) -and (Test-Path (Join-Path $pwRunnerDir "node_modules\playwright-core\package.json"))
+if (-not $hasLocalPw -and -not $hasTempPw) {
+  if (Test-Path $pwRunnerDir) {
+    Remove-Item -Recurse -Force $pwRunnerDir -ErrorAction SilentlyContinue
+  }
   New-Item -ItemType Directory -Force -Path $pwRunnerDir | Out-Null
   $oldSkip = $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
   $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1"
-  $null = Invoke-Cmd "npm install --prefix ""$pwRunnerDir"" --no-save --no-package-lock playwright"
+  $pwInstall = Invoke-Cmd "npm install --prefix ""$pwRunnerDir"" --no-save --no-package-lock playwright" -Stream
   $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = $oldSkip
+  if ($pwInstall.ExitCode -ne 0) {
+    throw "Failed to install cached Playwright runner in $pwRunnerDir (exit=$($pwInstall.ExitCode))."
+  }
 }
 
 $existingE2eAdmin = ""
@@ -434,6 +448,9 @@ $overrides = @{
   ADMIN_EMAIL = $e2eAdminEmail
   ADMIN_PASSWORD_HASH = $nextChildAdminHash
   CRON_SECRET = "local-e2e-cron-secret-with-at-least-32-chars"
+  E2E_CRON_SECRET = "local-e2e-cron-secret-with-at-least-32-chars"
+  INSTAGRAM_SANDBOX = "true"
+  INSTADM_MODE = "sandbox"
   CLOUDINARY_FOLDER_PREFIX = "biolio-e2e-test/workspaces"
   BATCH02_SCREENSHOT_DIR = $screenshotDir
   E2E_ADMIN_EMAIL = $e2eAdminEmail
@@ -454,12 +471,43 @@ foreach ($safeKey in @(
   "VISITOR_HASH_SALT",
   "TOKEN_ENCRYPTION_SECRET",
   "OAUTH_STATE_SECRET",
-  "COUPON_HASH_PEPPER"
+  "COUPON_HASH_PEPPER",
+  "INSTAGRAM_TOKEN_ENCRYPTION_KEY",
+  "INSTAGRAM_OAUTH_STATE_SECRET",
+  "INSTAGRAM_WEBHOOK_VERIFY_TOKEN",
+  "INSTAGRAM_APP_SECRET",
+  "META_APP_SECRET"
 )) {
   if ($envMap.ContainsKey($safeKey) -and $envMap[$safeKey]) {
     $overrides[$safeKey] = $envMap[$safeKey]
   }
 }
+if (-not $overrides.ContainsKey("INSTAGRAM_TOKEN_ENCRYPTION_KEY")) {
+  $overrides["INSTAGRAM_TOKEN_ENCRYPTION_KEY"] = if ($overrides.ContainsKey("TOKEN_ENCRYPTION_SECRET")) {
+    $overrides["TOKEN_ENCRYPTION_SECRET"]
+  } else {
+    "e2e-local-instagram-token-encryption-key-min32"
+  }
+}
+if (-not $overrides.ContainsKey("INSTAGRAM_OAUTH_STATE_SECRET")) {
+  $overrides["INSTAGRAM_OAUTH_STATE_SECRET"] = if ($overrides.ContainsKey("OAUTH_STATE_SECRET")) {
+    $overrides["OAUTH_STATE_SECRET"]
+  } else {
+    "e2e-local-instagram-oauth-state-secret-min32"
+  }
+}
+if (-not $overrides.ContainsKey("INSTAGRAM_WEBHOOK_VERIFY_TOKEN")) {
+  $overrides["INSTAGRAM_WEBHOOK_VERIFY_TOKEN"] = "e2e-local-ig-webhook-verify-token-32"
+}
+if (-not $overrides.ContainsKey("INSTAGRAM_APP_SECRET")) {
+  $overrides["INSTAGRAM_APP_SECRET"] = if ($overrides.ContainsKey("META_APP_SECRET")) {
+    $overrides["META_APP_SECRET"]
+  } else {
+    "e2e-local-ig-app-secret-for-signed-request"
+  }
+}
+$overrides["E2E_INSTAGRAM_WEBHOOK_VERIFY_TOKEN"] = $overrides["INSTAGRAM_WEBHOOK_VERIFY_TOKEN"]
+$overrides["E2E_INSTAGRAM_APP_SECRET"] = $overrides["INSTAGRAM_APP_SECRET"]
 foreach ($k in $overrides.Keys) {
   $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
   [Environment]::SetEnvironmentVariable($k, $overrides[$k], "Process")
@@ -601,6 +649,19 @@ try {
           "/admin/login", "/admin", "/admin/moderation", "/admin/workspaces",
           "/admin/users", "/admin/flags", "/admin/settings", "/admin/health",
           "/admin/audit", "/admin/billing", "/admin/coupons"
+        )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+      }
+      if ($selectedSuites -contains "instadm_phase3_e2e") {
+        foreach ($p in @(
+          "/signin", "/signup", "/onboarding", "/dashboard", "/dashboard/bio",
+          "/dashboard/settings", "/dashboard/automation", "/dashboard/automation/workspaces",
+          "/dashboard/automation/team", "/auth/mfa", "/admin/login", "/admin/workspaces"
+        )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+      }
+      if ($selectedSuites -contains "instadm_phase5_e2e") {
+        foreach ($p in @(
+          "/signin", "/dashboard", "/dashboard/automation/accounts",
+          "/admin/login", "/api/webhooks/instagram"
         )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
       }
       if ($selectedSuites -contains "bio_media_e2e") {

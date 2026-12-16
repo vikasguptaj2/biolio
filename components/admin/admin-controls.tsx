@@ -483,3 +483,105 @@ export function AdminStepUpButton() {
     </>
   );
 }
+
+export function WorkspaceInstadmPauseControl({
+  workspaceId,
+  paused = false,
+  canManage = true,
+}: {
+  workspaceId: string;
+  paused?: boolean;
+  canManage?: boolean;
+}) {
+  const router = useRouter();
+  const [isPaused, setIsPaused] = useState(paused);
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  async function togglePause() {
+    const nextPaused = !isPaused;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/workspaces/${workspaceId}/instadm`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paused: nextPaused, reason: reason.trim() }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload?.error?.message || "Could not update InstaDM workspace state.");
+      }
+      setIsPaused(nextPaused);
+      setReason("");
+      setOpen(false);
+      setFeedback("Saved and audited");
+      router.refresh();
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "Could not update InstaDM workspace state.");
+    } finally {
+      setBusy(false);
+      setTimeout(() => setFeedback(null), 6000);
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-col items-end gap-1">
+      <div className="flex items-center gap-2">
+        <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${isPaused ? "bg-amber-100 text-amber-800" : "bg-[#f0eafa] text-[#655574]"}`}>
+          InstaDM {isPaused ? "Paused" : "Active"}
+        </span>
+        {canManage ? (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="rounded-lg border border-[#ded5ca] bg-white px-2 py-1 text-[10px] font-bold text-[#211b29]"
+          >
+            {isPaused ? "Resume DM" : "Pause DM"}
+          </button>
+        ) : null}
+      </div>
+      {feedback ? <p role="status" className="text-[10px] text-[#6b626d]">{feedback}</p> : null}
+      {open && canManage ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby={`workspace-${workspaceId}-instadm-title`}>
+          <div className="w-full max-w-md rounded-xl border border-[#e5dcd1] bg-[#fffdf8] p-5 text-[#211b29] shadow-2xl text-left">
+            <h2 id={`workspace-${workspaceId}-instadm-title`} className="text-base font-bold">
+              {isPaused ? "Resume InstaDM automation" : "Pause InstaDM automation"}
+            </h2>
+            <p className="mt-1 text-xs text-[#77707a]">
+              Pausing InstaDM isolates automation for this workspace without affecting its BioLink website.
+            </p>
+            <label className="mt-4 block text-xs font-semibold">
+              Reason
+              <textarea
+                required
+                minLength={5}
+                maxLength={500}
+                rows={3}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-[#ded5ca] bg-white p-3 text-sm font-normal outline-none focus:border-[#f36b3f]"
+              />
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setOpen(false)} className="rounded-lg border border-[#ded5ca] px-3 py-2 text-xs font-bold">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || reason.trim().length < 5}
+                onClick={() => void togglePause()}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

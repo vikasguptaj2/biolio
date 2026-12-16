@@ -25,6 +25,7 @@ import {
   evaluateWorkspaceEntitlements,
   type EvaluatedWorkspaceEntitlements,
 } from "@/lib/entitlements";
+import { readSelectedInstadmWorkspaceCookie } from "@/lib/server/instadm/workspace-cookie";
 
 /**
  * UNIFIED BACKEND ROUTE AUTHENTICATION & ACCESS CONTROL MATRIX (`lib/server/http/guard.ts`)
@@ -58,6 +59,8 @@ export interface SessionProfileRow {
   account_status: string;
   suspended_reason?: string | null;
   created_at?: string;
+  primary_bio_workspace_id?: string | null;
+  locale?: string;
 }
 
 export interface SessionWorkspaceRow {
@@ -69,6 +72,9 @@ export interface SessionWorkspaceRow {
   suspended_reason?: string | null;
   owner_id?: string;
   intended_modules?: string[] | null;
+  workspace_kind?: string | null;
+  instadm_paused?: boolean;
+  instadm_paused_reason?: string | null;
   workspace_entitlements?:
     | Record<string, unknown>
     | Array<Record<string, unknown>>
@@ -80,6 +86,16 @@ export interface SessionMembershipRow {
   role: WorkspaceMemberRole;
   status: string;
 }
+
+export interface AuthorizedWorkspaceEntry {
+  workspace: SessionWorkspaceRow;
+  membership: SessionMembershipRow;
+  hasBioProfile: boolean;
+  bioHandle: string | null;
+  entitlements: EvaluatedWorkspaceEntitlements;
+}
+
+export type CreatorMfaState = "not_enrolled" | "challenge_required" | "verified";
 
 export interface CreatorSessionContext {
   authState: CreatorAuthState;
@@ -93,6 +109,17 @@ export interface CreatorSessionContext {
   entitlements: EvaluatedWorkspaceEntitlements | null;
   isSuspended: boolean;
   isAccessUnavailable: boolean;
+  mfaState: CreatorMfaState;
+  mfaRequired: boolean;
+  aalCurrentLevel: string | null;
+  aalNextLevel: string | null;
+  authorizedWorkspaces: AuthorizedWorkspaceEntry[];
+  bioWorkspace: SessionWorkspaceRow | null;
+  bioMembership: SessionMembershipRow | null;
+  instadmWorkspace: SessionWorkspaceRow | null;
+  instadmMembership: SessionMembershipRow | null;
+  invalidWorkspaceSelection: boolean;
+  workspaceSelectionRequired: boolean;
 }
 
 export interface AuthenticatedCreatorContext {
@@ -100,6 +127,8 @@ export interface AuthenticatedCreatorContext {
   profile: SessionProfileRow;
   authState: Extract<CreatorAuthState, "active_no_workspace" | "active_with_workspace">;
   workspace: SessionWorkspaceRow | null;
+  mfaState: CreatorMfaState;
+  mfaRequired: boolean;
 }
 
 export interface WorkspaceAccessContext {
@@ -169,10 +198,52 @@ async function fetchCreatorAuthUser(supabase: Awaited<ReturnType<typeof createCl
   return supabase.auth.getUser();
 }
 
+function extractEvaluatedEntitlements(ws: SessionWorkspaceRow): EvaluatedWorkspaceEntitlements {
+  const rawEnt = Array.isArray(ws.workspace_entitlements)
+    ? ws.workspace_entitlements[0]
+    : ws.workspace_entitlements;
+  return evaluateWorkspaceEntitlements(
+    rawEnt as Record<string, unknown> | undefined,
+    ws.intended_modules
+  );
+}
+
+const VALID_CREATOR_ROLES = new Set<string>(["owner", "admin", "editor"]);
+
+function emptyMultiWorkspaceFields(): Pick<
+  CreatorSessionContext,
+  | "mfaState"
+  | "mfaRequired"
+  | "aalCurrentLevel"
+  | "aalNextLevel"
+  | "authorizedWorkspaces"
+  | "bioWorkspace"
+  | "bioMembership"
+  | "instadmWorkspace"
+  | "instadmMembership"
+  | "invalidWorkspaceSelection"
+  | "workspaceSelectionRequired"
+> {
+  return {
+    mfaState: "not_enrolled",
+    mfaRequired: false,
+    aalCurrentLevel: null,
+    aalNextLevel: null,
+    authorizedWorkspaces: [],
+    bioWorkspace: null,
+    bioMembership: null,
+    instadmWorkspace: null,
+    instadmMembership: null,
+    invalidWorkspaceSelection: false,
+    workspaceSelectionRequired: false,
+  };
+}
+
 /**
- * Resolves the verified Supabase Auth identity, `user_profiles`, admin-separation
- * check, `workspace_members` (with explicit non-active check & multi-workspace
- * ambiguity detection), and workspace record into an 8-state contract.
+ * Resolves the verified Supabase Auth identity, authenticator assurance level,
+ * `user_profiles`, admin-separation check, active `workspace_members`, and
+ * explicit validated BioLink + InstaDM workspace selections into an authoritative
+ * session context.
  */
 async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionContext> {
   const supabase = await createClient();
@@ -197,6 +268,7 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       membership: null,
       resolvedMembership: null,
       entitlements: null,
+      ...emptyMultiWorkspaceFields(),
     };
   }
 
@@ -214,6 +286,7 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       membership: null,
       resolvedMembership: null,
       entitlements: null,
+      ...emptyMultiWorkspaceFields(),
     };
   }
 
@@ -222,10 +295,14 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     { data: profile, error: profileError },
     { data: adminRoles, error: adminRoleError },
     { data: memberships, error: membershipError },
+    aalResult,
+    selectedCookie,
   ] = await Promise.all([
     adminDb
       .from("user_profiles")
-      .select("id, email, full_name, avatar_url, account_status, suspended_reason, created_at")
+      .select(
+        "id, email, full_name, avatar_url, account_status, suspended_reason, created_at, primary_bio_workspace_id, locale"
+      )
       .eq("id", user.id)
       .maybeSingle(),
     adminDb
@@ -241,10 +318,15 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       .eq("user_id", user.id)
       .eq("status", "active")
       .order("created_at", { ascending: true })
-      .limit(2),
+      .limit(50),
+    supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({
+      data: null,
+      error: { name: "AuthRetryableFetchError", status: 503 },
+    })),
+    readSelectedInstadmWorkspaceCookie(),
   ]);
 
-  if (profileError) {
+  if (authTemporarilyUnavailable(aalResult.error as { name?: string; status?: number } | null)) {
     const failed = classifyCreatorAuthState({
       hasUser: true,
       emailConfirmed: true,
@@ -259,10 +341,24 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       membership: null,
       resolvedMembership: null,
       entitlements: null,
+      ...emptyMultiWorkspaceFields(),
     };
   }
 
-  if (adminRoleError) {
+  const aalCurrentLevel = aalResult.data?.currentLevel ?? null;
+  const aalNextLevel = aalResult.data?.nextLevel ?? null;
+  const hasVerifiedFactor =
+    Array.isArray(user.factors) && user.factors.some((f) => f.status === "verified");
+  const mfaRequired = Boolean(
+    (hasVerifiedFactor || aalNextLevel === "aal2") && aalCurrentLevel !== "aal2"
+  );
+  const mfaState: CreatorMfaState = mfaRequired
+    ? "challenge_required"
+    : hasVerifiedFactor || aalCurrentLevel === "aal2"
+      ? "verified"
+      : "not_enrolled";
+
+  const buildServiceUnavailableResult = () => {
     const failed = classifyCreatorAuthState({
       hasUser: true,
       emailConfirmed: true,
@@ -271,13 +367,25 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     return {
       ...failed,
       user,
-      profile: profile || null,
+      profile: profile ? (profile as unknown as SessionProfileRow) : null,
       workspace: null,
       resolvedWorkspace: null,
       membership: null,
       resolvedMembership: null,
       entitlements: null,
+      ...emptyMultiWorkspaceFields(),
+      mfaState,
+      mfaRequired,
+      aalCurrentLevel,
+      aalNextLevel,
     };
+  };
+
+  if (profileError) {
+    return buildServiceUnavailableResult();
+  }
+  if (adminRoleError) {
+    return buildServiceUnavailableResult();
   }
 
   if (membershipError) {
@@ -291,12 +399,17 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     return {
       ...failed,
       user,
-      profile: profile || null,
+      profile: (profile as unknown as SessionProfileRow) || null,
       workspace: null,
       resolvedWorkspace: null,
       membership: null,
       resolvedMembership: null,
       entitlements: null,
+      ...emptyMultiWorkspaceFields(),
+      mfaState,
+      mfaRequired,
+      aalCurrentLevel,
+      aalNextLevel,
     };
   }
 
@@ -334,75 +447,221 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     }
   }
 
-  const candidateWorkspaceId =
-    memberships?.length === 1
-      ? memberships[0].workspace_id
-      : !memberships?.length &&
-          ownedWorkspaces?.length === 1 &&
-          !nonActiveMembershipForOwnedWorkspace
-        ? ownedWorkspaces[0].id
-        : null;
-
-  let resolvedWorkspaceRow: SessionWorkspaceRow | null = null;
+  const authorizedWorkspaces: AuthorizedWorkspaceEntry[] = [];
   let hasWorkspaceError = false;
 
-  if (candidateWorkspaceId && profile && (adminRoles?.length || 0) === 0 && !hasOwnershipError && !extraMembershipError) {
-    const { data: wsData, error: workspaceError } = await adminDb
-      .from("workspaces")
-      .select("id, name, slug, creator_role, status, suspended_reason, owner_id, intended_modules, workspace_entitlements(*)")
-      .eq("id", candidateWorkspaceId)
-      .maybeSingle();
+  if (
+    profile &&
+    (adminRoles?.length || 0) === 0 &&
+    !hasOwnershipError &&
+    !extraMembershipError
+  ) {
+    const memberWsIds = (memberships || []).map((m) => m.workspace_id);
+    const candidateIds = memberWsIds.length
+      ? memberWsIds
+      : ownedWorkspaces?.length === 1 && !nonActiveMembershipForOwnedWorkspace
+        ? [ownedWorkspaces[0].id]
+        : [];
 
-    if (workspaceError) {
-      hasWorkspaceError = true;
-    } else {
-      resolvedWorkspaceRow = (wsData as unknown as SessionWorkspaceRow | null) ?? null;
+    if (candidateIds.length > 0) {
+      const [wsRowsRes, bioRowsRes] = await Promise.all([
+        adminDb
+          .from("workspaces")
+          .select(
+            "id, name, slug, creator_role, status, suspended_reason, owner_id, intended_modules, workspace_kind, instadm_paused, instadm_paused_reason, workspace_entitlements(*)"
+          )
+          .in("id", candidateIds),
+        adminDb
+          .from("bio_profiles")
+          .select("workspace_id, handle")
+          .in("workspace_id", candidateIds),
+      ]);
+
+      if (wsRowsRes.error) {
+        const workspaceError = wsRowsRes.error;
+        if (workspaceError) {
+          hasWorkspaceError = true;
+        }
+      } else if (bioRowsRes.error) {
+        hasWorkspaceError = true;
+      } else {
+        const wsMap = new Map(
+          (wsRowsRes.data || []).map((row) => [
+            row.id,
+            row as unknown as SessionWorkspaceRow,
+          ])
+        );
+        const bioMap = new Map(
+          (bioRowsRes.data || []).map((b) => [b.workspace_id, String(b.handle)])
+        );
+
+        const membershipList = (memberships && memberships.length > 0
+          ? memberships
+          : candidateIds.map((id) => ({
+              workspace_id: id,
+              role: "owner" as WorkspaceMemberRole,
+              status: "active",
+            }))) as Array<{ workspace_id: string; role: string; status: string }>;
+
+        for (const m of membershipList) {
+          if (!VALID_CREATOR_ROLES.has(m.role)) continue;
+          const wsRow = wsMap.get(m.workspace_id);
+          if (!wsRow) continue;
+          const bioHandle = bioMap.get(wsRow.id) ?? null;
+          authorizedWorkspaces.push({
+            workspace: wsRow,
+            membership: {
+              workspace_id: m.workspace_id,
+              role: m.role as WorkspaceMemberRole,
+              status: "active",
+            },
+            hasBioProfile: Boolean(bioHandle),
+            bioHandle,
+            entitlements: extractEvaluatedEntitlements(wsRow),
+          });
+        }
+      }
     }
   }
+
+  const activeMembershipsCount = (memberships || []).length;
+  const typedProfile = (profile as unknown as SessionProfileRow) || null;
+  const primaryBioWsId = typedProfile?.primary_bio_workspace_id ?? null;
+
+  // Deterministic BioLink workspace resolution (preserves personal BioLink across team workspaces)
+  const activeAuthorized = authorizedWorkspaces.filter((entry) =>
+    ["active", "past_due"].includes(entry.workspace.status)
+  );
+  const bioCandidates = authorizedWorkspaces.filter(
+    (entry) =>
+      entry.hasBioProfile ||
+      entry.workspace.workspace_kind === "personal" ||
+      (entry.workspace.intended_modules || []).includes("bio")
+  );
+  const bioEntry =
+    (primaryBioWsId
+      ? authorizedWorkspaces.find((entry) => entry.workspace.id === primaryBioWsId) ?? null
+      : null) ||
+    (bioCandidates.length === 1 ? bioCandidates[0] : null);
+
+  // Explicit InstaDM workspace resolution from validated HttpOnly cookie or unambiguous single workspace
+  let instadmEntry: AuthorizedWorkspaceEntry | null = null;
+  let invalidWorkspaceSelection = false;
+  let workspaceSelectionRequired = false;
+
+  if (selectedCookie.present) {
+    const matched = selectedCookie.workspaceId
+      ? authorizedWorkspaces.find(
+          (entry) => entry.workspace.id === selectedCookie.workspaceId
+        ) ?? null
+      : null;
+    if (!matched) {
+      invalidWorkspaceSelection = true;
+    } else {
+      instadmEntry = matched;
+    }
+  } else if (activeAuthorized.length === 1) {
+    instadmEntry = activeAuthorized[0];
+  } else if (authorizedWorkspaces.length === 1) {
+    instadmEntry = authorizedWorkspaces[0];
+  } else if (activeAuthorized.length > 1 || authorizedWorkspaces.length > 1) {
+    workspaceSelectionRequired = true;
+  }
+
+  // Determine the single classified workspace for existing state checks
+  const preferredPrimaryOrCookieId =
+    (!invalidWorkspaceSelection && instadmEntry?.workspace.id) ||
+    bioEntry?.workspace.id ||
+    null;
 
   const classified = classifyCreatorAuthState({
     hasUser: true,
     emailConfirmed: true,
     isAdminIdentity: (adminRoles?.length || 0) > 0,
     profileError: false,
-    profile,
+    profile: typedProfile,
     membershipError: extraMembershipError,
     activeMemberships: memberships || [],
     ownershipError: hasOwnershipError,
     ownedWorkspaces,
     nonActiveMembershipForOwnedWorkspace,
     workspaceError: hasWorkspaceError,
-    workspace: resolvedWorkspaceRow,
+    workspace:
+      (preferredPrimaryOrCookieId
+        ? authorizedWorkspaces.find((e) => e.workspace.id === preferredPrimaryOrCookieId)
+            ?.workspace ?? null
+        : authorizedWorkspaces[0]?.workspace ?? null) || null,
+    selectedWorkspaceId:
+      !invalidWorkspaceSelection && instadmEntry ? instadmEntry.workspace.id : null,
+    primaryBioWorkspaceId: bioEntry?.workspace.id ?? primaryBioWsId,
   });
 
-  const activeWorkspace =
-    classified.authState === "active_with_workspace" ? resolvedWorkspaceRow : null;
-  const activeMembership =
-    classified.authState === "active_with_workspace" ? classified.membership : null;
+  // Legitimate multi-workspace InstaDM-only user who has not yet chosen an active workspace
+  // is still authenticated & active (must prompt explicit selection instead of failing with WORKSPACE_AMBIGUOUS).
+  const isLegitimateMultiWorkspacePendingSelection =
+    classified.authState === "inconsistent_state" &&
+    classified.inconsistentReason === "WORKSPACE_AMBIGUOUS" &&
+    activeMembershipsCount > 1 &&
+    authorizedWorkspaces.length > 1 &&
+    activeAuthorized.length >= 1;
 
-  let entitlements: EvaluatedWorkspaceEntitlements | null = null;
-  if (activeWorkspace) {
-    const rawEnt = Array.isArray(activeWorkspace.workspace_entitlements)
-      ? activeWorkspace.workspace_entitlements[0]
-      : activeWorkspace.workspace_entitlements;
-    entitlements = evaluateWorkspaceEntitlements(
-      rawEnt as Record<string, unknown> | undefined,
-      activeWorkspace.intended_modules
-    );
-  }
+  const normalizedAuthState: CreatorAuthState = isLegitimateMultiWorkspacePendingSelection
+    ? typedProfile && typedProfile.account_status !== "active"
+      ? "suspended"
+      : "active_with_workspace"
+    : classified.authState;
+
+  const normalizedInconsistentReason = isLegitimateMultiWorkspacePendingSelection
+    ? null
+    : classified.inconsistentReason;
+
+  const primaryEntry =
+    (preferredPrimaryOrCookieId
+      ? authorizedWorkspaces.find((e) => e.workspace.id === preferredPrimaryOrCookieId) ??
+        null
+      : null) ||
+    bioEntry ||
+    instadmEntry;
+
+  const resolvedWorkspaceRow = primaryEntry?.workspace ?? null;
+  const resolvedMembershipRow = primaryEntry?.membership ?? classified.membership ?? null;
+
+  const activeWorkspace =
+    normalizedAuthState === "active_with_workspace" &&
+    resolvedWorkspaceRow &&
+    ["active", "past_due"].includes(resolvedWorkspaceRow.status)
+      ? resolvedWorkspaceRow
+      : null;
+  const activeMembership = activeWorkspace ? resolvedMembershipRow : null;
+
+  const entitlements = activeWorkspace ? extractEvaluatedEntitlements(activeWorkspace) : null;
 
   return {
-    authState: classified.authState,
-    inconsistentReason: classified.inconsistentReason,
+    authState: normalizedAuthState,
+    inconsistentReason: normalizedInconsistentReason,
     user,
-    profile: profile || null,
+    profile: typedProfile,
     workspace: activeWorkspace,
     resolvedWorkspace: resolvedWorkspaceRow,
     membership: activeMembership,
-    resolvedMembership: classified.membership,
+    resolvedMembership: resolvedMembershipRow,
     entitlements,
-    isSuspended: classified.isSuspended,
+    isSuspended:
+      normalizedAuthState === "suspended" ||
+      normalizedAuthState === "workspace_unavailable" ||
+      classified.isSuspended,
     isAccessUnavailable: classified.isAccessUnavailable,
+    mfaState,
+    mfaRequired,
+    aalCurrentLevel,
+    aalNextLevel,
+    authorizedWorkspaces,
+    bioWorkspace: bioEntry?.workspace ?? null,
+    bioMembership: bioEntry?.membership ?? null,
+    instadmWorkspace: instadmEntry?.workspace ?? null,
+    instadmMembership: instadmEntry?.membership ?? null,
+    invalidWorkspaceSelection,
+    workspaceSelectionRequired,
   };
 }
 
@@ -445,7 +704,9 @@ function throwInconsistentAccessError(reason: string | null): never {
  * Verifies an active, email-confirmed creator session (both pre-onboarding and
  * workspace-provisioned) for account security routes like password change and session revocation.
  */
-export async function requireAuthenticatedCreator(): Promise<AuthenticatedCreatorContext> {
+export async function requireAuthenticatedCreator(options?: {
+  allowMfaPending?: boolean;
+}): Promise<AuthenticatedCreatorContext> {
   const ctx = await getCachedCreatorSessionContext();
 
   if (ctx.authState === "service_unavailable") {
@@ -479,18 +740,28 @@ export async function requireAuthenticatedCreator(): Promise<AuthenticatedCreato
       "Your creator account is not active."
     );
   }
+  if (ctx.mfaRequired && !options?.allowMfaPending) {
+    throw new RouteAccessError(
+      403,
+      "MFA_REQUIRED",
+      "Complete authenticator two-factor verification to continue."
+    );
+  }
 
   return {
     user: ctx.user,
     profile: ctx.profile,
     authState: ctx.authState,
     workspace: ctx.workspace,
+    mfaState: ctx.mfaState,
+    mfaRequired: ctx.mfaRequired,
   };
 }
 
 export async function requireWorkspaceAccess(options?: {
   minRole?: WorkspaceMemberRole;
   module?: "bio" | "instagram_automation" | "none";
+  workspaceId?: string;
 }): Promise<WorkspaceAccessContext> {
   const ctx = await getCachedCreatorSessionContext();
 
@@ -527,7 +798,14 @@ export async function requireWorkspaceAccess(options?: {
         : "Your creator account is not active."
     );
   }
-  if (ctx.authState === "active_no_workspace" || !ctx.workspace || !ctx.membership) {
+  if (ctx.mfaRequired) {
+    throw new RouteAccessError(
+      403,
+      "MFA_REQUIRED",
+      "Complete two-factor verification before accessing workspace resources."
+    );
+  }
+  if (ctx.authState === "active_no_workspace" || !ctx.authorizedWorkspaces.length) {
     throw new RouteAccessError(
       403,
       "WORKSPACE_REQUIRED",
@@ -535,7 +813,76 @@ export async function requireWorkspaceAccess(options?: {
     );
   }
 
-  const role = ctx.membership.role;
+  const targetModule = options?.module || "bio";
+  let selectedEntry: AuthorizedWorkspaceEntry | null = null;
+
+  if (options?.workspaceId) {
+    selectedEntry =
+      ctx.authorizedWorkspaces.find((e) => e.workspace.id === options.workspaceId) ??
+      null;
+    if (!selectedEntry) {
+      throw new RouteAccessError(
+        404,
+        "WORKSPACE_NOT_FOUND",
+        "Workspace not found or access revoked."
+      );
+    }
+  } else if (targetModule === "bio") {
+    if (ctx.bioWorkspace && ctx.bioMembership) {
+      selectedEntry =
+        ctx.authorizedWorkspaces.find((e) => e.workspace.id === ctx.bioWorkspace!.id) ??
+        null;
+    }
+    if (!selectedEntry) {
+      throw new RouteAccessError(
+        403,
+        "BIO_WORKSPACE_REQUIRED",
+        "Claim your personal BioLink handle at /onboarding before using Bio Studio."
+      );
+    }
+  } else {
+    if (ctx.invalidWorkspaceSelection) {
+      throw new RouteAccessError(
+        403,
+        "WORKSPACE_ACCESS_DENIED",
+        "Selected workspace is no longer accessible. Choose another workspace."
+      );
+    }
+    if (ctx.instadmWorkspace) {
+      selectedEntry =
+        ctx.authorizedWorkspaces.find(
+          (e) => e.workspace.id === ctx.instadmWorkspace!.id
+        ) ?? null;
+    } else if (ctx.workspaceSelectionRequired) {
+      throw new RouteAccessError(
+        409,
+        "WORKSPACE_SELECTION_REQUIRED",
+        "Select an active workspace before continuing."
+      );
+    } else if (ctx.bioWorkspace) {
+      selectedEntry =
+        ctx.authorizedWorkspaces.find((e) => e.workspace.id === ctx.bioWorkspace!.id) ??
+        null;
+    }
+  }
+
+  if (!selectedEntry) {
+    throw new RouteAccessError(
+      403,
+      "WORKSPACE_REQUIRED",
+      "No active workspace found. Complete onboarding at /onboarding first."
+    );
+  }
+
+  if (!["active", "past_due"].includes(selectedEntry.workspace.status)) {
+    throw new RouteAccessError(
+      403,
+      "ACCOUNT_SUSPENDED",
+      "This workspace is currently suspended or closed."
+    );
+  }
+
+  const role = selectedEntry.membership.role;
   const minRole = options?.minRole || "editor";
   const roleRank: Record<WorkspaceMemberRole, number> = {
     editor: 1,
@@ -554,10 +901,9 @@ export async function requireWorkspaceAccess(options?: {
     );
   }
 
-  const targetModule = options?.module || "bio";
   let entitlements: EvaluatedWorkspaceEntitlements;
   try {
-    entitlements = await requireEntitlement(ctx.workspace.id, targetModule);
+    entitlements = await requireEntitlement(selectedEntry.workspace.id, targetModule);
   } catch (err) {
     if (err instanceof EntitlementError) {
       throw new RouteAccessError(err.status, err.code, err.message);
@@ -568,9 +914,9 @@ export async function requireWorkspaceAccess(options?: {
   return {
     userId: ctx.user.id,
     userEmail: ctx.user.email || "",
-    workspaceId: ctx.workspace.id,
-    workspaceSlug: ctx.workspace.slug,
-    workspaceName: ctx.workspace.name,
+    workspaceId: selectedEntry.workspace.id,
+    workspaceSlug: selectedEntry.workspace.slug,
+    workspaceName: selectedEntry.workspace.name,
     role,
     entitlements,
   };

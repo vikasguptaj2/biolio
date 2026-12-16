@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
         processing_status: status,
         processed_at: new Date().toISOString(),
         ...(workspaceId ? { workspace_id: workspaceId } : {}),
-        ...(summary ? { redacted_summary: { event: eventType, ...summary } as Json } : {}),
+        ...(summary ? { redacted_summary: { event: eventType, ...summary } } : {}),
       }).eq("id", eventRow!.id);
       if (error) throw new Error("Provider event status could not be saved.");
     };

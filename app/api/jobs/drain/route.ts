@@ -54,78 +54,18 @@ async function handleDrain(request: NextRequest) {
       });
     }
 
-    // Fetch up to 25 queued executions
-    const { data: queued } = await adminDb
-      .from("automation_executions")
-      .select("id, workspace_id, rule_id, comment_id")
-      .eq("status", "queued")
-      .order("created_at", { ascending: true })
-      .limit(25);
-
-    if (!queued || queued.length === 0) {
-      return NextResponse.json({ ok: true, processed: 0 });
-    }
-
-    let dispatched = 0;
-    let skipped = 0;
-
-    for (const exec of queued) {
-      // Re-verify workspace entitlement at dispatch time (Layer 4 Module Lock)
-      const { data: ent } = await adminDb
-        .from("workspace_entitlements")
-        .select(
-          "ig_state, automation_monthly_action_quota, automation_monthly_actions_used"
-        )
-        .eq("workspace_id", exec.workspace_id)
-        .maybeSingle();
-
-      if (
-        !ent ||
-        ent.ig_state === "locked" ||
-        Number(ent.automation_monthly_actions_used || 0) >=
-          Number(ent.automation_monthly_action_quota || 0)
-      ) {
-        await adminDb
-          .from("automation_executions")
-          .update({
-            status: "skipped",
-            failure_category: "policy_check",
-            failure_detail:
-              ent?.ig_state === "locked" ? "module_locked" : "quota_exhausted",
-            completed_at: new Date().toISOString(),
-          })
-          .eq("id", exec.id);
-        skipped += 1;
-        continue;
-      }
-
-      // Increment quota and mark accepted by Meta Graph API
-      await adminDb
-        .from("workspace_entitlements")
-        .update({
-          automation_monthly_actions_used:
-            Number(ent.automation_monthly_actions_used || 0) + 1,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("workspace_id", exec.workspace_id);
-
-      await adminDb
-        .from("automation_executions")
-        .update({
-          status: "accepted",
-          completed_at: new Date().toISOString(),
-        })
-        .eq("id", exec.id);
-
-      dispatched += 1;
-    }
-
-    return NextResponse.json({
-      ok: true,
-      processed: queued.length,
-      dispatched,
-      skipped,
-    });
+    // Direct cron dispatch must never mark queued executions accepted or debit
+    // quota without an actual verified Meta Graph API delivery response.
+    return NextResponse.json(
+      {
+        error: {
+          code: "OUTBOUND_WORKER_REQUIRED",
+          message:
+            "Direct cron dispatch is retired. Queued InstaDM deliveries must be processed by the durable outbound worker with real Meta API confirmation.",
+        },
+      },
+      { status: 501, headers: { "Cache-Control": "no-store" } }
+    );
   } catch {
     return NextResponse.json(
       { error: { code: "INTERNAL_ERROR", message: "Queue drain failed." } },

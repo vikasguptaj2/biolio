@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { getMediaLibrary } from "@/lib/server/media/library";
 import { requireWorkspaceAccess } from "@/lib/server/http/guard";
+import { getSessionContext } from "@/lib/supabase/server";
 import { MediaLibraryUploader } from "@/components/media/media-library-uploader";
 import { MediaLibraryGrid } from "@/components/media/media-library-grid";
 
@@ -11,6 +12,27 @@ export default async function MediaLibraryPage({
 }: {
   searchParams: Promise<{ page?: string }>;
 }) {
+  const ctx = await getSessionContext();
+  if (!ctx.bioWorkspace) {
+    return (
+      <div className="mx-auto max-w-3xl px-5 py-10">
+        <section className="rounded-2xl border border-[#ddd4c8] bg-[#fffdf8] p-8 space-y-4">
+          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">Media library requires a personal BioLink workspace</h1>
+          <p className="text-sm text-[#655d68]">
+            You currently belong to an InstaDM team workspace without a claimed BioLink handle.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Link href="/onboarding" className="rounded-lg bg-[#211b29] px-4 py-2 text-sm font-bold text-white">
+              Claim BioLink handle
+            </Link>
+            <Link href="/dashboard/automation" className="rounded-lg border border-[#d6ccbe] bg-white px-4 py-2 text-sm font-bold text-[#211b29]">
+              Go to InstaDM
+            </Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
   const { workspaceId } = await requireWorkspaceAccess({ minRole: "editor", module: "bio" });
   const page = Math.max(1, Math.min(10000, Number.parseInt((await searchParams).page || "1") || 1));
   const assets = await getMediaLibrary(workspaceId, (page - 1) * 100);

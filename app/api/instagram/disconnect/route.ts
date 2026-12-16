@@ -1,108 +1,86 @@
-import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedText } from "@/lib/server/http/bounded-body";
 import {
-  requireWorkspaceAccess,
-  verifySameOrigin,
   handleRouteError,
+  RouteAccessError,
+  verifySameOrigin,
 } from "@/lib/server/http/guard";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { requireInstadmWorkspaceAccess } from "@/lib/server/instadm/access";
+import {
+  disconnectInstagramAccount,
+  listWorkspaceInstagramAccounts,
+} from "@/lib/server/instadm/accounts/service";
 
-/**
- * INSTAGRAM DISCONNECT HANDLER (`POST /api/instagram/disconnect`)
- * Reference: META_INTEGRATION.md §2, ROUTES_AND_ACCESS.md §4
- *
- * Requirements:
- * 1. Requires workspace session with minRole 'admin'.
- * 2. Enforces same-origin CSRF protection.
- * 3. Deletes private_integrations.instagram_credentials row (purges access token).
- * 4. Updates public.instagram_connections: status = 'revoked', is_paused = true.
- * 5. Pauses all active automation rules to prevent orphaned queue execution.
- * 6. Records security event in public.security_events.
- */
-export async function POST(request: NextRequest) {
-  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
-  try {
-    verifySameOrigin(request);
-    const ctx = await requireWorkspaceAccess({
-      minRole: "admin",
-      module: "instagram_automation",
-    });
+async function handleDisconnect(request: NextRequest) {
+  verifySameOrigin(request);
 
-    const db = createAdminClient();
+  let bodyObj: Record<string, unknown> = {};
+  const rawBody = await readBoundedText(request, 4_096);
+  if (rawBody.trim()) {
+    try {
+      const parsed = JSON.parse(rawBody) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Expected object");
+      }
+      bodyObj = parsed as Record<string, unknown>;
+    } catch {
+      throw new RouteAccessError(400, "VALIDATION_ERROR", "Disconnect payload must be JSON.");
+    }
+  }
 
-    // 1. Fetch connection ID for this workspace
-    const { data: connection } = await db
-      .from("instagram_connections")
-      .select("id")
-      .eq("workspace_id", ctx.workspaceId)
-      .maybeSingle();
+  const sp = request.nextUrl.searchParams;
+  const workspaceId =
+    (typeof bodyObj.workspaceId === "string" && bodyObj.workspaceId.trim()) ||
+    sp.get("workspaceId")?.trim() ||
+    undefined;
+  let connectionId =
+    (typeof bodyObj.connectionId === "string" && bodyObj.connectionId.trim()) ||
+    sp.get("connectionId")?.trim() ||
+    "";
+  const reason =
+    typeof bodyObj.reason === "string" && bodyObj.reason.trim()
+      ? bodyObj.reason.trim()
+      : "creator_disconnected";
 
-    if (!connection) {
-      return NextResponse.json(
-        { ok: true, message: "No active Instagram connection found." },
-        { status: 200 }
+  const ctx = await requireInstadmWorkspaceAccess({
+    workspaceId,
+    permission: "channels.manage",
+  });
+
+  if (!connectionId) {
+    const { accounts } = await listWorkspaceInstagramAccounts(ctx);
+    if (accounts.length === 0) {
+      throw new RouteAccessError(404, "NOT_FOUND", "No connected Instagram accounts found in this workspace.");
+    }
+    if (accounts.length > 1) {
+      throw new RouteAccessError(
+        409,
+        "CONNECTION_SELECTION_REQUIRED",
+        "Multiple Instagram accounts are connected. Specify connectionId to disconnect one."
       );
     }
+    connectionId = accounts[0].id;
+  }
 
-    // 2. Delete encrypted access credentials
-    const { error: credErr } = await db.rpc("delete_instagram_credentials", {
-      p_connection_id: connection.id,
-    });
-    if (credErr) {
-      throw new Error("Failed to purge Instagram credentials.");
-    }
+  const res = await disconnectInstagramAccount(ctx, connectionId, reason);
+  return NextResponse.json(
+    { ok: true, status: "disconnected", ...res },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
+}
 
-    // 3. Mark connection as revoked and paused
-    const { error: connErr } = await db
-      .from("instagram_connections")
-      .update({
-        status: "revoked",
-        is_paused: true,
-        webhook_subscribed: false,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", connection.id);
-    if (connErr) {
-      throw new Error("Failed to revoke Instagram connection.");
-    }
-
-    // 4. Pause all active rules for this workspace
-    await db
-      .from("automation_rules")
-      .update({
-        is_enabled: false,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("workspace_id", ctx.workspaceId);
-
-    // 5. Security event log entry
-    try {
-      await db.from("security_events").insert({
-        event_type: "instagram.disconnect",
-        actor_user_id: ctx.userId,
-        ip_hmac: "workspace_admin_action",
-        endpoint: "/api/instagram/disconnect",
-        severity: "low",
-        details: {
-          workspace_id: ctx.workspaceId,
-          connection_id: connection.id,
-          actor_role: ctx.role,
-        },
-      });
-    } catch {
-      // Non-fatal if audit table is inaccessible
-    }
-
-    return NextResponse.json(
-      {
-        ok: true,
-        status: "disconnected",
-        message: "Instagram account disconnected and credentials safely purged.",
-      },
-      { status: 200 }
-    );
+export async function POST(request: NextRequest) {
+  try {
+    return await handleDisconnect(request);
   } catch (error) {
     return handleRouteError(error);
   }
 }
 
+export async function DELETE(request: NextRequest) {
+  try {
+    return await handleDisconnect(request);
+  } catch (error) {
+    return handleRouteError(error);
+  }
+}

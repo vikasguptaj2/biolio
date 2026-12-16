@@ -1,34 +1,39 @@
 import "server-only";
-import crypto from "crypto";
+import crypto from "node:crypto";
 import { getServerEnv } from "@/lib/server/config/env";
+import {
+  generateOAuthNonce,
+  signInstagramOAuthState,
+  verifyInstagramOAuthState,
+} from "@/lib/server/instadm/security/credentials";
 
 /**
  * ENCRYPTED TOKEN & OAUTH STATE CRYPTOGRAPHIC UTILITIES (`lib/server/crypto/token.ts`)
  *
  * Implements AES-256-GCM authenticated encryption for Instagram access tokens at rest.
- * Closes Findings: B-02, F-06, META_INTEGRATION §3
+ * Strictly avoids falling back to `ADMIN_SESSION_SECRET` or `SUPABASE_SERVICE_ROLE_KEY`
+ * so admin and service-role keys are never coupled to creator OAuth/token crypto.
  */
 
 function deriveEncryptionKey(): Buffer {
   const env = getServerEnv();
   const secretSource =
-    env.TOKEN_ENCRYPTION_SECRET ||
-    env.ADMIN_SESSION_SECRET ||
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    "";
+    env.INSTAGRAM_TOKEN_ENCRYPTION_KEY || env.TOKEN_ENCRYPTION_SECRET || "";
   if (secretSource.length < 32) {
-    throw new Error("A 32-character TOKEN_ENCRYPTION_SECRET is required to encrypt integration tokens.");
+    throw new Error(
+      "A 32-character INSTAGRAM_TOKEN_ENCRYPTION_KEY or TOKEN_ENCRYPTION_SECRET is required to encrypt integration tokens."
+    );
   }
-  return crypto.createHash("sha256").update(secretSource).digest();
+  return crypto.createHash("sha256").update(secretSource, "utf8").digest();
 }
 
 /**
- * Encrypts a sensitive string (such as an OAuth access token) using AES-256-GCM.
- * Output format: enc$v1$<ivHex>$<authTagHex>$<ciphertextHex>
+ * Encrypts a sensitive string using AES-256-GCM (`enc$v1$<ivHex>$<authTagHex>$<ciphertextHex>`).
+ * Prefer `encryptInstagramCredentials()` in new InstaDM code paths for key-ID rotation support.
  */
 export function encryptToken(plaintext: string): string {
   const key = deriveEncryptionKey();
-  const iv = crypto.randomBytes(12); // 96-bit IV recommended for GCM
+  const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
 
   const ciphertext = Buffer.concat([
@@ -41,7 +46,7 @@ export function encryptToken(plaintext: string): string {
 }
 
 /**
- * Decrypts a token encrypted with AES-256-GCM.
+ * Decrypts a token encrypted with `encryptToken()`.
  */
 export function decryptToken(encrypted: string): string {
   const parts = encrypted.split("$");
@@ -66,75 +71,47 @@ export function decryptToken(encrypted: string): string {
 }
 
 /**
- * Generates an HMAC-signed single-use OAuth state token for Instagram connection.
- * Valid for 10 minutes.
+ * Generates an HMAC-signed single-use OAuth state token bound to workspace & user.
  */
 export function generateOAuthState(params: {
   workspaceId: string;
   userId: string;
+  nonce?: string;
+  loginProduct?: "instagram_login" | "sandbox";
+  targetConnectionId?: string | null;
+  redirectTo?: string | null;
 }): string {
-  const env = getServerEnv();
-  const secret = env.OAUTH_STATE_SECRET || env.ADMIN_SESSION_SECRET;
-  if (secret.length < 32) {
-    throw new Error("A 32-character OAUTH_STATE_SECRET is required to sign OAuth state.");
-  }
-  const exp = Date.now() + 10 * 60 * 1000; // 10 minutes
-  const nonce = crypto.randomBytes(16).toString("hex");
-
-  const payload = JSON.stringify({
-    w: params.workspaceId,
-    u: params.userId,
-    exp,
-    n: nonce,
+  const nonce = params.nonce || generateOAuthNonce().rawNonce;
+  return signInstagramOAuthState({
+    workspaceId: params.workspaceId,
+    userId: params.userId,
+    nonce,
+    loginProduct: params.loginProduct ?? "instagram_login",
+    targetConnectionId: params.targetConnectionId ?? null,
+    redirectTo: params.redirectTo ?? null,
+    ttlSeconds: 600,
   });
-
-  const payloadB64 = Buffer.from(payload, "utf8").toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", secret)
-    .update(payloadB64)
-    .digest("base64url");
-
-  return `${payloadB64}.${signature}`;
 }
 
 /**
- * Verifies and unpacks an Instagram OAuth state token.
+ * Verifies and unpacks an Instagram OAuth state token without unsafe secret fallbacks.
  */
 export function verifyOAuthState(state: string): {
   workspaceId: string;
   userId: string;
+  nonce: string;
+  loginProduct: "instagram_login" | "sandbox";
+  targetConnectionId?: string | null;
+  redirectTo?: string | null;
 } | null {
-  try {
-    const env = getServerEnv();
-    const secret = env.OAUTH_STATE_SECRET || env.ADMIN_SESSION_SECRET;
-    if (secret.length < 32) return null;
-    const [payloadB64, signature] = state.split(".");
-    if (!payloadB64 || !signature) return null;
-
-    const expectedSig = crypto
-      .createHmac("sha256", secret)
-      .update(payloadB64)
-      .digest("base64url");
-
-    const bufA = Buffer.from(signature, "utf8");
-    const bufB = Buffer.from(expectedSig, "utf8");
-    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
-      return null;
-    }
-
-    const payload = JSON.parse(
-      Buffer.from(payloadB64, "base64url").toString("utf8")
-    );
-    if (!payload.exp || Date.now() > payload.exp) {
-      return null; // Expired
-    }
-
-    return {
-      workspaceId: payload.w,
-      userId: payload.u,
-    };
-  } catch {
-    return null;
-  }
+  const verified = verifyInstagramOAuthState(state);
+  if (!verified) return null;
+  return {
+    workspaceId: verified.workspaceId,
+    userId: verified.userId,
+    nonce: verified.nonce,
+    loginProduct: verified.loginProduct,
+    targetConnectionId: verified.targetConnectionId ?? null,
+    redirectTo: verified.redirectTo ?? null,
+  };
 }
-

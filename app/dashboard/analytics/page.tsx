@@ -99,8 +99,28 @@ export default async function AnalyticsDashboardPage({
 }) {
   const params = await searchParams;
   const days = params.range === "7d" ? 7 : params.range === "90d" ? 90 : 30;
-  const { workspace } = await getSessionContext();
-  if (!workspace) return null;
+  const { bioWorkspace } = await getSessionContext();
+  if (!bioWorkspace) {
+    return (
+      <div className="mx-auto max-w-3xl px-5 py-10">
+        <section className="rounded-2xl border border-[#ddd4c8] bg-[#fffdf8] p-8 space-y-4">
+          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">Portfolio analytics require a BioLink workspace</h1>
+          <p className="text-sm text-[#655d68]">
+            Claim your personal BioLink handle to track public site impressions and link clicks, or manage your InstaDM workspaces.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Link href="/onboarding" className="rounded-lg bg-[#211b29] px-4 py-2 text-sm font-bold text-white">
+              Claim BioLink handle
+            </Link>
+            <Link href="/dashboard/automation" className="rounded-lg border border-[#d6ccbe] bg-white px-4 py-2 text-sm font-bold text-[#211b29]">
+              Open InstaDM
+            </Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
+  const workspace = bioWorkspace;
 
   const supabase = await createClient();
   const now = new Date();

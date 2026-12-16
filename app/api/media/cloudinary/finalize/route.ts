@@ -180,8 +180,9 @@ export async function POST(request: NextRequest) {
       p_cloudinary_public_id: resource.public_id || publicId,
       p_format: format,
       p_bytes: bytes,
-      p_width: width,
-      p_height: height,
+      // PostgreSQL finalize_media_upload accepts NULL dimensions; supabase gen types omits PG param nullability.
+      p_width: width as unknown as number,
+      p_height: height as unknown as number,
     });
 
     if (finalizeRpcError || !finalizedRaw || typeof finalizedRaw !== "object" || Array.isArray(finalizedRaw)) {

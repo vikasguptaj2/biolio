@@ -54,5 +54,12 @@ enable_signup = true
 double_confirm_changes = true
 enable_confirmations = true
 
+[auth.mfa]
+max_enrolled_factors = 10
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
 [edge_runtime]
 enabled = false

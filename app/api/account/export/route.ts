@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedText } from "@/lib/server/http/bounded-body";
 import {
   requireWorkspaceAccess,
   handleRouteError,
+  RouteAccessError,
   verifySameOrigin,
 } from "@/lib/server/http/guard";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -18,7 +20,26 @@ import { createAdminClient } from "@/lib/supabase/admin";
 export async function POST(request: NextRequest) {
   try {
     verifySameOrigin(request);
-    const ctx = await requireWorkspaceAccess({ minRole: "owner", module: "none" });
+    const rawBody = await readBoundedText(request, 2_048);
+    let workspaceId: string | undefined;
+    if (rawBody.trim()) {
+      try {
+        const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Invalid JSON");
+        }
+        if (typeof parsed.workspaceId === "string" && parsed.workspaceId.trim()) {
+          workspaceId = parsed.workspaceId.trim();
+        }
+      } catch {
+        throw new RouteAccessError(400, "INVALID_BODY", "Export request options must be a JSON object.");
+      }
+    }
+    const ctx = await requireWorkspaceAccess({
+      minRole: "owner",
+      module: "none",
+      workspaceId,
+    });
 
     const db = createAdminClient();
 
