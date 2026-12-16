@@ -185,18 +185,26 @@ test("Public handle routes, analytics blogPostId, account export/delete, and Ins
   assert.match(deleteRoute, /account\.erasure_request/);
   assert.match(deleteRoute, /delete_instagram_credentials/);
 
+  const accountsService = readRel("lib/server/instadm/accounts/service.ts");
+  assert.match(accountsService, /publicSiteOrigin/);
+  assert.match(accountsService, /instadm_upsert_instagram_connection/);
+  assert.match(accountsService, /instadm_disconnect_instagram_connection/);
+  assert.match(accountsService, /instadm_get_instagram_credentials/);
+  assert.match(accountsService, /instadm_rotate_instagram_credentials/);
+
   const igConnect = readRel("app/api/instagram/connect/route.ts");
   assert.match(igConnect, /publicSiteOrigin/);
+  assert.match(igConnect, /startInstagramConnectOAuth/);
 
   const igCallback = readRel("app/api/instagram/callback/route.ts");
   assert.match(igCallback, /publicSiteOrigin/);
-  assert.match(igCallback, /upsert_instagram_credentials/);
+  assert.match(igCallback, /completeInstagramOAuthCallback/);
 
   const igDisconnect = readRel("app/api/instagram/disconnect/route.ts");
-  assert.match(igDisconnect, /delete_instagram_credentials/);
+  assert.match(igDisconnect, /disconnectInstagramAccount/);
 
   const igRefresh = readRel("app/api/jobs/refresh-tokens/route.ts");
-  assert.match(igRefresh, /(?:get|upsert)_instagram_credentials/);
+  assert.match(igRefresh, /refreshExpiringInstagramTokens/);
 });
 
 test("App Router error/not-found boundaries and form label accessibility", () => {

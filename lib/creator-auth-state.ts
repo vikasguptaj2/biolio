@@ -44,6 +44,8 @@ export interface ClassifyCreatorAuthInput {
   nonActiveMembershipForOwnedWorkspace?: boolean;
   workspaceError?: boolean;
   workspace?: ClassifiedWorkspaceRow | null;
+  selectedWorkspaceId?: string | null;
+  primaryBioWorkspaceId?: string | null;
 }
 
 export interface ClassifiedCreatorAuthResult {
@@ -137,20 +139,33 @@ export function classifyCreatorAuthState(
   const profileSuspended = input.profile.account_status !== "active";
 
   const activeMemberships = input.activeMemberships || [];
+  let chosenRawMembership: ClassifiedMembershipRow | null = null;
   if (activeMemberships.length > 1) {
-    return {
-      authState: "inconsistent_state",
-      isSuspended: profileSuspended,
-      isAccessUnavailable: false,
-      inconsistentReason: "WORKSPACE_AMBIGUOUS",
-      membership: null,
-      workspaceId: null,
-    };
+    const selectedMatch = input.selectedWorkspaceId
+      ? activeMemberships.find((m) => m.workspace_id === input.selectedWorkspaceId) ?? null
+      : null;
+    const primaryMatch =
+      !selectedMatch && !input.selectedWorkspaceId && input.primaryBioWorkspaceId
+        ? activeMemberships.find((m) => m.workspace_id === input.primaryBioWorkspaceId) ?? null
+        : null;
+    chosenRawMembership = selectedMatch || primaryMatch;
+    if (!chosenRawMembership) {
+      return {
+        authState: "inconsistent_state",
+        isSuspended: profileSuspended,
+        isAccessUnavailable: false,
+        inconsistentReason: "WORKSPACE_AMBIGUOUS",
+        membership: null,
+        workspaceId: null,
+      };
+    }
+  } else if (activeMemberships.length === 1) {
+    chosenRawMembership = activeMemberships[0];
   }
 
   let resolvedMembership: ClassifiedCreatorAuthResult["membership"] = null;
-  if (activeMemberships.length === 1) {
-    const raw = activeMemberships[0];
+  if (chosenRawMembership) {
+    const raw = chosenRawMembership;
     if (!VALID_ROLES.has(raw.role)) {
       return {
         authState: "inconsistent_state",

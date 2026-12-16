@@ -29,7 +29,12 @@ export async function GET(request: NextRequest) {
     if (next === "/auth/reset-password" || next === "/reset-password") {
       return creatorRedirect("/auth/reset-password");
     }
-    return creatorRedirect(creatorDestination(next, Boolean(ctx.workspace)));
+    if (ctx.mfaRequired) {
+      return creatorRedirect("/auth/mfa?next=" + encodeURIComponent(next));
+    }
+    return creatorRedirect(
+      creatorDestination(next, Boolean(ctx.workspace || ctx.authorizedWorkspaces.length > 0))
+    );
   } catch {
     return authUnavailable(retry);
   }

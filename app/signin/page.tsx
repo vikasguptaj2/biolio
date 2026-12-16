@@ -297,7 +297,14 @@ function SignInScreen() {
               <ShieldCheck className="h-3.5 w-3.5 text-[#277a67]" aria-hidden="true" />
               Encrypted Supabase Auth
             </span>
-            <Link href="/signup" className="font-bold text-[#211b29] hover:text-[#f36b3f]">
+            <Link
+              href={
+                sanitizeNextPath(nextParam).startsWith("/invite/")
+                  ? `/signup?next=${encodeURIComponent(sanitizeNextPath(nextParam))}`
+                  : "/signup"
+              }
+              className="font-bold text-[#211b29] hover:text-[#f36b3f]"
+            >
               New creator? Create account &rarr;
             </Link>
           </div>

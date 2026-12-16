@@ -4,6 +4,7 @@ import { useState, useSyncExternalStore, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { resolveBioTemplate } from "@/lib/design-tokens";
+import { sanitizeNextPath } from "@/lib/creator-navigation";
 import { continuationPath } from "@/lib/creator-auth-flow";
 import { validatePasswordPolicy } from "@/lib/password-policy";
 import { createClient } from "@/lib/supabase/client";
@@ -59,10 +60,14 @@ function SignUpScreen() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const requestedTemplate = searchParams?.get("template");
+  const requestedNext = sanitizeNextPath(
+    searchParams?.get("next") || searchParams?.get("redirectTo")
+  );
   const onboardingParams = new URLSearchParams();
   if (cleanHandle) onboardingParams.set("handle", cleanHandle);
   if (requestedTemplate) onboardingParams.set("template", resolveBioTemplate(requestedTemplate).id);
   const onboardingPath = onboardingParams.size ? `/onboarding?${onboardingParams}` : "/onboarding";
+  const postAuthPath = requestedNext.startsWith("/invite/") ? requestedNext : onboardingPath;
 
   async function handleContinueWithGoogle(e: React.FormEvent) {
     e.preventDefault();
@@ -79,7 +84,7 @@ function SignUpScreen() {
         provider: "google",
         options: {
           redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
-            onboardingPath
+            postAuthPath
           )}`,
           queryParams: {
             prompt: "select_account",
@@ -130,7 +135,7 @@ function SignUpScreen() {
             preferred_handle: CREATOR_HANDLE_REGEX.test(cleanHandle) ? cleanHandle : undefined,
           },
           emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
-            onboardingPath
+            postAuthPath
           )}`,
         },
       });
@@ -142,7 +147,7 @@ function SignUpScreen() {
       }
 
       if (data?.session && data.user) {
-        window.location.replace(continuationPath(onboardingPath));
+        window.location.replace(continuationPath(postAuthPath));
         return;
       }
 
@@ -173,7 +178,7 @@ function SignUpScreen() {
       const res = await fetch("/api/auth/resend-confirmation", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: cleanEmail, next: onboardingPath }),
+        body: JSON.stringify({ email: cleanEmail, next: postAuthPath }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -393,7 +398,11 @@ function SignUpScreen() {
             Encrypted Supabase Auth
           </span>
           <Link
-            href={requestedTemplate || cleanHandle ? `/signin?next=${encodeURIComponent(onboardingPath)}` : "/signin"}
+            href={
+              postAuthPath !== "/onboarding"
+                ? `/signin?next=${encodeURIComponent(postAuthPath)}`
+                : "/signin"
+            }
             className="font-bold text-[#211b29] hover:text-[#f36b3f]"
           >
             Already a creator? Sign in &rarr;

@@ -77,6 +77,9 @@ export interface AccountErasureDeps {
     dataRequestId: string;
   }): Promise<void>;
   findInstagramConnectionId(workspaceId: string): Promise<string | null>;
+  findInstagramConnectionIds?(workspaceId: string): Promise<string[]>;
+  checkAccountClosureSafety?(userId: string, primaryWorkspaceId: string): Promise<void>;
+  cleanupSecondaryWorkspaces?(userId: string, primaryWorkspaceId: string, nowIso: string): Promise<void>;
   deleteInstagramCredentials(connectionId: string): Promise<void>;
   revokeInstagramConnection(connectionId: string, nowIso: string): Promise<void>;
   disableAutomationRules(workspaceId: string, nowIso: string): Promise<void>;
@@ -191,6 +194,11 @@ async function runRemainingErasureSteps(
     state,
   } = input;
 
+  // 0. Multi-workspace safety guard before any audit/mutation when supported
+  if (!state.auditLogged && deps.checkAccountClosureSafety) {
+    await deps.checkAccountClosureSafety(userId, workspaceId);
+  }
+
   // 1. Mandatory DPDP audit record before mutating PII
   if (!state.auditLogged) {
     try {
@@ -214,11 +222,15 @@ async function runRemainingErasureSteps(
     }
   }
 
-  // 2. Purge Instagram credentials & revoke connection
+  // 2. Purge all Instagram credentials & revoke connections (supports 1..N multi-account workspaces)
   if (!state.igRevoked) {
     try {
-      const connectionId = await deps.findInstagramConnectionId(workspaceId);
-      if (connectionId) {
+      const idsToRevoke = deps.findInstagramConnectionIds
+        ? await deps.findInstagramConnectionIds(workspaceId)
+        : [await deps.findInstagramConnectionId(workspaceId)].filter(
+            (id): id is string => Boolean(id)
+          );
+      for (const connectionId of idsToRevoke) {
         await deps.deleteInstagramCredentials(connectionId);
         await deps.revokeInstagramConnection(connectionId, nowIso);
       }
@@ -286,6 +298,21 @@ async function runRemainingErasureSteps(
         503,
         "ERASURE_INCOMPLETE",
         "Could not close workspace. Submit confirmation again to resume closure."
+      );
+    }
+  }
+
+  // 5b. Clean up joined/secondary workspaces cleanly (remove memberships, close solo workspaces)
+  if (deps.cleanupSecondaryWorkspaces) {
+    try {
+      await deps.cleanupSecondaryWorkspaces(userId, workspaceId, nowIso);
+    } catch (err) {
+      rethrowIfLeaseLost(err);
+      await persistStepError(deps, requestId, state, "secondary_workspace_cleanup", leaseOwner);
+      throw new AccountErasureError(
+        503,
+        "ERASURE_INCOMPLETE",
+        "Could not clean up secondary workspace memberships. Submit confirmation again to finish closure."
       );
     }
   }

@@ -127,15 +127,24 @@ test("B-03 & B-14: Instagram webhook enforces X-Hub-Signature-256 and self-comme
     path.join(repoRoot, "app/api/webhooks/instagram/route.ts"),
     "utf8"
   );
+  const normContent = fs.readFileSync(
+    path.join(repoRoot, "lib/server/instadm/webhooks/normalizer.ts"),
+    "utf8"
+  );
   assert.equal(
     igContent.includes("x-hub-signature-256"),
     true,
     "Instagram webhook must verify x-hub-signature-256"
   );
   assert.equal(
-    igContent.includes("commenterId === igBusinessAccountId"),
+    igContent.includes("verifyMetaWebhookSignature"),
     true,
-    "Instagram webhook must suppress self-comments"
+    "Instagram webhook must delegate signature checking to raw-bytes verifier"
+  );
+  assert.equal(
+    normContent.includes("self_comment") && normContent.includes("senderId === accountId"),
+    true,
+    "Instagram normalizer must suppress self-comments"
   );
 });
 
@@ -222,7 +231,14 @@ test("B-25: Every top-level static route directory under app/ is reserved in SQL
     ),
     "utf8"
   );
-  const combinedSql = sql006 + "\n" + sql010;
+  const sqlReserveInvite = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "supabase/migrations/20261216060000_reserve_invite_handle.sql"
+    ),
+    "utf8"
+  );
+  const combinedSql = sql006 + "\n" + sql010 + "\n" + sqlReserveInvite;
 
   const appEntries = fs.readdirSync(path.join(repoRoot, "app"), {
     withFileTypes: true,

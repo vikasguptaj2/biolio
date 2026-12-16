@@ -28,11 +28,19 @@ test("B-02: No hardcoded fallback password or secret exists in lib/admin-auth.ts
 
 test("B-03 & B-14 & F-06: Instagram webhook enforces X-Hub-Signature-256, self-comment suppression, and schema alignment", () => {
   const igWebhookPath = path.join(webRoot, "app", "api", "webhooks", "instagram", "route.ts");
+  const sigHelperPath = path.join(webRoot, "lib", "server", "instadm", "webhooks", "signature.ts");
+  const normHelperPath = path.join(webRoot, "lib", "server", "instadm", "webhooks", "normalizer.ts");
+  const repoHelperPath = path.join(webRoot, "lib", "server", "instadm", "webhooks", "repository.ts");
   const igWebhookContent = fs.readFileSync(igWebhookPath, "utf8");
+  const sigContent = fs.readFileSync(sigHelperPath, "utf8");
+  const normContent = fs.readFileSync(normHelperPath, "utf8");
+  const repoContent = fs.readFileSync(repoHelperPath, "utf8");
+
   assert.match(igWebhookContent, /x-hub-signature-256/, "Must check X-Hub-Signature-256");
-  assert.match(igWebhookContent, /timingSafeEqual/, "Must use constant-time signature comparison");
-  assert.match(igWebhookContent, /commenterId === igBusinessAccountId/, "Must suppress self-comments");
-  assert.match(igWebhookContent, /provider_event_id/, "Must use schema-aligned provider_event_id");
+  assert.match(igWebhookContent, /verifyMetaWebhookSignature/, "Must verify raw body via Phase 5 HMAC module");
+  assert.match(sigContent, /timingSafeEqual/, "Signature helper must use constant-time signature comparison");
+  assert.match(normContent, /self_comment/, "Normalizer must suppress self-comments");
+  assert.match(repoContent, /instadm_enqueue_inbound_event_v2/, "Repository must persist atomically into instadm_inbound_events");
 });
 
 test("B-09: proxy.ts narrows matcher to private routes and removes legacy middleware alias", () => {
@@ -89,7 +97,9 @@ test("B-25: Every top-level static route directory under app/ is reserved in SQL
   );
   const migration016Path = path.join(webRoot, "supabase", "migrations", "016_v6_compliance_and_reserved_routes.sql");
   const migration016 = fs.existsSync(migration016Path) ? fs.readFileSync(migration016Path, "utf8") : "";
-  const migrationsCombined = (migration009 + migration010 + migration016).toLowerCase();
+  const migrationInvitePath = path.join(webRoot, "supabase", "migrations", "20261216060000_reserve_invite_handle.sql");
+  const migrationInvite = fs.existsSync(migrationInvitePath) ? fs.readFileSync(migrationInvitePath, "utf8") : "";
+  const migrationsCombined = (migration009 + migration010 + migration016 + migrationInvite).toLowerCase();
 
   for (const dir of staticDirs) {
     assert.equal(

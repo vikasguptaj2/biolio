@@ -19,9 +19,11 @@ import { validatePasswordPolicy } from "@/lib/password-policy";
 import { createClient } from "@/lib/supabase/client";
 import { PasswordField } from "@/components/auth/password-field";
 import { PasswordRequirements } from "@/components/auth/password-requirements";
+import { CreatorMfaPanel } from "@/components/creator/mfa-settings-panel";
 import { saveWorkspaceSettings } from "./save";
 
 interface WorkspaceSettingsFormProps {
+  workspaceId?: string;
   name: string;
   role: string;
   handle: string | null;
@@ -31,9 +33,14 @@ interface WorkspaceSettingsFormProps {
   hasPasswordLogin?: boolean;
   hasGoogleLogin?: boolean;
   emailUpdated?: boolean;
+  mfaEnabled?: boolean;
+  mfaEnabledAt?: string | null;
+  mfaRemainingRecoveryCodes?: number;
+  mfaJustReset?: boolean;
 }
 
 export function WorkspaceSettingsForm({
+  workspaceId,
   name,
   role,
   handle,
@@ -43,6 +50,10 @@ export function WorkspaceSettingsForm({
   hasPasswordLogin = true,
   hasGoogleLogin = false,
   emailUpdated = false,
+  mfaEnabled = false,
+  mfaEnabledAt = null,
+  mfaRemainingRecoveryCodes = 0,
+  mfaJustReset = false,
 }: WorkspaceSettingsFormProps) {
   // Workspace metadata state
   const [saving, setSaving] = useState(false);
@@ -88,7 +99,7 @@ export function WorkspaceSettingsForm({
     setSaving(true);
     setStatusMsg(null);
     try {
-      const result = await saveWorkspaceSettings(workspaceName, creatorRole);
+      const result = await saveWorkspaceSettings(workspaceName, creatorRole, workspaceId);
       setFailed(!result.ok);
       setStatusMsg(result.message);
     } catch {
@@ -213,6 +224,7 @@ export function WorkspaceSettingsForm({
       const res = await fetch("/api/account/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(workspaceId ? { workspaceId } : {}),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -246,7 +258,10 @@ export function WorkspaceSettingsForm({
       const res = await fetch("/api/account/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmSlug: confirmSlug.trim().toLowerCase() }),
+        body: JSON.stringify({
+          confirmSlug: confirmSlug.trim().toLowerCase(),
+          ...(workspaceId ? { workspaceId } : {}),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -518,6 +533,14 @@ export function WorkspaceSettingsForm({
             </div>
           )}
         </div>
+
+        <CreatorMfaPanel
+          initialEnabled={mfaEnabled}
+          initialEnabledAt={mfaEnabledAt}
+          initialRemainingRecoveryCodes={mfaRemainingRecoveryCodes}
+          hasPasswordLogin={hasPasswordLogin}
+          mfaJustReset={mfaJustReset}
+        />
 
         {/* Active Sessions */}
         <div className="border-t border-[#eee6dc] pt-6 space-y-3">

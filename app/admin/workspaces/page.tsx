@@ -2,7 +2,7 @@ import Link from "next/link";
 import { normalizeDatabaseSearchTerm } from "@/lib/search-term";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdminPagePermission } from "@/lib/admin-auth";
-import { WorkspaceStatusControl } from "@/components/admin/admin-controls";
+import { WorkspaceInstadmPauseControl, WorkspaceStatusControl } from "@/components/admin/admin-controls";
 import { ExternalLink, Globe2, UserRound, Users } from "lucide-react";
 
 export const instant = false;
@@ -23,14 +23,14 @@ export default async function AdminWorkspacesPage({
   const offset = (page - 1) * PAGE_SIZE;
 
   const adminDb = createAdminClient();
-  let workspaces: Array<{ id: string; owner_id: string; name: string; slug: string; status: string; created_at: string }> = [];
+  let workspaces: Array<{ id: string; owner_id: string; name: string; slug: string; status: string; workspace_kind?: string; instadm_paused?: boolean; created_at: string }> = [];
   let error: unknown = null;
   let hasMore = false;
 
   if (!rawSearch || search) {
     let wsQuery = adminDb
       .from("workspaces")
-      .select("id,owner_id,name,slug,status,created_at");
+      .select("id,owner_id,name,slug,status,workspace_kind,instadm_paused,created_at");
     if (search) {
       const pattern = `"*${search}*"`;
       wsQuery = wsQuery.or(`slug.ilike.${pattern},name.ilike.${pattern}`);
@@ -100,7 +100,7 @@ export default async function AdminWorkspacesPage({
                   <td className="px-4 py-3"><div className="flex items-center gap-1.5 font-semibold text-[#514754]"><UserRound className="h-3 w-3" />{profile?.full_name || "Creator"}</div><div className="mt-0.5 text-[10px] text-[#7c727e]">{profile?.email || "Profile unavailable"}</div><div className="mt-1 text-[9px] uppercase text-[#7c727e]">Account {profile?.account_status || "unknown"}</div></td>
                   <td className="px-4 py-3">{bio ? <div className="space-y-1"><div className="flex items-center gap-1.5 text-[#514754]"><Globe2 className="h-3 w-3" />/{bio.handle}</div><span className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${publicBio ? "bg-emerald-100 text-emerald-800" : "bg-[#f0eafa] text-[#655574]"}`}>{publicBio ? "Published" : bio.moderation_state !== "normal" ? bio.moderation_state : "Draft"}</span>{publicBio ? <Link href={`/${bio.handle}`} target="_blank" className="ml-2 inline-flex items-center gap-1 text-[10px] font-bold text-[#c45a3a] hover:underline">Open <ExternalLink className="h-2.5 w-2.5" /></Link> : null}</div> : <span className="text-[#7c727e]">No Bio profile</span>}</td>
                   <td className="px-4 py-3 text-[#7c727e]">{new Date(workspace.created_at).toLocaleDateString()}</td>
-                  <td className="px-4 py-3"><WorkspaceStatusControl workspaceId={workspace.id} currentStatus={workspace.status} canManage={actor.permissions.includes("workspaces.suspend")} /></td>
+                  <td className="px-4 py-3"><WorkspaceStatusControl workspaceId={workspace.id} currentStatus={workspace.status} canManage={actor.permissions.includes("workspaces.suspend")} /><WorkspaceInstadmPauseControl workspaceId={workspace.id} paused={Boolean(workspace.instadm_paused)} canManage={actor.permissions.includes("workspaces.suspend")} /></td>
                 </tr>;
               }) : <tr><td colSpan={5} className="px-4 py-10 text-center text-[#7c727e]">No creator workspaces found.</td></tr>}
             </tbody>

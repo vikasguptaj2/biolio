@@ -17,6 +17,7 @@ const STATIC_ROOT_SEGMENTS = new Set([
   "dashboard",
   "faq",
   "forgot-password",
+  "invite",
   "onboarding",
   "pricing",
   "privacy",

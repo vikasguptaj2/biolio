@@ -47,6 +47,9 @@ export async function POST(request: NextRequest) {
     const confirmSlug = typeof parsedBody.confirmSlug === "string"
       ? parsedBody.confirmSlug.trim().toLowerCase()
       : "";
+    const requestedWorkspaceId = typeof parsedBody.workspaceId === "string"
+      ? parsedBody.workspaceId.trim()
+      : "";
 
     const ctx = await resolveCreatorSessionContext();
 
@@ -58,6 +61,9 @@ export async function POST(request: NextRequest) {
     }
     if (ctx.authState === "unverified" || !ctx.user.email_confirmed_at) {
       throw new RouteAccessError(403, "EMAIL_UNVERIFIED", "Confirm your account email before closing this workspace.");
+    }
+    if (ctx.mfaRequired) {
+      throw new RouteAccessError(403, "MFA_REQUIRED", "Complete two-factor verification before closing your account.");
     }
     if (ctx.authState === "inconsistent_state") {
       if (ctx.inconsistentReason === "WORKSPACE_AMBIGUOUS") {
@@ -71,8 +77,28 @@ export async function POST(request: NextRequest) {
     }
 
     const user = ctx.user;
-    const ws = ctx.resolvedWorkspace;
-    const membership = ctx.resolvedMembership;
+    const requestedEntry = requestedWorkspaceId
+      ? ctx.authorizedWorkspaces.find((entry) => entry.workspace.id === requestedWorkspaceId) || null
+      : null;
+    const ownerBioEntry =
+      ctx.bioWorkspace && ctx.bioMembership?.role === "owner"
+        ? { workspace: ctx.bioWorkspace, membership: ctx.bioMembership }
+        : null;
+    const firstOwnedEntry =
+      ctx.authorizedWorkspaces.find((entry) => entry.membership.role === "owner") || null;
+
+    const ws =
+      requestedEntry?.workspace ||
+      ownerBioEntry?.workspace ||
+      ctx.resolvedWorkspace ||
+      firstOwnedEntry?.workspace ||
+      null;
+    const membership =
+      requestedEntry?.membership ||
+      ownerBioEntry?.membership ||
+      ctx.resolvedMembership ||
+      firstOwnedEntry?.membership ||
+      null;
 
     if (!ws || !membership) {
       throw new RouteAccessError(403, "WORKSPACE_REQUIRED", "No workspace found for this creator account.");
@@ -165,16 +191,126 @@ export async function POST(request: NextRequest) {
             throw new Error("Could not write security audit event.");
           }
         },
+        async checkAccountClosureSafety(targetUserId, primaryWorkspaceId) {
+          const { data: allMyMemberships, error: myErr } = await db
+            .from("workspace_members")
+            .select("workspace_id, role")
+            .eq("user_id", targetUserId)
+            .eq("status", "active");
+          if (myErr) {
+            throw new Error("Could not verify multi-workspace closure safety.");
+          }
+          const otherOwnedIds = (allMyMemberships || [])
+            .filter((row) => row.role === "owner" && row.workspace_id !== primaryWorkspaceId)
+            .map((row) => row.workspace_id);
+          for (const otherWsId of otherOwnedIds) {
+            const { data: activeMembers, error: memErr } = await db
+              .from("workspace_members")
+              .select("user_id, role")
+              .eq("workspace_id", otherWsId)
+              .eq("status", "active");
+            if (memErr) {
+              throw new Error("Could not inspect team workspace members before closure.");
+            }
+            const otherActive = (activeMembers || []).filter((m) => m.user_id !== targetUserId);
+            const otherOwners = otherActive.filter((m) => m.role === "owner");
+            if (otherActive.length > 0 && otherOwners.length === 0) {
+              throw new AccountErasureError(
+                409,
+                "LAST_OWNER",
+                "Transfer ownership or close your shared team workspace before closing your Biolio account."
+              );
+            }
+          }
+        },
+        async cleanupSecondaryWorkspaces(targetUserId, primaryWorkspaceId, nowIso) {
+          const { data: allMyMemberships, error: myErr } = await db
+            .from("workspace_members")
+            .select("workspace_id, role")
+            .eq("user_id", targetUserId)
+            .eq("status", "active");
+          if (myErr) {
+            throw new Error("Could not read secondary workspace memberships.");
+          }
+          for (const row of allMyMemberships || []) {
+            if (row.workspace_id === primaryWorkspaceId) continue;
+            const { data: activeMembers, error: memErr } = await db
+              .from("workspace_members")
+              .select("user_id")
+              .eq("workspace_id", row.workspace_id)
+              .eq("status", "active");
+            if (memErr) {
+              throw new Error("Could not check workspace members during account closure.");
+            }
+            const otherMembers = (activeMembers || []).filter((m) => m.user_id !== targetUserId);
+            // Always leave shared workspaces intact for remaining teammates.
+            if (otherMembers.length > 0) {
+              const { error: removeErr } = await db
+                .from("workspace_members")
+                .update({ status: "removed", updated_at: nowIso })
+                .eq("workspace_id", row.workspace_id)
+                .eq("user_id", targetUserId);
+              if (removeErr) {
+                throw new Error("Could not detach secondary workspace membership.");
+              }
+              continue;
+            }
+            // Solo secondary workspace owned only by this user: revoke IG creds, pause rules, close workspace.
+            const { data: conns, error: connErr } = await db
+              .from("instagram_connections")
+              .select("id")
+              .eq("workspace_id", row.workspace_id);
+            if (connErr) {
+              throw new Error("Could not inspect secondary Instagram connections.");
+            }
+            for (const c of conns || []) {
+              await db.rpc("delete_instagram_credentials", { p_connection_id: c.id });
+              await db
+                .from("instagram_connections")
+                .update({
+                  status: "revoked",
+                  webhook_subscribed: false,
+                  is_paused: true,
+                  ig_username: "deleted",
+                  profile_picture_url: null,
+                  updated_at: nowIso,
+                })
+                .eq("id", c.id);
+            }
+            await db
+              .from("automation_rules")
+              .update({ is_enabled: false, updated_at: nowIso })
+              .eq("workspace_id", row.workspace_id);
+            await db
+              .from("workspaces")
+              .update({
+                status: "closed_anonymized",
+                name: "[Deleted Workspace]",
+                updated_at: nowIso,
+              })
+              .eq("id", row.workspace_id);
+          }
+        },
+        async findInstagramConnectionIds(targetWorkspaceId) {
+          const { data, error } = await db
+            .from("instagram_connections")
+            .select("id")
+            .eq("workspace_id", targetWorkspaceId);
+          if (error) {
+            throw new Error("Could not inspect Instagram connections.");
+          }
+          return (data || []).map((row) => row.id);
+        },
         async findInstagramConnectionId(targetWorkspaceId) {
           const { data, error } = await db
             .from("instagram_connections")
             .select("id")
             .eq("workspace_id", targetWorkspaceId)
-            .maybeSingle();
+            .limit(1);
           if (error) {
             throw new Error("Could not inspect Instagram connection.");
           }
-          return data?.id || null;
+          return data?.[0]?.id || null;
         },
         async deleteInstagramCredentials(connectionId) {
           const { error } = await db.rpc("delete_instagram_credentials", {

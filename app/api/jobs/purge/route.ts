@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
+import { purgeExpiredInboundWebhookEvents } from "@/lib/server/instadm/webhooks/repository";
 import {
   cloudinaryAssetPublicId,
   destroyCloudinaryAuthenticatedAsset,
@@ -66,17 +67,32 @@ export async function GET(request: NextRequest) {
   const results: Record<string, number | null> = {};
   const failedSteps: string[] = [];
 
-  // 1. Purge Instagram webhook events where retention has expired
-  const webhookPurge = await db
-    .from("instagram_webhook_events")
-    .delete({ count: "exact" })
-    .lte("retention_expires_at", nowIso);
+  // 1. Purge Instagram webhook events where retention has expired (legacy + Phase 5 instadm_inbound_events)
+  const [webhookPurge, instadmInboundPurgeRes] = await Promise.all([
+    db
+      .from("instagram_webhook_events")
+      .delete({ count: "exact" })
+      .lte("retention_expires_at", nowIso),
+    purgeExpiredInboundWebhookEvents(500, db)
+      .then((deleted) => ({ ok: true as const, deleted }))
+      .catch((err: unknown) => ({
+        ok: false as const,
+        code: err instanceof Error ? err.message : "PURGE_FAILED",
+      })),
+  ]);
   if (webhookPurge.error) {
     console.error("[jobs/purge] instagram_webhook_events failed", { code: webhookPurge.error.code });
     failedSteps.push("purged_webhook_events");
     results.purged_webhook_events = null;
   } else {
     results.purged_webhook_events = webhookPurge.count ?? 0;
+  }
+  if (!instadmInboundPurgeRes.ok) {
+    console.error("[jobs/purge] instadm_inbound_events failed", { code: instadmInboundPurgeRes.code });
+    failedSteps.push("purged_instadm_inbound_events");
+    results.purged_instadm_inbound_events = null;
+  } else {
+    results.purged_instadm_inbound_events = instadmInboundPurgeRes.deleted;
   }
 
   // 2. Purge expired raw analytics events via authoritative DB RPC (retention_expires_at < now())

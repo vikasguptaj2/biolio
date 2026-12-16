@@ -9,8 +9,36 @@ import { createClient, getSessionContext } from "@/lib/supabase/server";
 export const instant = false;
 
 export default async function DashboardPage() {
-  const { workspace } = await getSessionContext();
-  if (!workspace) return null;
+  const { bioWorkspace, authorizedWorkspaces } = await getSessionContext();
+  if (!bioWorkspace) {
+    if (!authorizedWorkspaces.length) return null;
+    return (
+      <div className="mx-auto max-w-4xl space-y-6 px-5 py-10">
+        <section className="rounded-3xl border border-[#ddd4c8] bg-[#fffdf8] p-8 shadow-xs space-y-4">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#d44d22]">Multi-product creator workspace</p>
+          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">Manage InstaDM or claim your BioLink handle</h1>
+          <p className="max-w-2xl text-sm leading-relaxed text-[#655d68]">
+            Your account belongs to {authorizedWorkspaces.length} InstaDM workspace{authorizedWorkspaces.length === 1 ? "" : "s"}, and you have not claimed a personal BioLink portfolio handle yet.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-2">
+            <Link
+              href="/dashboard/automation"
+              className="inline-flex min-h-11 items-center rounded-lg bg-[#211b29] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#3a3040]"
+            >
+              Open InstaDM workspaces
+            </Link>
+            <Link
+              href="/onboarding"
+              className="inline-flex min-h-11 items-center rounded-lg border border-[#d6ccbe] bg-white px-5 py-2.5 text-sm font-bold text-[#211b29] hover:bg-[#f5ede2]"
+            >
+              Claim personal BioLink handle
+            </Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
+  const workspace = bioWorkspace;
   const db = await createClient();
   const [site, views, clicks, articles, media, inquiries] = await Promise.all([
     getDashboardPortfolio(workspace.id),

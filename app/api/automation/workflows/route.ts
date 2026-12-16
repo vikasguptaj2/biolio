@@ -58,13 +58,14 @@ export async function GET() {
     });
     const adminDb = createAdminClient();
 
-    const [{ data: connection }, { data: rules }, { data: executions }] =
+    const [{ data: connections }, { data: rules }, { data: executions }] =
       await Promise.all([
         adminDb
           .from("instagram_connections")
           .select("*")
           .eq("workspace_id", ctx.workspaceId)
-          .maybeSingle(),
+          .order("connected_at", { ascending: false })
+          .limit(20),
         adminDb
           .from("automation_rules")
           .select("*")
@@ -79,6 +80,8 @@ export async function GET() {
           .limit(30),
       ]);
 
+    const connectionList = connections || [];
+
     return NextResponse.json(
       {
         ok: true,
@@ -88,7 +91,8 @@ export async function GET() {
           slug: ctx.workspaceSlug,
         },
         entitlements: ctx.entitlements,
-        connection: connection || null,
+        connections: connectionList,
+        connection: connectionList[0] || null,
         rules: rules || [],
         executions: executions || [],
       },
@@ -112,125 +116,52 @@ export async function POST(request: NextRequest) {
     const action = String(body.action || "create_rule");
     const adminDb = createAdminClient();
 
-    // Action 1: Connect or Reconnect Instagram Professional Account
-    if (action === "connect_account") {
-      const igUsername = String(body.igUsername || ctx.workspaceSlug)
-        .trim()
-        .replace(/^@/, "")
-        .toLowerCase();
-      const accountType =
-        body.accountType === "BUSINESS" ? "BUSINESS" : "CREATOR";
-
-      const { data: existingConn } = await adminDb
-        .from("instagram_connections")
-        .select("*")
-        .eq("workspace_id", ctx.workspaceId)
-        .maybeSingle();
-
-      let conn = existingConn;
-      if (existingConn) {
-        const { data: updated, error: updErr } = await adminDb
-          .from("instagram_connections")
-          .update({
-            ig_username: igUsername,
-            account_type: accountType,
-            status: "connected",
-            webhook_subscribed: true,
-            connected_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", existingConn.id)
-          .select("*")
-          .single();
-        if (updErr) throw new Error(updErr.message);
-        conn = updated;
-      } else {
-        const { data: inserted, error: insErr } = await adminDb
-          .from("instagram_connections")
-          .insert({
-            workspace_id: ctx.workspaceId,
-            ig_user_id: `178414_${ctx.workspaceId.slice(0, 8)}_${Date.now()
-              .toString()
-              .slice(-4)}`,
-            ig_username: igUsername,
-            account_type: accountType,
-            granted_scopes: [
-              "instagram_business_basic",
-              "instagram_business_manage_comments",
-              "instagram_business_manage_messages",
-            ],
-            webhook_subscribed: true,
-            status: "connected",
-            connected_at: new Date().toISOString(),
-          })
-          .select("*")
-          .single();
-        if (insErr) throw new Error(insErr.message);
-        conn = inserted;
-      }
-
-      return NextResponse.json(
-        { ok: true, connection: conn },
-        { headers: { "Cache-Control": "no-store" } }
+    // Instagram accounts can only be connected or disconnected via official OAuth endpoints.
+    if (action === "connect_account" || action === "disconnect_account") {
+      throw new RouteAccessError(
+        410,
+        "DIRECT_CONNECTION_MUTATION_REMOVED",
+        "Use /api/instagram/connect or /api/instagram/disconnect to manage verified Instagram connections."
       );
     }
 
-    // Action 2: Disconnect Instagram Account
-    if (action === "disconnect_account") {
-      await adminDb
-        .from("instagram_connections")
-        .update({
-          status: "not_connected",
-          webhook_subscribed: false,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("workspace_id", ctx.workspaceId);
+    // Action: Create Automation Rule against an explicit verified Instagram connection
+    const requestedConnectionId =
+      typeof body.connectionId === "string" ? body.connectionId.trim() : "";
 
-      return NextResponse.json(
-        { ok: true, disconnected: true },
-        { headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    // Action 3: Create Automation Rule
-    // Ensure instagram_connections row exists for this workspace so composite FK holds
-    let { data: connection } = await adminDb
+    let connQuery = adminDb
       .from("instagram_connections")
       .select("*")
       .eq("workspace_id", ctx.workspaceId)
-      .maybeSingle();
+      .eq("status", "connected");
 
-    if (!connection) {
-      const { data: autoConn, error: autoConnErr } = await adminDb
-        .from("instagram_connections")
-        .insert({
-          workspace_id: ctx.workspaceId,
-          ig_user_id: `178414_${ctx.workspaceId.slice(0, 8)}_${Date.now()
-            .toString()
-            .slice(-4)}`,
-          ig_username: ctx.workspaceSlug,
-          account_type: "CREATOR",
-          granted_scopes: [
-            "instagram_business_basic",
-            "instagram_business_manage_comments",
-            "instagram_business_manage_messages",
-          ],
-          webhook_subscribed: true,
-          status: "connected",
-          connected_at: new Date().toISOString(),
-        })
-        .select("*")
-        .single();
-
-      if (autoConnErr || !autoConn) {
-        throw new RouteAccessError(
-          422,
-          "VALIDATION_ERROR",
-          autoConnErr?.message || "Failed to initialize Instagram connection."
-        );
-      }
-      connection = autoConn;
+    if (requestedConnectionId) {
+      connQuery = connQuery.eq("id", requestedConnectionId);
     }
+
+    const { data: matchingConns, error: connLookupErr } = await connQuery.limit(2);
+    if (connLookupErr) {
+      throw new RouteAccessError(
+        503,
+        "CONNECTION_LOOKUP_FAILED",
+        "Could not verify the workspace Instagram connection."
+      );
+    }
+    if (!matchingConns || matchingConns.length === 0) {
+      throw new RouteAccessError(
+        409,
+        "NO_CONNECTED_INSTAGRAM_ACCOUNT",
+        "Connect an Instagram Business or Creator account via OAuth before creating automations."
+      );
+    }
+    if (!requestedConnectionId && matchingConns.length > 1) {
+      throw new RouteAccessError(
+        422,
+        "CONNECTION_ID_REQUIRED",
+        "Select which connected Instagram account this automation belongs to."
+      );
+    }
+    const connection = matchingConns[0];
 
     // Check active rule quota
     const { count: activeRulesCount } = await adminDb
@@ -275,8 +206,17 @@ export async function POST(request: NextRequest) {
     let destinationUrl: string | null = body.destinationUrl
       ? String(body.destinationUrl).trim()
       : `https://biolio.site/${ctx.workspaceSlug}`;
-    if (destinationUrl && !destinationUrl.startsWith("https://")) {
-      destinationUrl = `https://${destinationUrl.replace(/^http:\/\//i, "")}`;
+    if (destinationUrl) {
+      let parsedDest: URL;
+      try {
+        parsedDest = new URL(destinationUrl);
+      } catch {
+        throw new RouteAccessError(422, "VALIDATION_ERROR", "destinationUrl must be a valid https:// URL.");
+      }
+      if (parsedDest.protocol !== "https:") {
+        throw new RouteAccessError(422, "VALIDATION_ERROR", "destinationUrl must use the https:// scheme.");
+      }
+      destinationUrl = parsedDest.toString();
     }
 
     const sendPublicReply =

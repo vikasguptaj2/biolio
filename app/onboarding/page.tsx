@@ -26,7 +26,8 @@ async function VerifiedOnboarding({ searchParams }: PageProps) {
   ) {
     redirect("/dashboard");
   }
-  if (ctx.workspace) redirect(creatorDestination(path, true));
+  if (ctx.mfaRequired) redirect("/auth/mfa?next=" + encodeURIComponent(path));
+  if (ctx.bioWorkspace) redirect(creatorDestination(path, true));
   const preferred = ctx.user.user_metadata?.preferred_handle;
   return <OnboardingForm name={ctx.profile?.full_name || ""} preferredHandle={typeof preferred === "string" ? preferred.slice(0, 30) : ""} />;
 }

@@ -226,16 +226,26 @@ export function createAdminErasureDeps(
         throw new Error("Could not write security audit event.");
       }
     },
+    async findInstagramConnectionIds(targetWorkspaceId) {
+      const { data, error } = await db
+        .from("instagram_connections")
+        .select("id")
+        .eq("workspace_id", targetWorkspaceId);
+      if (error) {
+        throw new Error("Could not inspect Instagram connections.");
+      }
+      return (data || []).map((row) => row.id);
+    },
     async findInstagramConnectionId(targetWorkspaceId) {
       const { data, error } = await db
         .from("instagram_connections")
         .select("id")
         .eq("workspace_id", targetWorkspaceId)
-        .maybeSingle();
+        .limit(1);
       if (error) {
         throw new Error("Could not inspect Instagram connection.");
       }
-      return data?.id || null;
+      return data?.[0]?.id || null;
     },
     async deleteInstagramCredentials(connectionId) {
       const { error } = await db.rpc("delete_instagram_credentials", {

@@ -1,6 +1,25 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { connection } from "next/server";
+import {
+  BarChart3,
+  BookOpen,
+  ExternalLink,
+  Globe,
+  Image as ImageIcon,
+  Inbox,
+  LayoutDashboard,
+  LogOut,
+  Settings,
+  ShieldAlert,
+} from "lucide-react";
+import { CreatorSidebar } from "@/components/dashboard/creator-sidebar";
 import { DashboardNavLink } from "@/components/dashboard/nav-link";
+import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
+import { resolveInstadmAccessSnapshot } from "@/lib/server/instadm/access";
+import { getSessionContext } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
   robots: {
@@ -8,23 +27,6 @@ export const metadata: Metadata = {
     follow: false,
   },
 };
-import Link from "next/link";
-import { redirect } from "next/navigation";
-import { connection } from "next/server";
-import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
-import { getSessionContext } from "@/lib/supabase/server";
-import {
-  LayoutDashboard,
-  Globe,
-  BarChart3,
-  Image as ImageIcon,
-  Settings,
-  ExternalLink,
-  LogOut,
-  ShieldAlert,
-  BookOpen,
-  Inbox,
-} from "lucide-react";
 
 export default function DashboardLayout({
   children,
@@ -63,9 +65,8 @@ async function DashboardSessionLayout({
 }: {
   children: React.ReactNode;
 }) {
-  // Supabase auth may inspect token expiry with Date.now(). Do this only after
-  // a request exists so Next's Cache Components prerender never runs auth code.
   await connection();
+  const ctx = await getSessionContext();
   const {
     authState,
     inconsistentReason,
@@ -73,10 +74,13 @@ async function DashboardSessionLayout({
     profile,
     workspace,
     resolvedWorkspace,
+    bioWorkspace,
+    authorizedWorkspaces,
     entitlements: sessionEntitlements,
     isSuspended,
     isAccessUnavailable,
-  } = await getSessionContext();
+    mfaRequired,
+  } = ctx;
 
   if (authState === "suspended" || authState === "workspace_unavailable" || isSuspended) {
     const isClosed = resolvedWorkspace?.status === "closed_anonymized";
@@ -114,7 +118,9 @@ async function DashboardSessionLayout({
           <p className="mt-2 text-sm text-[#7c727e]">
             Biolio could not verify your workspace access. Please retry shortly or contact support if this continues.
           </p>
-          <Link href="/dashboard" prefetch={false} className="mt-5 inline-flex rounded-lg bg-[#211b29] px-4 py-2 text-sm font-bold text-white">Try again</Link>
+          <Link href="/dashboard" prefetch={false} className="mt-5 inline-flex rounded-lg bg-[#211b29] px-4 py-2 text-sm font-bold text-white">
+            Try again
+          </Link>
         </section>
       </main>
     );
@@ -149,9 +155,24 @@ async function DashboardSessionLayout({
 
   if (authState === "anonymous" || !user) redirect("/signin");
   if (authState === "unverified" || !user.email_confirmed_at) redirect("/signin?error=unverified");
-  if (authState === "active_no_workspace" || !workspace) redirect("/onboarding");
+  if (mfaRequired) redirect("/auth/mfa");
+  if (authState === "active_no_workspace" || !authorizedWorkspaces.length) {
+    redirect("/onboarding");
+  }
 
-  const { liveHandle, profile: site } = await getDashboardPortfolio(workspace.id);
+  const targetBioWs = bioWorkspace;
+  const [portfolio, instadmSnapshot] = await Promise.all([
+    targetBioWs ? getDashboardPortfolio(targetBioWs.id) : Promise.resolve({ liveHandle: null, profile: null, unavailable: false }),
+    resolveInstadmAccessSnapshot({ sessionContext: ctx }),
+  ]);
+
+  const workspaceDisplayName =
+    portfolio.profile?.display_name ||
+    targetBioWs?.name ||
+    instadmSnapshot.activeWorkspace?.name ||
+    workspace?.name ||
+    "Creator workspace";
+
   const nav = [
     { href: "/dashboard", title: "Overview", Icon: LayoutDashboard },
     { href: "/dashboard/bio", title: "Website studio", Icon: Globe },
@@ -162,44 +183,52 @@ async function DashboardSessionLayout({
     { href: "/dashboard/settings", title: "Settings", Icon: Settings },
   ];
 
+  const bioNavNodes = (
+    <nav
+      aria-label="Creator navigation"
+      className="flex gap-1 overflow-x-auto pb-3 md:flex-col md:overflow-visible md:pb-0"
+    >
+      {nav.map(({ href, title, Icon }) => (
+        <DashboardNavLink key={href} href={href}>
+          <Icon size={16} aria-hidden="true" />
+          {title}
+        </DashboardNavLink>
+      ))}
+    </nav>
+  );
+
   return (
-    <div className="min-h-screen bg-[#f4efe7] text-[#211b29] md:grid md:grid-cols-[225px_minmax(0,1fr)]">
+    <div className="min-h-screen bg-[#f4efe7] text-[#211b29] md:grid md:grid-cols-[240px_minmax(0,1fr)]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-[#211b29] focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
       >
         Skip to content
       </a>
-      <aside className="flex min-w-0 flex-col gap-4 bg-[#211b29] px-4 pt-4 text-white md:sticky md:top-0 md:h-dvh md:gap-7 md:overflow-y-auto md:px-5 md:py-6">
-        <div className="flex items-center justify-between gap-3">
-          <Link href="/dashboard" aria-label="Biolio dashboard" className="font-display text-3xl font-extrabold tracking-tight">biolio<span className="text-[#ff936c]">.</span></Link>
-          <form action="/auth/signout" method="post"><button className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold text-[#f1d9cf]"><LogOut size={15}/> Sign out</button></form>
-        </div>
-        <div className="hidden border-y border-white/15 py-4 md:block">
-          <div className="truncate text-sm font-semibold">{site?.display_name || workspace.name}</div>
-          {site?.handle && <div className="mt-1 truncate text-xs text-[#c6bac9]">@{site.handle}</div>}
-        </div>
-        <nav aria-label="Creator navigation" className="flex gap-1 overflow-x-auto pb-3 md:flex-col md:overflow-visible md:pb-0">
-          {nav.map(({ href, title, Icon }) => <DashboardNavLink key={href} href={href}><Icon size={16} aria-hidden />{title}</DashboardNavLink>)}
-        </nav>
-        {liveHandle && <Link href={`/${liveHandle}`} target="_blank" rel="noopener" className="mt-auto hidden min-h-11 items-center justify-between rounded-lg bg-[#ede9dd] px-4 text-sm font-bold text-[#211b29] md:flex">Open published site <ExternalLink size={15} /></Link>}
-      </aside>
+      <CreatorSidebar
+        workspaceDisplayName={workspaceDisplayName}
+        bioHandle={portfolio.profile?.handle || targetBioWs?.slug || null}
+        liveHandle={portfolio.liveHandle}
+        hasBioWorkspace={Boolean(targetBioWs)}
+        instadmSnapshot={instadmSnapshot}
+        bioNavNodes={bioNavNodes}
+      />
       <div className="min-w-0">
         <header className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-[#e2d9cd] px-4 py-3 text-xs md:px-8">
           <span className="truncate font-semibold">{profile?.full_name || user.email || "Creator workspace"}</span>
           <div className="flex shrink-0 items-center gap-2.5">
-            {liveHandle && (
+            {portfolio.liveHandle && (
               <Link
-                href={`/${liveHandle}`}
+                href={`/${portfolio.liveHandle}`}
                 target="_blank"
                 rel="noopener"
                 className="inline-flex min-h-9 items-center gap-1 rounded-md border border-[#d6ccbe] bg-[#fffdf8] px-2.5 py-1 font-semibold text-[#211b29] md:hidden"
               >
                 <span>Live site</span>
-                <ExternalLink size={13} aria-hidden />
+                <ExternalLink size={13} aria-hidden="true" />
               </Link>
             )}
-            <span className="shrink-0 text-[#615767]">{sessionEntitlements?.activePlanLabel}</span>
+            <span className="shrink-0 text-[#615767]">{sessionEntitlements?.activePlanLabel || "Biolio Creator"}</span>
           </div>
         </header>
         <main id="main-content" className="min-w-0">{children}</main>

@@ -1,0 +1,34 @@
+Upstream provenance: https://github.com/demogar/conversa
+Pinned commit: e729bc18744d1a27b60c907d1ad1b245aea993e8
+Ported pure domain modules adapted into lib/server/instagram/conversa-core.ts:
+- packages/shared/src/enums.ts
+- packages/shared/src/limits.ts
+- packages/shared/src/capabilities.ts
+- packages/shared/src/keywords.ts
+- packages/shared/src/template.ts
+- packages/shared/src/schemas/common.ts
+- packages/shared/src/schemas/automation.ts
+- apps/api/src/modules/engine/automation-selector.ts
+- apps/api/src/modules/channels/instagram/instagram-webhook.parser.ts
+
+MIT License
+
+Copyright (c) 2026 Demóstenes García and the Conversa contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

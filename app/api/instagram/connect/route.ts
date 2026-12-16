@@ -1,71 +1,90 @@
-import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
-import {
-  requireWorkspaceAccess,
-  handleRouteError,
-  RouteAccessError,
-} from "@/lib/server/http/guard";
-import { generateOAuthState } from "@/lib/server/crypto/token";
-import { getServerEnv } from "@/lib/server/config/env";
 import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
+import { readBoundedJson } from "@/lib/server/http/bounded-body";
+import { handleRouteError, verifySameOrigin } from "@/lib/server/http/guard";
+import { requireInstadmWorkspaceAccess } from "@/lib/server/instadm/access";
+import { startInstagramConnectOAuth } from "@/lib/server/instadm/accounts/service";
 
 /**
- * INSTAGRAM OAUTH CONNECT INITIATOR (`GET /api/instagram/connect`)
- * Reference: META_INTEGRATION.md §2
+ * INSTAGRAM OAUTH CONNECT INITIATOR (`GET / POST /api/instagram/connect`)
  *
- * Requirements:
- * 1. Requires authenticated workspace session with minRole 'admin'.
- * 2. Enforces automation module entitlement (Starter / Pro / Bundle).
- * 3. Generates cryptographically signed, single-use, 10-minute state nonce.
- * 4. Redirects to Meta's official Instagram Login dialog.
+ * Uses official Instagram API with Instagram Login (`INSTAGRAM_APP_ID`),
+ * binds a single-use DB nonce (`private_integrations.oauth_nonces`), and signs
+ * HMAC-SHA256 OAuth state. Live mode stays locked while automationPaused is true.
  */
 export async function GET(request: NextRequest) {
-  if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
   try {
-    const ctx = await requireWorkspaceAccess({
-      minRole: "admin",
-      module: "instagram_automation",
+    const sp = request.nextUrl.searchParams;
+    const workspaceId = sp.get("workspaceId")?.trim() || undefined;
+    const targetConnectionId = sp.get("connectionId")?.trim() || null;
+    const redirectTo = sp.get("redirectTo")?.trim() || null;
+    const format = sp.get("format")?.trim() || "";
+
+    const ctx = await requireInstadmWorkspaceAccess({
+      workspaceId,
+      permission: "channels.manage",
     });
 
-    getServerEnv();
-    const metaAppId = process.env.META_APP_ID || process.env.INSTAGRAM_APP_ID;
+    const result = await startInstagramConnectOAuth(ctx, {
+      requestOrigin: publicSiteOrigin(request.nextUrl.origin),
+      targetConnectionId,
+      redirectTo,
+    });
 
-    if (!metaAppId) {
-      throw new RouteAccessError(
-        500,
-        "META_APP_NOT_CONFIGURED",
-        "Meta App ID is not configured on this server."
+    if (format === "json") {
+      return NextResponse.json(
+        { ok: true, ...result },
+        { headers: { "Cache-Control": "private, no-store" } }
       );
     }
 
-    const state = generateOAuthState({
-      workspaceId: ctx.workspaceId,
-      userId: ctx.userId,
+    return NextResponse.redirect(result.url, {
+      status: 302,
+      headers: { "Cache-Control": "private, no-store" },
     });
-
-    const origin = publicSiteOrigin(request.nextUrl.origin);
-
-    const redirectUri = `${origin}/api/instagram/callback`;
-
-    // Permissions needed for automated comment replies and private DMs
-    const scopes = [
-      "instagram_business_basic",
-      "instagram_business_manage_comments",
-      "instagram_business_manage_messages",
-    ].join(",");
-
-    const metaAuthUrl = new URL("https://www.instagram.com/oauth/authorize");
-    metaAuthUrl.searchParams.set("enable_fb_login", "0");
-    metaAuthUrl.searchParams.set("force_authentication", "1");
-    metaAuthUrl.searchParams.set("client_id", metaAppId);
-    metaAuthUrl.searchParams.set("redirect_uri", redirectUri);
-    metaAuthUrl.searchParams.set("response_type", "code");
-    metaAuthUrl.searchParams.set("scope", scopes);
-    metaAuthUrl.searchParams.set("state", state);
-
-    return NextResponse.redirect(metaAuthUrl.toString(), 302);
   } catch (error) {
     return handleRouteError(error);
   }
 }
 
+export async function POST(request: NextRequest) {
+  try {
+    verifySameOrigin(request);
+    const body = await readBoundedJson(
+      request,
+      4_096,
+      "OAuth connect payload must be a JSON object."
+    );
+
+    const workspaceId =
+      typeof body.workspaceId === "string" && body.workspaceId.trim()
+        ? body.workspaceId.trim()
+        : undefined;
+    const targetConnectionId =
+      typeof body.connectionId === "string" && body.connectionId.trim()
+        ? body.connectionId.trim()
+        : null;
+    const redirectTo =
+      typeof body.redirectTo === "string" && body.redirectTo.trim()
+        ? body.redirectTo.trim()
+        : null;
+
+    const ctx = await requireInstadmWorkspaceAccess({
+      workspaceId,
+      permission: "channels.manage",
+    });
+
+    const result = await startInstagramConnectOAuth(ctx, {
+      requestOrigin: publicSiteOrigin(request.nextUrl.origin),
+      targetConnectionId,
+      redirectTo,
+    });
+
+    return NextResponse.json(
+      { ok: true, ...result },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
+  } catch (error) {
+    return handleRouteError(error);
+  }
+}

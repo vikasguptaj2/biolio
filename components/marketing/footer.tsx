@@ -92,9 +92,12 @@ export function MarketingFooter() {
         {/* Bottom bar */}
         <div className="pt-8 border-t border-[#342b3d] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#7c727e]">
           <div>&copy; 2026 Biolio. All rights reserved.</div>
-          <div className="flex gap-6">
+          <div className="flex flex-wrap gap-6">
             <Link href="/privacy" className="hover:text-[#b9aebb]">
               Privacy Policy
+            </Link>
+            <Link href="/privacy/data-deletion" className="hover:text-[#b9aebb]">
+              Data Deletion
             </Link>
             <Link href="/terms" className="hover:text-[#b9aebb]">
               Terms of Service
