@@ -11,7 +11,7 @@
 ## 2. Verification Baseline & Known Issues
 
 ### Static Quality Gates (Verified Post-Cleanup)
-- **`pnpm lint`:** Passed (`exit=0`, `49.28s`; 0 errors, 1 pre-existing warning on unused `PRODUCTION_PROJECT_REF` in [scripts/lib/local-env-guard.mjs](../scripts/lib/local-env-guard.mjs)).
+- **`pnpm lint`:** Passed (`exit=0`; 0 errors, resolved unused `PRODUCTION_PROJECT_REF` warning in [scripts/lib/local-env-guard.mjs](../scripts/lib/local-env-guard.mjs)).
 - **`pnpm typecheck`:** Passed (`exit=0`, `7.25s`).
 - **`pnpm test`:** Passed (`exit=0`, `2.35s`; `86` pass, `0` fail, `0` skipped). Updated [tests/phase02-auth.test.mjs](../tests/phase02-auth.test.mjs) to assert the `getCachedCreatorSessionContext` / `getSessionContext` delegation contract alongside `resolveCreatorSessionContext`.
 - **`pnpm build`:** Passed (`exit=0`, `45.4s`).

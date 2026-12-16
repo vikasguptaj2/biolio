@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 
 const PRODUCTION_PROJECT_REF = "ainjrwbmsndsypbblqqo";
 const FORBIDDEN_REMOTE_PROJECT_REFS = [
-  "ainjrwbmsndsypbblqqo",
+  PRODUCTION_PROJECT_REF,
   "gwemtoyfzhzbkolfggpf",
   "uvqmqruezufgbinzpvgd",
 ];

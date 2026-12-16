@@ -20,7 +20,7 @@ Reference [`.env.example`](../.env.example) and [`lib/server/config/env.ts`](../
 | `CLOUDINARY_CLOUD_NAME`, `NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Media CDN + **Server Secret** | **Yes** | Signed authenticated uploads, server proxy, asset deletion; local/E2E sets `CLOUDINARY_FOLDER_PREFIX=biolio-e2e-test/workspaces` |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` | Operator Auth (**Secret**) | **Yes** | Scrypt format `scrypt$16384$8$1$<saltHex>$<hashHex>` generated via `node scripts/admin-password-hash.mjs`; in dotenv files on Windows/Next.js, escape literal `$` (`\$`) where needed or verify parsed value |
 | `ADMIN_SESSION_SECRET`, `ADMIN_SESSION_EPOCH`, `ADMIN_IP_ALLOWLIST` | Admin Session **Secrets** | **Yes** (`>=32` chars secret) | Increment `ADMIN_SESSION_EPOCH` to invalidate all active admin sessions globally |
-| `CRON_SECRET` | Bearer **Secret** | **Yes** | Constant-time auth (`x-cron-secret` or `Authorization: Bearer`) for `/api/jobs/reconcile` (`*/15 * * * *`) and `/api/jobs/purge` (`0 3 * * *`) in `vercel.json` |
+| `CRON_SECRET` | Bearer **Secret** | **Yes** | Constant-time auth (`x-cron-secret` or `Authorization: Bearer`) for `/api/jobs/reconcile` (`0 2 * * *`) and `/api/jobs/purge` (`0 3 * * *`) in `vercel.json` |
 | `VISITOR_HASH_SALT` | Privacy Salt (**Secret**) | **Yes** (`>=32` chars) | Daily HMAC for analytics visitor deduplication and inquiry IP rate-limiting |
 | `COUPON_HASH_PEPPER`, `TOKEN_ENCRYPTION_SECRET`, `OAUTH_STATE_SECRET` | Crypto **Secrets** | Conditional / Future | Kept blank or set safely while commercial billing / IG automation remain paused |
 | `RAZORPAY_*`, `META_*`, `INSTAGRAM_*` | Integration **Secrets** | Optional (Paused) | Must not break Biolio Bio when unset |

@@ -13,10 +13,11 @@ Biolio is a creator digital identity and portfolio platform. This directory (`Pr
    ```powershell
    pnpm install
    ```
-3. Start the isolated local Supabase stack (PostgreSQL 17 + Auth + Mailpit) and reset local migrations:
+3. Start the isolated local Supabase stack (PostgreSQL 17 + Auth + Mailpit), verify local-only targeting (`127.0.0.1` / `localhost` endpoints with zero remote `SUPABASE_DB_URL` or `SUPABASE_PROJECT_REF` overrides), and reset local migrations (in Supabase CLI 3.6.0 `db reset` targets local by default—never pass `--remote`):
    ```powershell
    npx --yes supabase start
-   npx --yes supabase db reset
+   npx --yes supabase status -o env
+   npx --yes supabase db reset --workdir .
    ```
 4. Run the development server:
    ```powershell
