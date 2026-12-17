@@ -41,6 +41,7 @@ export async function POST(request: NextRequest) {
     const summary = await runSandboxQueueCycle({
       requestOrigin: request.nextUrl.origin,
       includeScopeSync: body.includeScopeSync === true,
+      reclaimStaleLeases: body.reclaimStaleLeases === true,
       maxRounds: typeof body.maxRounds === "number" ? body.maxRounds : 4,
     });
 

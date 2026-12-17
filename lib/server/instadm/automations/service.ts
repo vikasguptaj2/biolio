@@ -425,11 +425,7 @@ export async function updateAutomation(
   const updatedRule = saved.rule as AutomationRuleRowLike;
   const [statsMap, trackedLinks] = await Promise.all([
     fetchStatsMap(ctx.workspaceId, [updatedRule.id]),
-    Promise.resolve(
-      (Array.isArray(saved.tracked_links) ? saved.tracked_links : []).map((l) =>
-        mapTrackedLinkRowToDto(l as Parameters<typeof mapTrackedLinkRowToDto>[0])
-      )
-    ),
+    listTrackedLinksForAutomation(ctx.workspaceId, updatedRule.id),
   ]);
 
   return parseAutomationRowToDto(updatedRule, {

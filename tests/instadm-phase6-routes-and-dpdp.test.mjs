@@ -28,7 +28,7 @@ test("Stage 6.12 activity core translates display statuses, compound cursors, an
     stage: "AWAITING_FOLLOW",
   });
   assert.deepEqual(resolveActivityDbStatusFilter("FAILED"), {
-    dbStatuses: ["FAILED", "OUTCOME_UNKNOWN"],
+    dbStatuses: ["FAILED", "OUTCOME_UNKNOWN", "EXPIRED"],
   });
 
   const c = encodeCursor("2026-12-17T08:00:00.000Z", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
@@ -125,7 +125,7 @@ test("Stage 6.12 route handlers enforce RBAC permissions, CSRF same-origin, /l/[
   assert.match(slugSrc, /resolveClientIp/);
   assert.match(slugSrc, /status:\s*302/);
   assert.match(slugSrc, /"Referrer-Policy",\s*"no-referrer"/);
-  assert.match(slugSrc, /"Cache-Control",\s*"no-store"/);
+  assert.match(slugSrc, /"Cache-Control",\s*"(?:private,\s*)?no-store"/);
 
   const proxySrc = fs.readFileSync(path.join(WEB_ROOT, "proxy.ts"), "utf8");
   assert.match(proxySrc, /"l",/);

@@ -3,10 +3,12 @@ import { randomInt } from "node:crypto";
 import type { AutomationResponseDto } from "@/lib/instadm/automation-schemas";
 import {
   MAX_FOLLOW_PROMPTS,
+  planCompleteDeliveryDag,
   planFollowupAfterTap,
   planInitialDeliveryStep,
   resolveActiveGate,
   responseMentionsUsername,
+  type CompleteDeliveryDagPlan,
   type InitialStepPlan,
   type PlannerDependencies,
   type TapFollowupPlan,
@@ -61,9 +63,41 @@ export function createInitialDeliveryPlan(params: {
   );
 }
 
+export function createCompleteDeliveryDagPlan(params: {
+  deliveryId: string;
+  triggerKind: "comment" | "message" | "story_reply";
+  occurredAtIso?: string | null;
+  channelType?: "instagram" | "tiktok";
+  supportsLinkButtons?: boolean;
+  username: string | null;
+  response: AutomationResponseDto;
+  slugsByPosition: ReadonlyMap<number, string>;
+  requestOrigin?: string;
+}): CompleteDeliveryDagPlan {
+  const cap =
+    params.channelType === "tiktok"
+      ? CONVERSA_CHANNEL_CAPABILITIES.TIKTOK
+      : CONVERSA_CHANNEL_CAPABILITIES.INSTAGRAM;
+
+  return planCompleteDeliveryDag(
+    {
+      deliveryId: params.deliveryId,
+      triggerKind: params.triggerKind,
+      occurredAtIso: params.occurredAtIso,
+      username: params.username,
+      response: params.response,
+      slugsByPosition: params.slugsByPosition,
+      postbackPayloadLimit: cap.postbackPayloadLength,
+      supportsLinkButtons: params.supportsLinkButtons ?? cap.linkButtons,
+    },
+    buildRuntimePlannerDeps(params.requestOrigin)
+  );
+}
+
 export function createTapFollowupPlan(params: {
   deliveryId: string;
   channelType?: "instagram" | "tiktok";
+  supportsLinkButtons?: boolean;
   username: string | null;
   followPrompts: number;
   isFollower: boolean | null;
@@ -85,6 +119,7 @@ export function createTapFollowupPlan(params: {
       response: params.response,
       slugsByPosition: params.slugsByPosition,
       postbackPayloadLimit: cap.postbackPayloadLength,
+      supportsLinkButtons: params.supportsLinkButtons ?? cap.linkButtons,
     },
     buildRuntimePlannerDeps(params.requestOrigin)
   );

@@ -5,10 +5,12 @@ import { RouteAccessError } from "@/lib/server/http/guard";
 import { resolveArmedBufferAutomations } from "@/lib/server/instadm/buffer/service";
 import { resolvePendingNextPostScopes } from "@/lib/server/instadm/engine/scope-resolver";
 import { runInboundEngineBatch } from "@/lib/server/instadm/queue/inbound-worker";
+import { reclaimExpiredLeasesV3 } from "@/lib/server/instadm/queue/outbound-queue";
 import {
   runOutboundEngineBatch,
   type OutboundBatchSummary,
 } from "@/lib/server/instadm/queue/outbound-worker";
+import { createEmptyOutboundBatchSummary } from "@/lib/server/instadm/queue/outbound-worker-core";
 import { loadWebhookIngressFlags } from "@/lib/server/instadm/webhooks/ingestion";
 import { evaluateOutboundDispatchPolicy } from "@/lib/server/instadm/webhooks/policy";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -33,6 +35,8 @@ export async function runSandboxQueueCycle(options?: {
   requestOrigin?: string;
   maxRounds?: number;
   includeScopeSync?: boolean;
+  reclaimStaleLeases?: boolean;
+  signal?: AbortSignal;
 }): Promise<SandboxWorkerCycleResult> {
   const nodeEnv = (process.env.NODE_ENV || "development").trim().toLowerCase();
   if (nodeEnv === "production") {
@@ -89,6 +93,10 @@ export async function runSandboxQueueCycle(options?: {
     bufferBound = bufferRes.boundCount;
   }
 
+  if (options?.reclaimStaleLeases) {
+    await reclaimExpiredLeasesV3(adminDb);
+  }
+
   const workerId =
     options?.workerId || `sbx-worker-${process.pid}`;
   const maxRounds = Math.min(Math.max(options?.maxRounds ?? 4, 1), 10);
@@ -98,20 +106,14 @@ export async function runSandboxQueueCycle(options?: {
   let inboundIgnored = 0;
   let inboundFailed = 0;
 
-  const totalOutbound: OutboundBatchSummary = {
-    allowed: true,
-    denialCode: null,
-    claimed: 0,
-    sent: 0,
-    awaitingResponse: 0,
-    skipped: 0,
-    rateLimitedDeferred: 0,
-    retried: 0,
-    deadLettered: 0,
-    outcomeUnknown: 0,
-  };
+  const totalOutbound: OutboundBatchSummary = createEmptyOutboundBatchSummary(
+    true,
+    null
+  );
 
   for (let round = 0; round < maxRounds; round += 1) {
+    if (options?.signal?.aborted) break;
+
     const inRes = await runInboundEngineBatch({
       workerId: `${workerId}-in`,
       providerMode: "sandbox",
@@ -123,12 +125,15 @@ export async function runSandboxQueueCycle(options?: {
     inboundIgnored += inRes.ignored;
     inboundFailed += inRes.retried + inRes.deadLettered;
 
+    if (options?.signal?.aborted) break;
+
     const outRes = await runOutboundEngineBatch({
       workerId: `${workerId}-out`,
       targetMode: "sandbox",
       batchSize: 20,
       leaseSeconds: 60,
       requestOrigin: options?.requestOrigin,
+      signal: options?.signal,
       adminDb,
     });
     totalOutbound.claimed += outRes.claimed;
@@ -139,6 +144,11 @@ export async function runSandboxQueueCycle(options?: {
     totalOutbound.retried += outRes.retried;
     totalOutbound.deadLettered += outRes.deadLettered;
     totalOutbound.outcomeUnknown += outRes.outcomeUnknown;
+    totalOutbound.leaseFenced =
+      (totalOutbound.leaseFenced ?? 0) + (outRes.leaseFenced ?? 0);
+    totalOutbound.lateAcceptanceSaved =
+      (totalOutbound.lateAcceptanceSaved ?? 0) +
+      (outRes.lateAcceptanceSaved ?? 0);
 
     rounds += 1;
     if (inRes.claimed === 0 && outRes.claimed === 0) {

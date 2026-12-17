@@ -56,6 +56,7 @@ export async function POST(request: NextRequest) {
       inquiriesResult,
       rulesResult,
       trackedLinksResult,
+      ruleVersionLinksResult,
       contactsResult,
       deliveriesResult,
       bufferIntegrationResult,
@@ -150,6 +151,12 @@ export async function POST(request: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(500),
       db
+        .from("instadm_rule_version_links")
+        .select("id, rule_id, rule_version_id, position, slug, label, destination_url, is_active, created_at")
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(1000),
+      db
         .from("instadm_contacts")
         .select("id, connection_id, username, display_name, is_follower, interaction_count, first_seen_at, last_seen_at")
         .eq("workspace_id", ctx.workspaceId)
@@ -157,7 +164,7 @@ export async function POST(request: NextRequest) {
         .limit(500),
       db
         .from("instadm_deliveries")
-        .select("id, rule_id, connection_id, trigger_kind, status, stage, matched_keyword, attempt_count, created_at, sent_at")
+        .select("id, rule_id, rule_version_id, connection_id, trigger_kind, status, stage, matched_keyword, attempt_count, delivery_confirmation, reconciled_at, created_at, sent_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
         .limit(500),
@@ -209,6 +216,7 @@ export async function POST(request: NextRequest) {
       ["bio_contact_submissions", inquiriesResult],
       ["automation_rules", rulesResult],
       ["instadm_tracked_links", trackedLinksResult],
+      ["instadm_rule_version_links", ruleVersionLinksResult],
       ["instadm_contacts", contactsResult],
       ["instadm_deliveries", deliveriesResult],
       ["instadm_buffer_integrations", bufferIntegrationResult],
@@ -261,6 +269,7 @@ export async function POST(request: NextRequest) {
       automation: {
         rules: rulesResult.data || [],
         tracked_links: trackedLinksResult.data || [],
+        rule_version_links: ruleVersionLinksResult.data || [],
         contacts: contactsResult.data || [],
         deliveries: deliveriesResult.data || [],
         buffer_integration: bufferIntegrationResult.data || null,

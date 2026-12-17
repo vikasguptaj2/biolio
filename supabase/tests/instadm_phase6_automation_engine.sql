@@ -274,6 +274,14 @@ BEGIN
     RAISE EXCEPTION 'Expected rate slot released: %', v_slot;
   END IF;
 
+  -- Keep SQL claim assertions isolated from any unrelated pre-existing dev sandbox queue rows
+  -- inside this rolled-back test transaction.
+  UPDATE private_integrations.instadm_outbound_queue
+     SET available_at = pg_catalog.clock_timestamp() + INTERVAL '1 hour'
+   WHERE delivery_id <> v_deliv_id
+     AND status IN ('ready', 'delayed', 'leased')
+     AND available_at <= pg_catalog.clock_timestamp() + INTERVAL '1 minute';
+
   -- Claim start job via v3 & finish to AWAITING_RESPONSE ('AWAITING_FOLLOW')
   SELECT * INTO v_claimed FROM public.instadm_claim_outbound_jobs_v3('w6', 'sandbox', 5, 60, 'host') LIMIT 1;
   IF v_claimed.id <> v_job_id OR v_claimed.job_kind <> 'start' THEN

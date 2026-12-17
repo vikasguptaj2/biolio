@@ -89,6 +89,7 @@ test("Stage 6.11 worker, queue, and reconcile source contracts enforce live paus
     "utf8"
   );
   assert.match(outQSrc, /instadm_claim_outbound_jobs_v3/);
+  assert.match(outQSrc, /instadm_claim_outbound_jobs_v4/);
   assert.match(outQSrc, /instadm_finish_outbound_job_v2/);
   assert.match(outQSrc, /instadm_reschedule_outbound_rate_limited_v2/);
   assert.match(outQSrc, /evaluateOutboundDispatchPolicy/);
@@ -97,8 +98,8 @@ test("Stage 6.11 worker, queue, and reconcile source contracts enforce live paus
     path.join(WEB_ROOT, "lib/server/instadm/queue/outbound-worker.ts"),
     "utf8"
   );
-  assert.match(outWSrc, /executeDeliveryStartStep/);
-  assert.match(outWSrc, /executeDeliveryPostbackStep/);
+  assert.match(outWSrc, /claimOutboundJobsBatchV4/);
+  assert.match(outWSrc, /executeLeasedOutboundJob/);
 
   const sbxSrc = fs.readFileSync(
     path.join(WEB_ROOT, "lib/server/instadm/queue/sandbox-worker.ts"),

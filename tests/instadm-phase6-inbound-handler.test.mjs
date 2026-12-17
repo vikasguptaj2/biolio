@@ -106,8 +106,8 @@ test("Stage 6.10 inbound handler & sandbox tap enforce HMAC postback read and PG
   );
   assert.match(handlerSrc, /import "server-only"/);
   assert.match(handlerSrc, /readPostbackToken/);
-  assert.match(handlerSrc, /instadm_enqueue_outbound_delivery_v2/);
-  assert.match(handlerSrc, /instadm_enqueue_outbound_postback/);
+  assert.match(handlerSrc, /instadm_plan_delivery_with_actions/);
+  assert.match(handlerSrc, /instadm_record_postback_continuation_v2/);
   assert.match(handlerSrc, /selectMatchingAutomationForEvent/);
 
   const accountsSrc = fs.readFileSync(

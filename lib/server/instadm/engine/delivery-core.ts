@@ -9,6 +9,159 @@ import type {
   DeliveryActionKind,
   DeliveryActionOutcome,
 } from "../../../instadm/automation-schemas";
+import type { OutboundJobKind } from "../delivery/types";
+import type { ProviderDispatchResult } from "../providers/types";
+
+export interface LeasedOutboundJobInput {
+  id: string;
+  deliveryId: string;
+  actionId: string | null;
+  workspaceId: string;
+  connectionId: string;
+  jobKind: OutboundJobKind;
+  jobContext: Record<string, unknown>;
+  attemptCount: number;
+  maxAttempts: number;
+  deferralCount: number;
+  leaseToken: string;
+  fenceToken: number;
+}
+
+export type LeasedOutboundJobExecutionResult =
+  | {
+      status: "completed";
+      outcome: "sent" | "awaiting_response" | "skipped" | "canceled" | "already_handled";
+      deliveryStatus: string;
+      deliveryStage: string;
+      attemptId?: string | null;
+      actionId?: string | null;
+      providerMessageId?: string | null;
+      lateAcceptanceSaved?: boolean;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      queueSettledByRpc?: boolean;
+    }
+  | {
+      status: "deferred";
+      code: string;
+      retryAfterSeconds: number;
+      nextAvailableAtIso: string;
+      queueSettledByRpc?: boolean;
+    }
+  | {
+      status: "retry_scheduled";
+      attemptId?: string | null;
+      errorCode: string;
+      errorMessage: string;
+      retryAfterSeconds: number;
+      queueSettledByRpc?: boolean;
+    }
+  | {
+      status: "failed";
+      attemptId?: string | null;
+      errorCode: string;
+      errorMessage: string;
+      deliveryStatus: string;
+      queueSettledByRpc?: boolean;
+    }
+  | {
+      status: "outcome_unknown";
+      attemptId?: string | null;
+      errorCode: string;
+      errorMessage: string;
+      queueSettledByRpc?: boolean;
+    }
+  | {
+      status: "lease_fenced";
+      code: string;
+    };
+
+const TERMINAL_OR_LOCKED_STATUSES = new Set([
+  "OUTCOME_UNKNOWN",
+  "CANCELED",
+  "FAILED",
+  "SKIPPED",
+  "SUPPRESSED",
+  "EXPIRED",
+]);
+
+export function isDeliveryTerminalOrLocked(status: string): boolean {
+  return TERMINAL_OR_LOCKED_STATUSES.has(status);
+}
+
+export function isMessagingEligibilityExpired(
+  expiresAtIso: string | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!expiresAtIso) return false;
+  const ms = Date.parse(expiresAtIso);
+  if (Number.isNaN(ms)) return false;
+  return ms <= nowMs;
+}
+
+export function getActiveCooldownRemainingSeconds(
+  cooldownUntilIso: string | null | undefined,
+  nowMs = Date.now()
+): number | null {
+  if (!cooldownUntilIso) return null;
+  const ms = Date.parse(cooldownUntilIso);
+  if (Number.isNaN(ms) || ms <= nowMs) return null;
+  return Math.max(1, Math.min(Math.ceil((ms - nowMs) / 1000), 3600));
+}
+
+export function buildRecordOutcomeRpcFields(
+  dispatchResult: ProviderDispatchResult,
+  planMeta: {
+    nextDeliveryStatus?: string;
+    nextDeliveryStage?: string;
+    incrementFollowPrompts?: boolean;
+    renderedPayload?: Record<string, unknown>;
+    publicReplySentAt?: string | null;
+    publicReplyError?: string | null;
+    isPublicReplyAction?: boolean;
+  }
+): {
+  providerOutcome: ProviderDispatchResult["outcome"];
+  nextDeliveryStatus?: string;
+  nextDeliveryStage?: string;
+  providerMessageId?: string;
+  httpStatus?: number;
+  errorCode?: string;
+  errorSubcode?: string;
+  errorMessage?: string;
+  retryAfterSeconds: number;
+  cooldownSeconds?: number;
+  incrementFollowPrompts: boolean;
+  needsReauth: boolean;
+} {
+  const retryAfter = dispatchResult.retryAfterSeconds ?? (dispatchResult.outcome === "rate_limited" ? 60 : 30);
+
+  if (dispatchResult.outcome === "confirmed_acceptance") {
+    return {
+      providerOutcome: "confirmed_acceptance",
+      nextDeliveryStatus: planMeta.isPublicReplyAction ? undefined : planMeta.nextDeliveryStatus,
+      nextDeliveryStage: planMeta.isPublicReplyAction ? undefined : planMeta.nextDeliveryStage,
+      providerMessageId: dispatchResult.providerMessageId ?? undefined,
+      httpStatus: dispatchResult.httpStatus ?? 200,
+      errorMessage: dispatchResult.sanitizedSummary,
+      retryAfterSeconds: 30,
+      incrementFollowPrompts: Boolean(planMeta.incrementFollowPrompts),
+      needsReauth: false,
+    };
+  }
+
+  return {
+    providerOutcome: dispatchResult.outcome,
+    httpStatus: dispatchResult.httpStatus ?? undefined,
+    errorCode: dispatchResult.errorCode ?? undefined,
+    errorSubcode: dispatchResult.errorSubcode ?? undefined,
+    errorMessage: dispatchResult.sanitizedSummary,
+    retryAfterSeconds: Math.min(Math.max(retryAfter, 1), 3600),
+    cooldownSeconds: dispatchResult.cooldownSeconds ?? undefined,
+    incrementFollowPrompts: false,
+    needsReauth: dispatchResult.outcome === "auth_failure",
+  };
+}
 
 export type DeliveryLoadCheckResult =
   | { proceed: true }

@@ -439,7 +439,7 @@ async function run() {
     assert.equal(redirectResp.status, 302);
     assert.equal(redirectResp.headers.get("location"), "https://example.com/vip-pack");
     assert.equal(redirectResp.headers.get("referrer-policy"), "no-referrer");
-    assert.equal(redirectResp.headers.get("cache-control"), "no-store");
+    assert.equal(redirectResp.headers.get("cache-control"), "private, no-store");
 
     const notFoundResp = await fetch(`${appUrl}/l/unknownslug99`, { redirect: "manual" });
     assert.equal(notFoundResp.status, 404);

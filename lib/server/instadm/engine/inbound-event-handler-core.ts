@@ -73,6 +73,19 @@ export function verifyPostbackDeliveryOwnership(params: {
   if (d.workspaceId !== params.expectedWorkspaceId) return false;
   if (d.connectionId !== params.expectedConnectionId) return false;
   if (d.contactExternalId !== params.senderExternalId) return false;
-  if (d.status !== "AWAITING_RESPONSE") return false;
-  return d.stage === "AWAITING_OPENING" || d.stage === "AWAITING_FOLLOW";
+
+  if (d.status === "AWAITING_RESPONSE") {
+    return d.stage === "AWAITING_OPENING" || d.stage === "AWAITING_FOLLOW";
+  }
+
+  // Allow early interaction hold while opening/follow gate dispatch is still committing
+  if (d.status === "PROCESSING") {
+    return (
+      d.stage === "PENDING" ||
+      d.stage === "AWAITING_OPENING" ||
+      d.stage === "AWAITING_FOLLOW"
+    );
+  }
+
+  return false;
 }

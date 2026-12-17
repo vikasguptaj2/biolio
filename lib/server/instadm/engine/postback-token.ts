@@ -27,7 +27,7 @@ const MIN_SECRET_LENGTH = 32;
 const MIN_VISITOR_SALT_LENGTH = 16;
 
 const SAFE_DELIVERY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
-const TRACKED_LINK_SLUG_RE = /^[A-Za-z0-9]{6,16}$/;
+const TRACKED_LINK_SLUG_RE = /^[A-Za-z0-9]{6,24}$/;
 
 export const TRACKED_LINK_SLUG_ALPHABET =
   "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -156,7 +156,11 @@ export function createPostbackToken(
   if (token.length <= maxLength) {
     return token;
   }
-  return `${COMPACT_PREFIX}.${id}.${fullSig.slice(0, COMPACT_SIGNATURE_LENGTH)}`;
+  const compact = `${COMPACT_PREFIX}.${id}.${fullSig.slice(0, COMPACT_SIGNATURE_LENGTH)}`;
+  if (compact.length > maxLength) {
+    throw new Error("POSTBACK_TOKEN_EXCEEDS_MAX_LENGTH");
+  }
+  return compact;
 }
 
 /**

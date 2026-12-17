@@ -5,17 +5,29 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getChannelWebhookTelemetry } from "../webhooks/repository";
 import {
   fetchGlobalAdminQueueHealthRpc,
+  fetchOutboundDiagnosticsRpc,
   fetchWorkspaceQueueSummaryRpc,
 } from "./repository";
 import type { WorkspaceQueueSummaryDto } from "./types";
 
 export async function getWorkspaceQueueStatus(
   ctx: InstadmAuthorizedContext
-): Promise<WorkspaceQueueSummaryDto> {
-  return fetchWorkspaceQueueSummaryRpc({
-    workspaceId: ctx.workspaceId,
-    providerMode: operatingModeToProviderModeStrict(ctx.mode),
-  });
+): Promise<WorkspaceQueueSummaryDto & { outboundDiagnostics?: Record<string, unknown> }> {
+  const providerMode = operatingModeToProviderModeStrict(ctx.mode);
+  const [summary, outboundDiagnostics] = await Promise.all([
+    fetchWorkspaceQueueSummaryRpc({
+      workspaceId: ctx.workspaceId,
+      providerMode,
+    }),
+    fetchOutboundDiagnosticsRpc({
+      workspaceId: ctx.workspaceId,
+      providerMode,
+    }).catch(() => undefined),
+  ]);
+  return {
+    ...summary,
+    ...(outboundDiagnostics ? { outboundDiagnostics } : {}),
+  };
 }
 
 export async function getGlobalAdminQueueHealth(actor: {
@@ -23,13 +35,15 @@ export async function getGlobalAdminQueueHealth(actor: {
   roleId: string;
 }) {
   const adminDb = createAdminClient();
-  const [queueHealth, webhookTelemetry] = await Promise.all([
+  const [queueHealth, webhookTelemetry, outboundDiagnostics] = await Promise.all([
     fetchGlobalAdminQueueHealthRpc(actor, adminDb),
     getChannelWebhookTelemetry("instagram", adminDb),
+    fetchOutboundDiagnosticsRpc({}, adminDb).catch(() => ({})),
   ]);
 
   return {
     queueHealth,
     webhookTelemetry,
+    outboundDiagnostics,
   };
 }

@@ -41,11 +41,14 @@ export type ChannelStatusDto = ConversaChannelStatus;
 export type DisplayDeliveryStatusDto = ConversaDeliveryStatus;
 
 export type DbDeliveryStatus =
+  | "PLANNED"
   | "QUEUED"
   | "PROCESSING"
   | "AWAITING_RESPONSE"
   | "SENT"
+  | "SUPPRESSED"
   | "FAILED"
+  | "EXPIRED"
   | "OUTCOME_UNKNOWN"
   | "SKIPPED"
   | "CANCELED";
@@ -211,11 +214,17 @@ export interface DeliveryActionDto {
   actionKind: DeliveryActionKind;
   stepTag: string;
   outcome: DeliveryActionOutcome;
+  actionState?: string;
+  dependsOnActionId?: string | null;
   httpStatus: number | null;
   providerMessageId: string | null;
   providerErrorCode: string | null;
   providerErrorSubcode: string | null;
   responseSummary: string | null;
+  providerAcceptedAt?: string | null;
+  outcomeUnknownAt?: string | null;
+  deadLetteredAt?: string | null;
+  canceledAt?: string | null;
   createdAt: string;
   completedAt: string | null;
 }
@@ -246,6 +255,11 @@ export interface DeliveryDto {
   publicReplySentAt: string | null;
   publicReplyError: string | null;
   attempts: number;
+  ruleVersionId?: string | null;
+  deliveryConfirmation?: string | null;
+  messagingEligibilityExpiresAt?: string | null;
+  reconciledAt?: string | null;
+  reconciledBy?: string | null;
   createdAt: string;
   sentAt: string | null;
   failedAt: string | null;
@@ -432,13 +446,16 @@ export function mapDbDeliveryStatusToDisplay(
     case "SENT":
       return "SENT";
     case "FAILED":
+    case "EXPIRED":
     case "OUTCOME_UNKNOWN":
       return "FAILED";
     case "SKIPPED":
     case "CANCELED":
+    case "SUPPRESSED":
       return "SKIPPED";
     case "AWAITING_RESPONSE":
       return stage === "AWAITING_FOLLOW" ? "AWAITING_FOLLOW" : "AWAITING_TAP";
+    case "PLANNED":
     case "QUEUED":
     case "PROCESSING":
     default:
@@ -469,9 +486,12 @@ export function normalizeDeliveryStatusFilter(
     case "SENT":
     case "FAILED":
     case "SKIPPED":
+    case "PLANNED":
     case "QUEUED":
     case "PROCESSING":
     case "AWAITING_RESPONSE":
+    case "SUPPRESSED":
+    case "EXPIRED":
     case "OUTCOME_UNKNOWN":
     case "CANCELED":
       return upper;

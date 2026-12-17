@@ -16,6 +16,10 @@ import type {
 import type { OutboundMessagePayload } from "../providers/types";
 
 export const MAX_FOLLOW_PROMPTS = 3;
+export const DM_TEXT_SAFE_LIMIT = 640;
+export const PUBLIC_REPLY_SAFE_LIMIT = 300;
+export const PRIVATE_REPLY_WINDOW_HOURS = 7 * 24;
+export const DIRECT_MESSAGE_WINDOW_HOURS = 24;
 
 export interface ActiveGatePlan {
   kind: "opening" | "follow_gate";
@@ -48,6 +52,68 @@ export interface InitialStepPlan {
   >;
   outboundMessage: OutboundMessagePayload;
   publicReplyText: string | null;
+  publicReplyVariantIndex: number | null;
+}
+
+export interface CompleteDeliveryDagPlan {
+  deliveryId: string;
+  primaryActionKind: Extract<
+    DeliveryActionKind,
+    "opening_dm" | "follow_gate_dm" | "content_dm"
+  >;
+  primaryStepTag: string;
+  primaryPayload: OutboundMessagePayload;
+  hasGate: boolean;
+  hasFollowGate: boolean;
+  finalPayload: OutboundMessagePayload;
+  plannedPublicReplyText: string | null;
+  plannedPublicReplyVariantIndex: number | null;
+  eligibilityExpiresAtIso: string;
+}
+
+/**
+ * Strips disallowed C0 control bytes from template inputs while keeping tabs/newlines,
+ * cleans redundant punctuation spacing when `{username}` is missing, and bounds output length.
+ */
+export function renderSafeOutboundText(
+  template: string,
+  username: string | null | undefined,
+  renderTemplate: (tpl: string, ctx: { username?: string | null }) => string,
+  maxLength = DM_TEXT_SAFE_LIMIT
+): string {
+  const safeUser =
+    typeof username === "string"
+      ? username
+          .replace(/[\x00-\x1f\x7f]/g, "")
+          .replace(/^@+/, "")
+          .trim()
+          .slice(0, 64) || null
+      : null;
+
+  const safeTemplate = String(template || "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  const rendered = renderTemplate(safeTemplate, { username: safeUser })
+    .replace(/\s+([,!?])/g, "$1")
+    .trim();
+
+  return rendered.slice(0, Math.max(1, maxLength)).trim();
+}
+
+/**
+ * Computes conservative provider messaging eligibility window:
+ * - Comment triggers -> 7-day Private Reply limit from comment creation.
+ * - Direct messages / story replies -> 24-hour customer messaging window from event.
+ */
+export function computeMessagingEligibilityExpiresAt(params: {
+  triggerKind: "comment" | "message" | "story_reply";
+  occurredAtIso?: string | null;
+}): string {
+  const baseMs = params.occurredAtIso ? Date.parse(params.occurredAtIso) : Number.NaN;
+  const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const hours =
+    params.triggerKind === "comment"
+      ? PRIVATE_REPLY_WINDOW_HOURS
+      : DIRECT_MESSAGE_WINDOW_HOURS;
+  return new Date(startMs + hours * 60 * 60 * 1000).toISOString();
 }
 
 export type TapFollowupPlan =
@@ -117,11 +183,16 @@ export function buildGateMessage(
   deps: Pick<PlannerDependencies, "renderTemplate" | "createPostbackToken">
 ): OutboundMessagePayload {
   return {
-    text: deps.renderTemplate(params.gate.text, { username: params.username }),
+    text: renderSafeOutboundText(
+      params.gate.text,
+      params.username,
+      deps.renderTemplate,
+      DM_TEXT_SAFE_LIMIT
+    ),
     buttons: [
       {
         type: "postback",
-        label: params.gate.buttonLabel,
+        label: params.gate.buttonLabel.trim().slice(0, 20),
         payload: deps.createPostbackToken(
           params.deliveryId,
           params.postbackPayloadLimit
@@ -137,24 +208,66 @@ export function buildContentMessage(
     username: string | null;
     response: AutomationResponseDto;
     slugsByPosition: ReadonlyMap<number, string>;
+    supportsLinkButtons?: boolean;
   },
   deps: Pick<PlannerDependencies, "renderTemplate" | "buildTrackedButtonUrl">
 ): OutboundMessagePayload {
+  const baseText = renderSafeOutboundText(
+    params.response.message.text,
+    params.username,
+    deps.renderTemplate,
+    DM_TEXT_SAFE_LIMIT
+  );
+
+  const linkButtons = params.response.message.buttons.slice(0, 3).map((button, position) => {
+    const slug = params.slugsByPosition.get(position);
+    return {
+      type: "web_url" as const,
+      label: button.label.trim().slice(0, 20),
+      url: slug
+        ? deps.buildTrackedButtonUrl({ slug, deliveryId: params.deliveryId })
+        : button.url,
+    };
+  });
+
+  if (params.supportsLinkButtons === false && linkButtons.length > 0) {
+    const linkLines = linkButtons.map((b) => `${b.label}: ${b.url}`).join("\n");
+    const combined = `${baseText}\n\n${linkLines}`.slice(0, DM_TEXT_SAFE_LIMIT).trim();
+    return { text: combined, buttons: [] };
+  }
+
   return {
-    text: deps.renderTemplate(params.response.message.text, {
-      username: params.username,
-    }),
-    buttons: params.response.message.buttons.map((button, position) => {
-      const slug = params.slugsByPosition.get(position);
-      return {
-        type: "web_url",
-        label: button.label,
-        url: slug
-          ? deps.buildTrackedButtonUrl({ slug, deliveryId: params.deliveryId })
-          : button.url,
-      };
-    }),
+    text: baseText,
+    buttons: linkButtons,
   };
+}
+
+export function pickPublicReplyVariant(
+  params: {
+    response: AutomationResponseDto;
+    username: string | null;
+  },
+  deps: Pick<PlannerDependencies, "renderTemplate" | "randomInt">
+): { text: string | null; variantIndex: number | null } {
+  if (!params.response.publicReply.enabled) {
+    return { text: null, variantIndex: null };
+  }
+  const variants = params.response.publicReply.variants;
+  if (!Array.isArray(variants) || variants.length === 0) {
+    return { text: null, variantIndex: null };
+  }
+  const index =
+    variants.length === 1
+      ? 0
+      : Math.min(Math.max(deps.randomInt(variants.length), 0), variants.length - 1);
+  const picked = variants[index] ?? "";
+  const rendered = renderSafeOutboundText(
+    picked,
+    params.username,
+    deps.renderTemplate,
+    PUBLIC_REPLY_SAFE_LIMIT
+  );
+  return rendered ? { text: rendered, variantIndex: index } : { text: null, variantIndex: null };
 }
 
 export function pickPublicReplyText(
@@ -164,16 +277,7 @@ export function pickPublicReplyText(
   },
   deps: Pick<PlannerDependencies, "renderTemplate" | "randomInt">
 ): string | null {
-  if (!params.response.publicReply.enabled) return null;
-  const variants = params.response.publicReply.variants;
-  if (!Array.isArray(variants) || variants.length === 0) return null;
-  const index =
-    variants.length === 1
-      ? 0
-      : Math.min(Math.max(deps.randomInt(variants.length), 0), variants.length - 1);
-  const picked = variants[index] ?? "";
-  const rendered = deps.renderTemplate(picked, { username: params.username });
-  return rendered ? rendered : null;
+  return pickPublicReplyVariant(params, deps).text;
 }
 
 export function planInitialDeliveryStep(
@@ -184,16 +288,17 @@ export function planInitialDeliveryStep(
     response: AutomationResponseDto;
     slugsByPosition: ReadonlyMap<number, string>;
     postbackPayloadLimit: number;
+    supportsLinkButtons?: boolean;
   },
   deps: PlannerDependencies
 ): InitialStepPlan {
   const gate = resolveActiveGate(params.response);
-  const publicReplyText = params.isCommentTrigger
-    ? pickPublicReplyText(
+  const publicReplyPick = params.isCommentTrigger
+    ? pickPublicReplyVariant(
         { response: params.response, username: params.username },
         deps
       )
-    : null;
+    : { text: null, variantIndex: null };
 
   if (gate) {
     return {
@@ -211,7 +316,8 @@ export function planInitialDeliveryStep(
         },
         deps
       ),
-      publicReplyText,
+      publicReplyText: publicReplyPick.text,
+      publicReplyVariantIndex: publicReplyPick.variantIndex,
     };
   }
 
@@ -227,10 +333,72 @@ export function planInitialDeliveryStep(
         username: params.username,
         response: params.response,
         slugsByPosition: params.slugsByPosition,
+        supportsLinkButtons: params.supportsLinkButtons,
       },
       deps
     ),
-    publicReplyText,
+    publicReplyText: publicReplyPick.text,
+    publicReplyVariantIndex: publicReplyPick.variantIndex,
+  };
+}
+
+/**
+ * Plans the complete immutable delivery DAG before persistence so retries never
+ * re-pick random public replies or rewrite tracked links after rule edits.
+ */
+export function planCompleteDeliveryDag(
+  params: {
+    deliveryId: string;
+    triggerKind: "comment" | "message" | "story_reply";
+    occurredAtIso?: string | null;
+    username: string | null;
+    response: AutomationResponseDto;
+    slugsByPosition: ReadonlyMap<number, string>;
+    postbackPayloadLimit: number;
+    supportsLinkButtons?: boolean;
+  },
+  deps: PlannerDependencies
+): CompleteDeliveryDagPlan {
+  const initial = planInitialDeliveryStep(
+    {
+      deliveryId: params.deliveryId,
+      isCommentTrigger: params.triggerKind === "comment",
+      username: params.username,
+      response: params.response,
+      slugsByPosition: params.slugsByPosition,
+      postbackPayloadLimit: params.postbackPayloadLimit,
+      supportsLinkButtons: params.supportsLinkButtons,
+    },
+    deps
+  );
+
+  const finalPayload = initial.isGate
+    ? buildContentMessage(
+        {
+          deliveryId: params.deliveryId,
+          username: params.username,
+          response: params.response,
+          slugsByPosition: params.slugsByPosition,
+          supportsLinkButtons: params.supportsLinkButtons,
+        },
+        deps
+      )
+    : initial.outboundMessage;
+
+  return {
+    deliveryId: params.deliveryId,
+    primaryActionKind: initial.actionKind,
+    primaryStepTag: initial.stepTag,
+    primaryPayload: initial.outboundMessage,
+    hasGate: initial.isGate,
+    hasFollowGate: params.response.followGate.enabled,
+    finalPayload,
+    plannedPublicReplyText: initial.publicReplyText,
+    plannedPublicReplyVariantIndex: initial.publicReplyVariantIndex,
+    eligibilityExpiresAtIso: computeMessagingEligibilityExpiresAt({
+      triggerKind: params.triggerKind,
+      occurredAtIso: params.occurredAtIso,
+    }),
   };
 }
 
@@ -248,6 +416,7 @@ export function planFollowupAfterTap(
     response: AutomationResponseDto;
     slugsByPosition: ReadonlyMap<number, string>;
     postbackPayloadLimit: number;
+    supportsLinkButtons?: boolean;
   },
   deps: Omit<PlannerDependencies, "randomInt">
 ): TapFollowupPlan {
@@ -287,6 +456,7 @@ export function planFollowupAfterTap(
         username: params.username,
         response: params.response,
         slugsByPosition: params.slugsByPosition,
+        supportsLinkButtons: params.supportsLinkButtons,
       },
       deps
     ),

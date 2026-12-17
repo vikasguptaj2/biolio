@@ -17,10 +17,16 @@ import { normalizeStoredAutomationResponse } from "@/lib/server/instadm/automati
 import { touchContact } from "@/lib/server/instadm/contacts/service";
 import {
   buildDeliveryActionIdempotencyKey,
+  buildRecordOutcomeRpcFields,
+  getActiveCooldownRemainingSeconds,
+  isDeliveryTerminalOrLocked,
+  isMessagingEligibilityExpired,
   mapFailureToDeliveryAndActionOutcomes,
   shouldReleasePrivateReplySlotOnError,
   validateDeliveryPreconditions,
   type DeliveryStepExecutionResult,
+  type LeasedOutboundJobExecutionResult,
+  type LeasedOutboundJobInput,
 } from "@/lib/server/instadm/engine/delivery-core";
 import {
   createInitialDeliveryPlan,
@@ -31,18 +37,27 @@ import {
   releasePrivateReplySlot,
   takePrivateReplySlot,
 } from "@/lib/server/instadm/engine/send-rate-limiter";
-import { listSlugsForAutomation } from "@/lib/server/instadm/links/tracked-links";
+import { listImmutableSlugsForRuleVersion } from "@/lib/server/instadm/links/tracked-links";
+import {
+  computeOutboundRequestDigest,
+  dispatchOutboundViaProvider,
+  resolveEffectiveSessionCapabilities,
+} from "@/lib/server/instadm/providers/dispatch";
 import { isProviderError } from "@/lib/server/instadm/providers/errors";
 import { resolveInstagramProviderForConnectionMode } from "@/lib/server/instadm/providers/registry";
 import type {
   ChannelProvider,
   ChannelSession,
   OutboundMessagePayload,
+  ProviderDispatchActionKind,
+  ProviderDispatchResult,
 } from "@/lib/server/instadm/providers/types";
 import { classifyQueueFailure } from "@/lib/server/instadm/queue/retry-policy";
 import { redactSensitiveText } from "@/lib/server/instadm/security/credentials";
 import { CONVERSA_CHANNEL_CAPABILITIES } from "@/lib/server/instagram/conversa-core";
 import { createAdminClient } from "@/lib/supabase/admin";
+
+export type { LeasedOutboundJobExecutionResult, LeasedOutboundJobInput };
 
 interface LoadedExecutionContext {
   delivery: {
@@ -59,6 +74,9 @@ interface LoadedExecutionContext {
     stage: DbDeliveryStage;
     followPrompts: number;
     publicReplySentAt: string | null;
+    plannedPublicReplyText: string | null;
+    messagingEligibilityExpiresAt: string | null;
+    continuationGeneration: number;
   };
   rule: {
     id: string;
@@ -76,6 +94,7 @@ interface LoadedExecutionContext {
     status: string;
     disconnectedAt: string | null;
     isPaused: boolean;
+    cooldownUntil: string | null;
     channelType: "instagram" | "tiktok";
     providerMode: ProviderModeFilter;
     username: string;
@@ -124,9 +143,10 @@ async function recordDeliveryActionSafe(params: {
 }
 
 async function loadDeliveryExecutionContext(
-  deliveryId: string
+  deliveryId: string,
+  adminDbOverride?: ReturnType<typeof createAdminClient>
 ): Promise<LoadedExecutionContext | null> {
-  const adminDb = createAdminClient();
+  const adminDb = adminDbOverride ?? createAdminClient();
   const { data: deliv, error } = await adminDb
     .from("instadm_deliveries")
     .select("*")
@@ -140,7 +160,9 @@ async function loadDeliveryExecutionContext(
   const [connRes, ruleRes, verRes, contactRes] = await Promise.all([
     adminDb
       .from("instagram_connections")
-      .select("id, status, disconnected_at, is_paused, channel_type, provider_mode, ig_username")
+      .select(
+        "id, status, disconnected_at, is_paused, cooldown_until, channel_type, provider_mode, ig_username"
+      )
       .eq("id", deliv.connection_id)
       .eq("workspace_id", deliv.workspace_id)
       .maybeSingle(),
@@ -205,6 +227,9 @@ async function loadDeliveryExecutionContext(
       stage: deliv.stage as DbDeliveryStage,
       followPrompts: Number(deliv.follow_prompts || 0),
       publicReplySentAt: deliv.public_reply_sent_at ?? null,
+      plannedPublicReplyText: deliv.planned_public_reply_text ?? null,
+      messagingEligibilityExpiresAt: deliv.messaging_eligibility_expires_at ?? null,
+      continuationGeneration: Number(deliv.continuation_generation || 0),
     },
     rule: ruleRes.data
       ? {
@@ -227,6 +252,7 @@ async function loadDeliveryExecutionContext(
       status: connRes.data.status,
       disconnectedAt: connRes.data.disconnected_at,
       isPaused: connRes.data.is_paused,
+      cooldownUntil: connRes.data.cooldown_until ?? null,
       channelType,
       providerMode,
       username: connRes.data.ig_username,
@@ -419,10 +445,13 @@ export async function executeDeliveryStartStep(params: {
 
   const slugsByPosition =
     ctx.delivery.ruleId && ctx.response.message.buttons.length > 0
-      ? await listSlugsForAutomation(
-          ctx.delivery.workspaceId,
-          ctx.delivery.ruleId
-        )
+      ? ctx.delivery.ruleVersionId
+        ? await listImmutableSlugsForRuleVersion(
+            ctx.delivery.workspaceId,
+            ctx.delivery.ruleVersionId,
+            ctx.delivery.ruleId
+          )
+        : new Map<number, string>()
       : new Map<number, string>();
 
   const plan = createInitialDeliveryPlan({
@@ -533,10 +562,12 @@ export async function executeDeliveryStartStep(params: {
   // Public comment reply is strictly best-effort AFTER DM send succeeded
   let publicReplySentAt: string | null = ctx.delivery.publicReplySentAt;
   let publicReplyError: string | null = null;
+  const effectivePublicReplyText =
+    ctx.delivery.plannedPublicReplyText ?? plan.publicReplyText;
 
   if (
     isCommentTrigger &&
-    plan.publicReplyText &&
+    effectivePublicReplyText &&
     !ctx.delivery.publicReplySentAt
   ) {
     await recordDeliveryActionSafe({
@@ -552,7 +583,7 @@ export async function executeDeliveryStartStep(params: {
       const pubRes = await provider.replyToComment(
         session,
         ctx.delivery.externalEventId,
-        plan.publicReplyText
+        effectivePublicReplyText
       );
       publicReplySentAt = new Date().toISOString();
       await recordDeliveryActionSafe({
@@ -755,10 +786,13 @@ export async function executeDeliveryPostbackStep(params: {
 
   const slugsByPosition =
     ctx.delivery.ruleId && ctx.response.message.buttons.length > 0
-      ? await listSlugsForAutomation(
-          ctx.delivery.workspaceId,
-          ctx.delivery.ruleId
-        )
+      ? ctx.delivery.ruleVersionId
+        ? await listImmutableSlugsForRuleVersion(
+            ctx.delivery.workspaceId,
+            ctx.delivery.ruleVersionId,
+            ctx.delivery.ruleId
+          )
+        : new Map<number, string>()
       : new Map<number, string>();
 
   const plan = createTapFollowupPlan({
@@ -851,5 +885,715 @@ export async function executeDeliveryPostbackStep(params: {
     providerMessageId,
     incrementFollowPrompts: plan.incrementFollowPrompts,
     renderedPayload: plan.outboundMessage as unknown as Record<string, unknown>,
+  };
+}
+
+async function resolveDeliverySlugs(
+  ctx: LoadedExecutionContext
+): Promise<Map<number, string>> {
+  if (!ctx.delivery.ruleId || ctx.response.message.buttons.length === 0) {
+    return new Map<number, string>();
+  }
+  if (ctx.delivery.ruleVersionId) {
+    return listImmutableSlugsForRuleVersion(
+      ctx.delivery.workspaceId,
+      ctx.delivery.ruleVersionId,
+      ctx.delivery.ruleId
+    );
+  }
+  return new Map<number, string>();
+}
+
+async function deferJobSafely(params: {
+  adminDb: ReturnType<typeof createAdminClient>;
+  job: LeasedOutboundJobInput;
+  workerId: string;
+  code: string;
+  retryAfterSeconds: number;
+  nextAvailableAtIso?: string;
+}): Promise<LeasedOutboundJobExecutionResult> {
+  const retryAfter = Math.min(Math.max(params.retryAfterSeconds, 5), 3600);
+  const nextIso =
+    params.nextAvailableAtIso ||
+    new Date(Date.now() + retryAfter * 1000).toISOString();
+
+  await params.adminDb.rpc("instadm_reschedule_outbound_rate_limited_v2", {
+    p_job_id: params.job.id,
+    p_worker_id: params.workerId,
+    p_lease_token: params.job.leaseToken,
+    p_fence_token: params.job.fenceToken,
+    p_next_available_at: nextIso,
+    p_max_deferrals: 8,
+  });
+
+  return {
+    status: "deferred",
+    code: params.code,
+    retryAfterSeconds: retryAfter,
+    nextAvailableAtIso: nextIso,
+    queueSettledByRpc: true,
+  };
+}
+
+async function recordDispatchOutcomeWithLateSave(params: {
+  adminDb: ReturnType<typeof createAdminClient>;
+  attemptId: string;
+  workerId: string;
+  leaseToken: string;
+  fenceToken: number;
+  dispatchResult: ProviderDispatchResult;
+  nextDeliveryStatus?: string;
+  nextDeliveryStage?: string;
+  incrementFollowPrompts: boolean;
+  renderedPayload?: Record<string, unknown>;
+  isPublicReplyAction?: boolean;
+}): Promise<{
+  ok: boolean;
+  code?: string;
+  lateSaved?: boolean;
+  deliveryStatus?: string;
+  rpcOutcome?: string;
+}> {
+  const mapped = buildRecordOutcomeRpcFields(params.dispatchResult, {
+    nextDeliveryStatus: params.nextDeliveryStatus,
+    nextDeliveryStage: params.nextDeliveryStage,
+    incrementFollowPrompts: params.incrementFollowPrompts,
+    renderedPayload: params.renderedPayload,
+    isPublicReplyAction: params.isPublicReplyAction,
+    publicReplySentAt:
+      params.isPublicReplyAction && params.dispatchResult.ok
+        ? new Date().toISOString()
+        : undefined,
+  });
+
+  const baseArgs = {
+    p_attempt_id: params.attemptId,
+    p_worker_id: params.workerId,
+    p_lease_token: params.leaseToken,
+    p_fence_token: params.fenceToken,
+    p_provider_outcome: mapped.providerOutcome,
+    p_next_delivery_status: mapped.nextDeliveryStatus ?? undefined,
+    p_next_delivery_stage: mapped.nextDeliveryStage ?? undefined,
+    p_provider_message_id: mapped.providerMessageId ?? undefined,
+    p_http_status: mapped.httpStatus ?? undefined,
+    p_error_code: mapped.errorCode ?? undefined,
+    p_error_subcode: mapped.errorSubcode ?? undefined,
+    p_error_message: mapped.errorMessage ?? undefined,
+    p_retry_after_seconds: mapped.retryAfterSeconds,
+    p_cooldown_seconds: mapped.cooldownSeconds ?? undefined,
+    p_increment_follow_prompts: mapped.incrementFollowPrompts,
+    p_public_reply_sent_at:
+      params.isPublicReplyAction && params.dispatchResult.ok
+        ? new Date().toISOString()
+        : undefined,
+    p_rendered_payload: params.renderedPayload
+      ? (params.renderedPayload as Json)
+      : undefined,
+    p_allow_late_acceptance_save: false,
+  };
+
+  const { data, error } = await params.adminDb.rpc(
+    "instadm_record_dispatch_outcome",
+    baseArgs
+  );
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(
+      `RECORD_DISPATCH_OUTCOME_FAILED: ${error?.message || "Unexpected RPC result."}`
+    );
+  }
+
+  const obj = data as Record<string, unknown>;
+  if (obj.ok === true) {
+    return {
+      ok: true,
+      lateSaved: false,
+      deliveryStatus:
+        typeof obj.delivery_status === "string" ? obj.delivery_status : undefined,
+      rpcOutcome: typeof obj.outcome === "string" ? obj.outcome : undefined,
+    };
+  }
+
+  // Late acceptance save protection: if external send confirmed 200 acceptance just
+  // after our lease expired, persist confirmed acceptance safely instead of losing proof!
+  if (
+    obj.code === "LEASE_FENCE_LOST" &&
+    params.dispatchResult.outcome === "confirmed_acceptance"
+  ) {
+    const { data: lateData, error: lateErr } = await params.adminDb.rpc(
+      "instadm_record_dispatch_outcome",
+      {
+        ...baseArgs,
+        p_allow_late_acceptance_save: true,
+      }
+    );
+    if (!lateErr && lateData && typeof lateData === "object" && !Array.isArray(lateData)) {
+      const lateObj = lateData as Record<string, unknown>;
+      if (lateObj.ok === true) {
+        return {
+          ok: true,
+          lateSaved: true,
+          deliveryStatus:
+            typeof lateObj.delivery_status === "string"
+              ? lateObj.delivery_status
+              : undefined,
+          rpcOutcome:
+            typeof lateObj.outcome === "string" ? lateObj.outcome : undefined,
+        };
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    code: typeof obj.code === "string" ? obj.code : "LEASE_FENCE_LOST",
+  };
+}
+
+/**
+ * Authoritative Phase 7 leased outbound execution engine.
+ *
+ * Enforces:
+ * 1. Fresh DB state, terminal/`OUTCOME_UNKNOWN` locks, cooldowns, and messaging eligibility.
+ * 2. Immutable pre-send reservation (`instadm_reserve_outbound_dispatch`) + rolling rate slot.
+ * 3. Immediate pre-send killswitch/pause fence (`instadm_mark_dispatch_started`).
+ * 4. External HTTP send outside all DB transactions (`dispatchOutboundViaProvider`).
+ * 5. Atomic outcome persistence + independent public_reply/early-tap promotion + late-acceptance protection.
+ */
+export async function executeLeasedOutboundJob(params: {
+  job: LeasedOutboundJobInput;
+  workerId: string;
+  requestOrigin?: string;
+  sessionOverride?: ChannelSession;
+  providerOverride?: ChannelProvider;
+  adminDb?: ReturnType<typeof createAdminClient>;
+}): Promise<LeasedOutboundJobExecutionResult> {
+  const adminDb = params.adminDb ?? createAdminClient();
+  const { job, workerId } = params;
+  const ctx = await loadDeliveryExecutionContext(job.deliveryId, adminDb);
+
+  if (!ctx) {
+    return {
+      status: "completed",
+      outcome: "canceled",
+      deliveryStatus: "CANCELED",
+      deliveryStage: "COMPLETED",
+      errorCode: "DELIVERY_NOT_FOUND",
+      errorMessage: "Delivery record was removed before dispatch.",
+    };
+  }
+
+  if (isDeliveryTerminalOrLocked(ctx.delivery.status)) {
+    return {
+      status: "completed",
+      outcome: "already_handled",
+      deliveryStatus: ctx.delivery.status,
+      deliveryStage: ctx.delivery.stage,
+    };
+  }
+
+  const cooldownRem = getActiveCooldownRemainingSeconds(ctx.connection.cooldownUntil);
+  if (cooldownRem !== null) {
+    return deferJobSafely({
+      adminDb,
+      job,
+      workerId,
+      code: "ACCOUNT_COOLDOWN_ACTIVE",
+      retryAfterSeconds: cooldownRem,
+      nextAvailableAtIso: ctx.connection.cooldownUntil ?? undefined,
+    });
+  }
+
+  if (isMessagingEligibilityExpired(ctx.delivery.messagingEligibilityExpiresAt)) {
+    await adminDb
+      .from("instadm_deliveries")
+      .update({
+        status: "EXPIRED",
+        stage: "COMPLETED",
+        last_error_code: "MESSAGING_ELIGIBILITY_EXPIRED",
+        last_error_message: "Messaging eligibility window expired before dispatch.",
+        failed_at: new Date().toISOString(),
+      })
+      .eq("id", ctx.delivery.id)
+      .not("status", "in", "(SENT,CANCELED,FAILED,EXPIRED,OUTCOME_UNKNOWN)");
+
+    return {
+      status: "failed",
+      errorCode: "MESSAGING_ELIGIBILITY_EXPIRED",
+      errorMessage: "Messaging eligibility window expired before dispatch.",
+      deliveryStatus: "EXPIRED",
+    };
+  }
+
+  const isPublicReplyJob = job.jobKind === "public_reply";
+  if (isPublicReplyJob && ctx.delivery.publicReplySentAt) {
+    return {
+      status: "completed",
+      outcome: "already_handled",
+      deliveryStatus: ctx.delivery.status,
+      deliveryStage: ctx.delivery.stage,
+    };
+  }
+
+  if (!isPublicReplyJob) {
+    const pre = validateDeliveryPreconditions({
+      step: job.jobKind === "postback" ? "postback" : "start",
+      deliveryStatus: ctx.delivery.status,
+      connectionStatus: ctx.connection.status,
+      connectionDisconnectedAt: ctx.connection.disconnectedAt,
+      connectionPaused: ctx.connection.isPaused,
+      ruleStatus: ctx.rule?.status ?? null,
+    });
+
+    if (!pre.proceed) {
+      return {
+        status: "completed",
+        outcome: pre.reason === "ALREADY_HANDLED" ? "already_handled" : "skipped",
+        deliveryStatus: ctx.delivery.status,
+        deliveryStage: ctx.delivery.stage,
+        errorCode: pre.reason,
+      };
+    }
+  } else if (
+    ctx.connection.disconnectedAt !== null ||
+    ctx.connection.status !== "connected" ||
+    ctx.connection.isPaused
+  ) {
+    return {
+      status: "completed",
+      outcome: "skipped",
+      deliveryStatus: ctx.delivery.status,
+      deliveryStage: ctx.delivery.stage,
+      errorCode: "CHANNEL_INACTIVE",
+    };
+  }
+
+  let session: ChannelSession;
+  try {
+    session =
+      params.sessionOverride ??
+      (
+        await loadChannelSessionByConnectionId(ctx.delivery.connectionId, {
+          expectedWorkspaceId: ctx.delivery.workspaceId,
+          requireConnected: true,
+          requireUnpaused: true,
+        })
+      ).session;
+  } catch (err) {
+    const cls = classifyQueueFailure(err);
+    return deferJobSafely({
+      adminDb,
+      job,
+      workerId,
+      code: cls.code,
+      retryAfterSeconds: 60,
+    });
+  }
+
+  const provider =
+    params.providerOverride ??
+    resolveInstagramProviderForConnectionMode(ctx.connection.providerMode);
+  const effectiveCaps = resolveEffectiveSessionCapabilities(provider, session);
+  const isCommentTrigger =
+    ctx.delivery.triggerKind === "comment" || ctx.rule?.triggerType === "COMMENT";
+
+  // Build exact action parameters & outbound payload per jobKind
+  let dbActionKind: DeliveryActionKind;
+  let dispatchKind: ProviderDispatchActionKind;
+  let stepTag: string;
+  let targetId: string;
+  let outboundMessage: OutboundMessagePayload | undefined;
+  let publicReplyText: string | undefined;
+  let nextDeliveryStatus: string | undefined;
+  let nextDeliveryStage: string | undefined;
+  let incrementFollowPrompts = false;
+  let requireRateSlot = false;
+  let scopeKind: "private_reply" | "direct_message" | "public_reply" = "direct_message";
+
+  if (isPublicReplyJob) {
+    let textFromAction: string | null = ctx.delivery.plannedPublicReplyText;
+    if (!textFromAction && job.actionId) {
+      const { data: actionRow } = await adminDb
+        .from("instadm_delivery_actions")
+        .select("action_payload")
+        .eq("id", job.actionId)
+        .eq("delivery_id", ctx.delivery.id)
+        .maybeSingle();
+      if (
+        actionRow?.action_payload &&
+        typeof actionRow.action_payload === "object" &&
+        !Array.isArray(actionRow.action_payload) &&
+        typeof (actionRow.action_payload as Record<string, unknown>).text === "string"
+      ) {
+        textFromAction = String((actionRow.action_payload as Record<string, unknown>).text);
+      }
+    }
+    if (!textFromAction?.trim()) {
+      return {
+        status: "completed",
+        outcome: "canceled",
+        deliveryStatus: ctx.delivery.status,
+        deliveryStage: ctx.delivery.stage,
+        errorCode: "EMPTY_PLANNED_PUBLIC_REPLY",
+      };
+    }
+    dbActionKind = "public_reply";
+    dispatchKind = "public_reply";
+    stepTag = "public_reply";
+    targetId = ctx.delivery.externalEventId;
+    publicReplyText = textFromAction.trim();
+    requireRateSlot = true;
+    scopeKind = "public_reply";
+  } else if (job.jobKind === "postback") {
+    let effectiveFollower: boolean | null = ctx.contact.isFollower;
+    if (ctx.response.followGate.enabled) {
+      try {
+        const refreshed = await refreshContactFromProvider({
+          ctx,
+          provider,
+          session,
+          attemptNumber: job.attemptCount,
+          stepTag: `follow_check:${ctx.delivery.followPrompts}`,
+        });
+        effectiveFollower = refreshed.isFollower;
+      } catch (err) {
+        const cls = classifyQueueFailure(err);
+        if (cls.category === "auth") {
+          await markConnectionNeedsReauth({
+            workspaceId: ctx.delivery.workspaceId,
+            connectionId: ctx.delivery.connectionId,
+            errorCode: cls.code,
+            errorMessage: cls.message,
+          });
+          return {
+            status: "failed",
+            errorCode: cls.code,
+            errorMessage: cls.message,
+            deliveryStatus: "FAILED",
+          };
+        }
+        if (cls.retryable) {
+          return deferJobSafely({
+            adminDb,
+            job,
+            workerId,
+            code: cls.code,
+            retryAfterSeconds: cls.suggestedDelaySeconds ?? 15,
+          });
+        }
+        effectiveFollower = null;
+      }
+    }
+
+    const slugsByPosition = await resolveDeliverySlugs(ctx);
+    const tapPlan = createTapFollowupPlan({
+      deliveryId: ctx.delivery.id,
+      channelType: ctx.connection.channelType,
+      supportsLinkButtons: effectiveCaps.linkButtons,
+      username: ctx.contact.username,
+      followPrompts: ctx.delivery.followPrompts,
+      isFollower: effectiveFollower,
+      response: ctx.response,
+      slugsByPosition,
+      requestOrigin: params.requestOrigin,
+    });
+
+    if (tapPlan.action === "exhausted") {
+      await adminDb.rpc("instadm_finish_outbound_job_v2", {
+        p_job_id: job.id,
+        p_worker_id: workerId,
+        p_lease_token: job.leaseToken,
+        p_fence_token: job.fenceToken,
+        p_outcome: "awaiting_response",
+        p_delivery_status: "AWAITING_RESPONSE",
+        p_delivery_stage: "AWAITING_FOLLOW",
+        p_increment_follow_prompts: false,
+        p_error_code: "MAX_FOLLOW_PROMPTS_REACHED",
+        p_error_message: "Follow prompt ceiling reached.",
+      });
+      return {
+        status: "completed",
+        outcome: "awaiting_response",
+        deliveryStatus: "AWAITING_RESPONSE",
+        deliveryStage: "AWAITING_FOLLOW",
+      };
+    }
+
+    dbActionKind = tapPlan.actionKind;
+    dispatchKind = "direct_message";
+    stepTag = tapPlan.stepTag;
+    targetId = ctx.contact.externalId;
+    outboundMessage = tapPlan.outboundMessage;
+    nextDeliveryStatus = tapPlan.nextDeliveryStatus;
+    nextDeliveryStage = tapPlan.nextDeliveryStage;
+    incrementFollowPrompts = tapPlan.incrementFollowPrompts;
+    requireRateSlot = false;
+    scopeKind = "direct_message";
+  } else {
+    if (
+      !isCommentTrigger &&
+      !ctx.contact.username &&
+      responseMentionsUsername(ctx.response)
+    ) {
+      try {
+        await refreshContactFromProvider({
+          ctx,
+          provider,
+          session,
+          attemptNumber: job.attemptCount,
+          stepTag: "start_profile",
+        });
+      } catch {
+        // Best-effort profile hydration
+      }
+    }
+
+    const slugsByPosition = await resolveDeliverySlugs(ctx);
+    const startPlan = createInitialDeliveryPlan({
+      deliveryId: ctx.delivery.id,
+      isCommentTrigger,
+      channelType: ctx.connection.channelType,
+      username: ctx.contact.username,
+      response: ctx.response,
+      slugsByPosition,
+      requestOrigin: params.requestOrigin,
+    });
+
+    dbActionKind = startPlan.actionKind;
+    dispatchKind = isCommentTrigger ? "private_reply" : "direct_message";
+    stepTag = startPlan.stepTag;
+    targetId = isCommentTrigger
+      ? ctx.delivery.externalEventId
+      : ctx.contact.externalId;
+    outboundMessage = startPlan.outboundMessage;
+    nextDeliveryStatus = startPlan.nextDeliveryStatus;
+    nextDeliveryStage = startPlan.nextDeliveryStage;
+    requireRateSlot = isCommentTrigger;
+    scopeKind = isCommentTrigger ? "private_reply" : "direct_message";
+  }
+
+  const actionPayloadObj: Record<string, unknown> = isPublicReplyJob
+    ? { commentId: targetId, text: publicReplyText }
+    : { recipientOrCommentId: targetId, message: outboundMessage };
+
+  const requestDigest = computeOutboundRequestDigest({
+    providerMode: provider.providerMode,
+    connectionId: ctx.delivery.connectionId,
+    actionKind: dispatchKind,
+    targetId,
+    stepTag,
+    payload: actionPayloadObj,
+  });
+
+  // Step 4: Atomic pre-send durable attempt & rate slot reservation
+  const { data: reserveData, error: reserveErr } = await adminDb.rpc(
+    "instadm_reserve_outbound_dispatch",
+    {
+      p_job_id: job.id,
+      p_worker_id: workerId,
+      p_lease_token: job.leaseToken,
+      p_fence_token: job.fenceToken,
+      p_action_kind: dbActionKind,
+      p_step_tag: stepTag,
+      p_action_payload: actionPayloadObj as Json,
+      p_request_digest: requestDigest,
+      p_scope_kind: scopeKind,
+      p_max_per_hour: 750,
+      p_require_rate_slot: requireRateSlot,
+    }
+  );
+
+  if (
+    reserveErr ||
+    !reserveData ||
+    typeof reserveData !== "object" ||
+    Array.isArray(reserveData)
+  ) {
+    throw new Error(
+      `RESERVE_DISPATCH_FAILED: ${reserveErr?.message || "Unexpected reservation result."}`
+    );
+  }
+
+  const resObj = reserveData as Record<string, unknown>;
+  if (resObj.rate_limited === true) {
+    return deferJobSafely({
+      adminDb,
+      job,
+      workerId,
+      code: typeof resObj.code === "string" ? resObj.code : "HOURLY_RATE_LIMIT_REACHED",
+      retryAfterSeconds: Number(resObj.retry_after_seconds || 60),
+      nextAvailableAtIso:
+        typeof resObj.next_slot_at === "string" ? resObj.next_slot_at : undefined,
+    });
+  }
+
+  if (resObj.reserved !== true) {
+    const code = typeof resObj.code === "string" ? resObj.code : "RESERVE_REJECTED";
+    if (resObj.defer === true) {
+      return deferJobSafely({
+        adminDb,
+        job,
+        workerId,
+        code,
+        retryAfterSeconds: 60,
+      });
+    }
+    if (code === "LEASE_FENCE_LOST") {
+      return { status: "lease_fenced", code };
+    }
+    if (code === "OUTCOME_UNKNOWN_LOCKED") {
+      return {
+        status: "outcome_unknown",
+        errorCode: code,
+        errorMessage: "Delivery locked in OUTCOME_UNKNOWN awaiting operator reconciliation.",
+      };
+    }
+    return {
+      status: "completed",
+      outcome: "already_handled",
+      deliveryStatus: ctx.delivery.status,
+      deliveryStage: ctx.delivery.stage,
+      actionId: typeof resObj.action_id === "string" ? resObj.action_id : null,
+      errorCode: code,
+    };
+  }
+
+  const attemptId = String(resObj.attempt_id);
+  const actionId = typeof resObj.action_id === "string" ? resObj.action_id : null;
+
+  // Step 5: Final pre-send gate ('reserved' -> 'dispatching') right before external API
+  const { data: startData, error: startErr } = await adminDb.rpc(
+    "instadm_mark_dispatch_started",
+    {
+      p_attempt_id: attemptId,
+      p_worker_id: workerId,
+      p_lease_token: job.leaseToken,
+      p_fence_token: job.fenceToken,
+    }
+  );
+
+  if (
+    startErr ||
+    !startData ||
+    typeof startData !== "object" ||
+    Array.isArray(startData)
+  ) {
+    throw new Error(
+      `MARK_DISPATCH_STARTED_FAILED: ${startErr?.message || "Unexpected gate response."}`
+    );
+  }
+
+  const startObj = startData as Record<string, unknown>;
+  if (startObj.started !== true) {
+    const code = typeof startObj.code === "string" ? startObj.code : "PRE_SEND_ABORTED";
+    if (code === "LEASE_FENCE_LOST") {
+      return { status: "lease_fenced", code };
+    }
+    if (code === "DISPATCH_KILLSWITCH_ACTIVE" || code === "AUTOMATION_DISABLED") {
+      return deferJobSafely({
+        adminDb,
+        job,
+        workerId,
+        code,
+        retryAfterSeconds: 60,
+      });
+    }
+    return {
+      status: "completed",
+      outcome: "skipped",
+      deliveryStatus: ctx.delivery.status,
+      deliveryStage: ctx.delivery.stage,
+      attemptId,
+      actionId,
+      errorCode: code,
+    };
+  }
+
+  // Step 6: External HTTP / Sandbox dispatch OUTSIDE any DB transaction
+  const dispatchResult = await dispatchOutboundViaProvider(provider, session, {
+    actionKind: dispatchKind,
+    targetId,
+    stepTag,
+    message: outboundMessage,
+    publicReplyText,
+  });
+
+  // Step 7: Authoritative DB outcome persistence + independent unblock + early tap promotion
+  const persistRes = await recordDispatchOutcomeWithLateSave({
+    adminDb,
+    attemptId,
+    workerId,
+    leaseToken: job.leaseToken,
+    fenceToken: job.fenceToken,
+    dispatchResult,
+    nextDeliveryStatus,
+    nextDeliveryStage,
+    incrementFollowPrompts,
+    renderedPayload: actionPayloadObj,
+    isPublicReplyAction: isPublicReplyJob,
+  });
+
+  if (dispatchResult.outcome === "auth_failure") {
+    await markConnectionNeedsReauth({
+      workspaceId: ctx.delivery.workspaceId,
+      connectionId: ctx.delivery.connectionId,
+      errorCode: dispatchResult.errorCode || "META_AUTH_FAILED",
+      errorMessage: dispatchResult.sanitizedSummary,
+    });
+  }
+
+  if (!persistRes.ok) {
+    return {
+      status: "lease_fenced",
+      code: persistRes.code || "LEASE_FENCE_LOST",
+    };
+  }
+
+  if (dispatchResult.outcome === "confirmed_acceptance") {
+    return {
+      status: "completed",
+      outcome: nextDeliveryStatus === "AWAITING_RESPONSE" ? "awaiting_response" : "sent",
+      deliveryStatus:
+        persistRes.deliveryStatus ?? nextDeliveryStatus ?? ctx.delivery.status,
+      deliveryStage: nextDeliveryStage ?? ctx.delivery.stage,
+      attemptId,
+      actionId,
+      providerMessageId: dispatchResult.providerMessageId,
+      lateAcceptanceSaved: persistRes.lateSaved,
+      queueSettledByRpc: true,
+    };
+  }
+
+  if (dispatchResult.outcome === "outcome_unknown") {
+    return {
+      status: "outcome_unknown",
+      attemptId,
+      errorCode: dispatchResult.errorCode || "META_OUTCOME_UNKNOWN",
+      errorMessage: dispatchResult.sanitizedSummary,
+      queueSettledByRpc: true,
+    };
+  }
+
+  if (
+    (dispatchResult.outcome === "retryable_rejection" ||
+      dispatchResult.outcome === "rate_limited") &&
+    persistRes.rpcOutcome !== "permanent_failure"
+  ) {
+    return {
+      status: "retry_scheduled",
+      attemptId,
+      errorCode: dispatchResult.errorCode || "RETRYABLE_REJECTION",
+      errorMessage: dispatchResult.sanitizedSummary,
+      retryAfterSeconds: dispatchResult.retryAfterSeconds ?? 30,
+      queueSettledByRpc: true,
+    };
+  }
+
+  return {
+    status: "failed",
+    attemptId,
+    errorCode: dispatchResult.errorCode || "PERMANENT_FAILURE",
+    errorMessage: dispatchResult.sanitizedSummary,
+    deliveryStatus: persistRes.deliveryStatus ?? ctx.delivery.status,
+    queueSettledByRpc: true,
   };
 }

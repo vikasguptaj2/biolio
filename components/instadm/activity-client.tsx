@@ -4,12 +4,15 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Hand,
+  Link2,
   Loader2,
   Play,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import type {
   AutomationDto,
@@ -20,25 +23,57 @@ import type {
 } from "@/lib/instadm/automation-schemas";
 import type { InstadmAccessSnapshot } from "@/lib/server/instadm/access";
 import type { InstagramAccountDto } from "@/lib/server/instadm/accounts/service";
+import type {
+  DeliverySendAttemptDto,
+  OperatorRecoveryAuditDto,
+} from "@/lib/server/instadm/activity/core";
+import type { VersionedTrackedLinkDetailDto } from "@/lib/server/instadm/activity/service";
 import { useIsHydrated } from "@/components/auth/use-is-hydrated";
 import {
   extractApiError,
   formatUtcDateTime,
 } from "@/components/instadm/ui-helpers";
 
-const STATUS_OPTIONS: Array<"ALL" | DisplayDeliveryStatusDto> = [
+type ActivityStatusFilter = "ALL" | DisplayDeliveryStatusDto | "OUTCOME_UNKNOWN";
+
+const STATUS_OPTIONS: ActivityStatusFilter[] = [
   "ALL",
   "PENDING",
   "AWAITING_TAP",
   "AWAITING_FOLLOW",
   "SENT",
   "FAILED",
+  "OUTCOME_UNKNOWN",
   "SKIPPED",
 ];
 
-function DeliveryStatusBadge({ status }: { status: DisplayDeliveryStatusDto }) {
-  const styles =
-    status === "SENT"
+const UNSENT_CANCELABLE_ACTION_STATES = new Set([
+  "BLOCKED",
+  "READY",
+  "DEFERRED",
+  "RETRY_SCHEDULED",
+]);
+
+interface DeliveryDetailState {
+  delivery: DeliveryDto;
+  actions: DeliveryActionDto[];
+  sendAttempts: DeliverySendAttemptDto[];
+  recoveryAudit: OperatorRecoveryAuditDto[];
+  versionLinks: VersionedTrackedLinkDetailDto[];
+}
+
+function DeliveryStatusBadge({
+  status,
+  dbStatus,
+}: {
+  status: DisplayDeliveryStatusDto;
+  dbStatus?: string;
+}) {
+  const isOutcomeUnknown = dbStatus === "OUTCOME_UNKNOWN";
+  const isExpired = dbStatus === "EXPIRED";
+  const styles = isOutcomeUnknown
+    ? "border-amber-300 bg-amber-50 text-amber-950"
+    : status === "SENT"
       ? "border-[#b5dfd2] bg-[#e9f7f2] text-[#175948]"
       : status === "AWAITING_TAP" || status === "AWAITING_FOLLOW"
         ? "border-[#e3c78d] bg-[#fdf4df] text-[#7a4b09]"
@@ -48,11 +83,17 @@ function DeliveryStatusBadge({ status }: { status: DisplayDeliveryStatusDto }) {
             ? "border-[#dcd2c5] bg-[#f4efe7] text-[#5b506b]"
             : "border-sky-200 bg-sky-50 text-sky-900";
 
+  const label = isOutcomeUnknown
+    ? "OUTCOME UNKNOWN"
+    : isExpired
+      ? "EXPIRED"
+      : status.replace("_", " ");
+
   return (
     <span
       className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${styles}`}
     >
-      {status.replace("_", " ")}
+      {label}
     </span>
   );
 }
@@ -79,7 +120,7 @@ export function ActivityClient({
   );
   const [hasMore, setHasMore] = useState<boolean>(initialPage.hasMore);
 
-  const [statusFilter, setStatusFilter] = useState<"ALL" | DisplayDeliveryStatusDto>("ALL");
+  const [statusFilter, setStatusFilter] = useState<ActivityStatusFilter>("ALL");
   const [automationId, setAutomationId] = useState<string>("");
   const [channelId, setChannelId] = useState<string>("");
 
@@ -91,18 +132,18 @@ export function ActivityClient({
     text: string;
   } | null>(null);
 
-  const [selectedDetail, setSelectedDetail] = useState<{
-    delivery: DeliveryDto;
-    actions: DeliveryActionDto[];
-  } | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<DeliveryDetailState | null>(null);
   const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+  const [evidenceType, setEvidenceType] = useState<string>("meta_inbox_verified");
+  const [evidenceRef, setEvidenceRef] = useState<string>("");
+  const [reconcileNote, setReconcileNote] = useState<string>("");
 
   const controllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef<number>(0);
   const activeWsId = activeWs?.id ?? null;
 
   async function fetchActivity(opts: {
-    targetStatus: "ALL" | DisplayDeliveryStatusDto;
+    targetStatus: ActivityStatusFilter;
     targetAutomationId: string;
     targetChannelId: string;
     cursor?: string | null;
@@ -190,7 +231,7 @@ export function ActivityClient({
   }, []);
 
   function triggerFilteredReload(opts: {
-    targetStatus: "ALL" | DisplayDeliveryStatusDto;
+    targetStatus: ActivityStatusFilter;
     targetAutomationId: string;
     targetChannelId: string;
   }) {
@@ -204,7 +245,7 @@ export function ActivityClient({
     });
   }
 
-  function handleStatusFilterChange(nextStatus: "ALL" | DisplayDeliveryStatusDto) {
+  function handleStatusFilterChange(nextStatus: ActivityStatusFilter) {
     setStatusFilter(nextStatus);
     triggerFilteredReload({
       targetStatus: nextStatus,
@@ -231,6 +272,24 @@ export function ActivityClient({
     });
   }
 
+  function parseDetailResponse(body: Record<string, unknown>): DeliveryDetailState | null {
+    const deliv = body.delivery as DeliveryDto | undefined;
+    if (!deliv) return null;
+    return {
+      delivery: deliv,
+      actions: Array.isArray(body.actions) ? (body.actions as DeliveryActionDto[]) : [],
+      sendAttempts: Array.isArray(body.sendAttempts)
+        ? (body.sendAttempts as DeliverySendAttemptDto[])
+        : [],
+      recoveryAudit: Array.isArray(body.recoveryAudit)
+        ? (body.recoveryAudit as OperatorRecoveryAuditDto[])
+        : [],
+      versionLinks: Array.isArray(body.versionLinks)
+        ? (body.versionLinks as VersionedTrackedLinkDetailDto[])
+        : [],
+    };
+  }
+
   async function loadDeliveryDetail(deliveryId: string) {
     if (!activeWsId) return;
     if (selectedDetail?.delivery.id === deliveryId) {
@@ -242,21 +301,16 @@ export function ActivityClient({
       const res = await fetch(
         `/api/instadm/activity/${encodeURIComponent(deliveryId)}?workspaceId=${encodeURIComponent(activeWsId)}`
       );
-      const body = (await res.json()) as {
-        delivery?: DeliveryDto;
-        actions?: DeliveryActionDto[];
-      };
-      if (!res.ok || !body.delivery) {
+      const body = (await res.json()) as Record<string, unknown>;
+      const detail = res.ok ? parseDetailResponse(body) : null;
+      if (!res.ok || !detail) {
         setFeedback({
           type: "error",
           text: extractApiError(body, "Could not load delivery details.").text,
         });
         return;
       }
-      setSelectedDetail({
-        delivery: body.delivery,
-        actions: Array.isArray(body.actions) ? body.actions : [],
-      });
+      setSelectedDetail(detail);
     } finally {
       setLoadingDetailId(null);
     }
@@ -278,8 +332,15 @@ export function ActivityClient({
       });
       const body = (await res.json()) as {
         summary?: {
+          inboundProcessed?: number;
           inbound?: { processed?: number; deliveriesCreated?: number };
-          outbound?: { sent?: number; awaitingResponse?: number; deferredRateLimit?: number };
+          outbound?: {
+            sent?: number;
+            awaitingResponse?: number;
+            outcomeUnknown?: number;
+          };
+          scopesBound?: number;
+          bufferBound?: number;
           scopeSync?: { nextPostBound?: number; bufferBound?: number };
         };
       };
@@ -291,16 +352,18 @@ export function ActivityClient({
         return;
       }
 
-      const inCount = body.summary.inbound?.processed ?? 0;
+      const inCount =
+        body.summary.inboundProcessed ?? body.summary.inbound?.processed ?? 0;
       const sentCount = body.summary.outbound?.sent ?? 0;
       const awaitCount = body.summary.outbound?.awaitingResponse ?? 0;
+      const unknownCount = body.summary.outbound?.outcomeUnknown ?? 0;
       const boundCount =
-        (body.summary.scopeSync?.nextPostBound ?? 0) +
-        (body.summary.scopeSync?.bufferBound ?? 0);
+        (body.summary.scopesBound ?? body.summary.scopeSync?.nextPostBound ?? 0) +
+        (body.summary.bufferBound ?? body.summary.scopeSync?.bufferBound ?? 0);
 
       setFeedback({
         type: "success",
-        text: `Processed ${inCount} inbound job(s) · ${sentCount} DM(s) sent · ${awaitCount} awaiting tap · ${boundCount} scope(s) bound.`,
+        text: `Processed ${inCount} inbound job(s) · ${sentCount} DM(s) sent · ${awaitCount} awaiting tap${unknownCount > 0 ? ` · ${unknownCount} unconfirmed` : ""} · ${boundCount} scope(s) bound.`,
       });
 
       await fetchActivity({
@@ -363,17 +426,104 @@ export function ActivityClient({
         const detailRes = await fetch(
           `/api/instadm/activity/${encodeURIComponent(delivery.id)}?workspaceId=${encodeURIComponent(activeWsId)}`
         );
-        const detailBody = (await detailRes.json()) as {
-          delivery?: DeliveryDto;
-          actions?: DeliveryActionDto[];
-        };
-        if (detailRes.ok && detailBody.delivery) {
-          setSelectedDetail({
-            delivery: detailBody.delivery,
-            actions: Array.isArray(detailBody.actions) ? detailBody.actions : [],
-          });
+        const detailBody = (await detailRes.json()) as Record<string, unknown>;
+        const detail = detailRes.ok ? parseDetailResponse(detailBody) : null;
+        if (detail) {
+          setSelectedDetail(detail);
         }
       }
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function handleReconcileAttempt(
+    deliveryId: string,
+    attemptId: string,
+    resolution: "confirmed_accepted" | "confirmed_not_sent"
+  ) {
+    if (!activeWsId || !canWrite) return;
+    setPendingAction(`reconcile:${attemptId}:${resolution}`);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/instadm/activity/${encodeURIComponent(deliveryId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workspaceId: activeWsId,
+            action: "reconcile_unknown",
+            attemptId,
+            resolution,
+            evidenceType: evidenceType || "meta_inbox_verified",
+            evidenceRef: evidenceRef.trim() || undefined,
+            reason: reconcileNote.trim() || `Operator marked ${resolution}`,
+          }),
+        }
+      );
+      const body = (await res.json()) as Record<string, unknown>;
+      const detail = res.ok ? parseDetailResponse(body) : null;
+      if (!res.ok || !detail) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Reconciliation could not be recorded.").text,
+        });
+        return;
+      }
+      setSelectedDetail(detail);
+      setItems((prev) =>
+        prev.map((row) => (row.id === detail.delivery.id ? detail.delivery : row))
+      );
+      setEvidenceRef("");
+      setReconcileNote("");
+      setFeedback({
+        type: "success",
+        text:
+          resolution === "confirmed_accepted"
+            ? "Attempt reconciled as accepted; dependent follow-ups unblocked."
+            : "Attempt reconciled as not sent; delivery released safely.",
+      });
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function handleCancelUnsentAction(deliveryId: string, actionId: string) {
+    if (!activeWsId || !canWrite) return;
+    setPendingAction(`cancel:${actionId}`);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/instadm/activity/${encodeURIComponent(deliveryId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workspaceId: activeWsId,
+            action: "cancel_unsent",
+            actionId,
+            reason: "Canceled before external dispatch from inspector",
+          }),
+        }
+      );
+      const body = (await res.json()) as Record<string, unknown>;
+      const detail = res.ok ? parseDetailResponse(body) : null;
+      if (!res.ok || !detail) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Could not cancel unsent action.").text,
+        });
+        return;
+      }
+      setSelectedDetail(detail);
+      setItems((prev) =>
+        prev.map((row) => (row.id === detail.delivery.id ? detail.delivery : row))
+      );
+      setFeedback({
+        type: "success",
+        text: "Unsent action canceled cleanly before external dispatch.",
+      });
     } finally {
       setPendingAction(null);
     }
@@ -570,13 +720,22 @@ export function ActivityClient({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <DeliveryStatusBadge status={delivery.status} />
+                      <DeliveryStatusBadge
+                        status={delivery.status}
+                        dbStatus={delivery.dbStatus}
+                      />
                       <span className="font-bold text-sm text-[#211b29]">
                         {delivery.automationName}
                       </span>
                       <span className="rounded bg-[#f5ede2] px-2 py-0.5 text-[10px] font-bold uppercase text-[#5a5064]">
                         {delivery.triggerKind}
                       </span>
+                      {delivery.deliveryConfirmation === "provider_accepted_not_read_receipt" && (
+                        <span className="inline-flex items-center gap-1 rounded border border-[#b5dfd2] bg-[#e9f7f2] px-2 py-0.5 text-[10px] font-semibold text-[#175948]">
+                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                          Provider accepted
+                        </span>
+                      )}
                       {delivery.matchedKeyword && (
                         <span className="rounded border border-[#dcd2c5] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#211b29]">
                           keyword: {delivery.matchedKeyword}
@@ -654,12 +813,21 @@ export function ActivityClient({
                   </p>
                 )}
 
+                {delivery.dbStatus === "OUTCOME_UNKNOWN" && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                    <span>
+                      Automatic retries are locked because the upstream Meta request may have completed. Open Inspect to reconcile with verified evidence before taking further action.
+                    </span>
+                  </div>
+                )}
+
                 {isExpanded && selectedDetail && (
                   <div
                     data-testid="activity-detail-panel"
-                    className="mt-3 space-y-3 rounded-xl border border-[#dcd2c5] bg-white p-4 text-xs"
+                    className="mt-3 space-y-4 rounded-xl border border-[#dcd2c5] bg-white p-4 text-xs"
                   >
-                    <div className="grid gap-2 sm:grid-cols-3 text-[11px] text-[#5a5064]">
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-[11px] text-[#5a5064]">
                       <div>
                         DB State:{" "}
                         <strong className="text-[#211b29]">
@@ -684,6 +852,14 @@ export function ActivityClient({
                             : selectedDetail.delivery.publicReplyError || "Not sent"}
                         </strong>
                       </div>
+                      <div>
+                        Window expires:{" "}
+                        <strong className="text-[#211b29]">
+                          {formatUtcDateTime(
+                            selectedDetail.delivery.messagingEligibilityExpiresAt
+                          )}
+                        </strong>
+                      </div>
                     </div>
 
                     <div>
@@ -696,43 +872,272 @@ export function ActivityClient({
                         </p>
                       ) : (
                         <div className="mt-2 space-y-1.5">
-                          {selectedDetail.actions.map((act) => (
-                            <div
-                              key={act.id}
-                              data-testid="activity-action-row"
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#efe7dc] bg-[#fffdf8] px-3 py-2"
-                            >
-                              <div className="space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-mono text-[10px] font-bold text-[#211b29]">
-                                    #{act.attemptNumber}
-                                  </span>
-                                  <span className="rounded bg-[#f5ede2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#211b29]">
-                                    {act.actionKind} · {act.stepTag}
-                                  </span>
-                                  <span className="font-bold text-[#175948]">
-                                    {act.outcome}
-                                  </span>
-                                  {act.providerErrorCode && (
-                                    <span className="text-rose-700">
-                                      ({act.providerErrorCode})
+                          {selectedDetail.actions.map((act) => {
+                            const canCancel =
+                              canWrite &&
+                              Boolean(act.actionState) &&
+                              UNSENT_CANCELABLE_ACTION_STATES.has(act.actionState!);
+                            const cancelBusy = pendingAction === `cancel:${act.id}`;
+                            return (
+                              <div
+                                key={act.id}
+                                data-testid="activity-action-row"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#efe7dc] bg-[#fffdf8] px-3 py-2"
+                              >
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-[10px] font-bold text-[#211b29]">
+                                      #{act.attemptNumber}
                                     </span>
+                                    <span className="rounded bg-[#f5ede2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#211b29]">
+                                      {act.actionKind} · {act.stepTag}
+                                    </span>
+                                    {act.actionState && (
+                                      <span className="rounded border border-[#dcd2c5] bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#211b29]">
+                                        {act.actionState}
+                                      </span>
+                                    )}
+                                    <span className="font-bold text-[#175948]">
+                                      {act.outcome}
+                                    </span>
+                                    {act.providerMessageId && (
+                                      <span className="font-mono text-[10px] text-[#5a5064]">
+                                        id:{act.providerMessageId.slice(0, 14)}
+                                      </span>
+                                    )}
+                                    {act.providerErrorCode && (
+                                      <span className="text-rose-700">
+                                        ({act.providerErrorCode})
+                                      </span>
+                                    )}
+                                  </div>
+                                  {act.responseSummary && (
+                                    <p className="text-[11px] text-[#5a5064]">
+                                      {act.responseSummary}
+                                    </p>
                                   )}
                                 </div>
-                                {act.responseSummary && (
-                                  <p className="text-[11px] text-[#5a5064]">
-                                    {act.responseSummary}
-                                  </p>
-                                )}
+                                <div className="flex items-center gap-2">
+                                  {canCancel && (
+                                    <button
+                                      type="button"
+                                      data-testid={`activity-cancel-action-${act.id}`}
+                                      disabled={!hydrated || cancelBusy}
+                                      onClick={() =>
+                                        void handleCancelUnsentAction(
+                                          selectedDetail.delivery.id,
+                                          act.id
+                                        )
+                                      }
+                                      className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+                                    >
+                                      {cancelBusy ? "Canceling..." : "Cancel unsent"}
+                                    </button>
+                                  )}
+                                  <span className="text-[10px] text-[#877c8f]">
+                                    {formatUtcDateTime(act.createdAt)}
+                                  </span>
+                                </div>
                               </div>
-                              <span className="text-[10px] text-[#877c8f]">
-                                {formatUtcDateTime(act.createdAt)}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
+
+                    {selectedDetail.sendAttempts.length > 0 && (
+                      <div data-testid="activity-send-attempts">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#5a5064]">
+                          Provider Send Attempts ({selectedDetail.sendAttempts.length})
+                        </h3>
+                        <div className="mt-2 space-y-2">
+                          {selectedDetail.sendAttempts.map((att) => {
+                            const isUnknown = att.status === "outcome_unknown";
+                            const busyAccept =
+                              pendingAction === `reconcile:${att.id}:confirmed_accepted`;
+                            const busyReject =
+                              pendingAction === `reconcile:${att.id}:confirmed_not_sent`;
+                            return (
+                              <div
+                                key={att.id}
+                                data-testid="activity-send-attempt-row"
+                                className="space-y-2 rounded-lg border border-[#efe7dc] bg-[#fffdf8] px-3 py-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-[10px] font-bold text-[#211b29]">
+                                      Attempt #{att.attemptNumber}
+                                    </span>
+                                    <span className="rounded bg-[#f5ede2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#211b29]">
+                                      {att.actionKind} · {att.providerMode}
+                                    </span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                        isUnknown
+                                          ? "bg-amber-100 text-amber-900"
+                                          : att.status === "provider_accepted" ||
+                                              att.status === "reconciled_accepted"
+                                            ? "bg-emerald-50 text-emerald-800"
+                                            : "bg-[#f4efe7] text-[#5a5064]"
+                                      }`}
+                                    >
+                                      {att.status}
+                                    </span>
+                                    {att.httpStatus !== null && (
+                                      <span className="font-mono text-[10px] text-[#5a5064]">
+                                        HTTP {att.httpStatus}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[10px] text-[#877c8f]">
+                                    {formatUtcDateTime(att.reservedAt)}
+                                  </span>
+                                </div>
+                                {att.sanitizedSummary && (
+                                  <p className="text-[11px] text-[#5a5064]">
+                                    {att.sanitizedSummary}
+                                  </p>
+                                )}
+                                {canWrite && isUnknown && (
+                                  <div
+                                    data-testid={`reconcile-panel-${att.id}`}
+                                    className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5"
+                                  >
+                                    <p className="text-[11px] font-bold text-amber-950">
+                                      Reconcile unconfirmed dispatch attempt
+                                    </p>
+                                    <div className="grid gap-2 sm:grid-cols-3">
+                                      <select
+                                        value={evidenceType}
+                                        onChange={(e) => setEvidenceType(e.target.value)}
+                                        aria-label="Reconciliation evidence source"
+                                        className="min-h-8 rounded border border-[#d6ccbe] bg-white px-2 text-[11px] text-[#211b29]"
+                                      >
+                                        <option value="meta_inbox_verified">
+                                          Meta Inbox Verified
+                                        </option>
+                                        <option value="provider_webhook_verified">
+                                          Webhook Log Verified
+                                        </option>
+                                        <option value="manual_operator_check">
+                                          Operator Audit Check
+                                        </option>
+                                      </select>
+                                      <input
+                                        type="text"
+                                        data-testid={`reconcile-evidence-ref-${att.id}`}
+                                        value={evidenceRef}
+                                        onChange={(e) => setEvidenceRef(e.target.value)}
+                                        placeholder="Evidence ref (req. to confirm sent)"
+                                        className="min-h-8 rounded border border-[#d6ccbe] bg-white px-2 text-[11px] text-[#211b29]"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={reconcileNote}
+                                        onChange={(e) => setReconcileNote(e.target.value)}
+                                        placeholder="Audit note"
+                                        className="min-h-8 rounded border border-[#d6ccbe] bg-white px-2 text-[11px] text-[#211b29]"
+                                      />
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                      <button
+                                        type="button"
+                                        data-testid={`reconcile-accept-${att.id}`}
+                                        disabled={!hydrated || busyAccept || busyReject}
+                                        onClick={() =>
+                                          void handleReconcileAttempt(
+                                            selectedDetail.delivery.id,
+                                            att.id,
+                                            "confirmed_accepted"
+                                          )
+                                        }
+                                        className="rounded bg-[#175948] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#114235] disabled:opacity-60"
+                                      >
+                                        {busyAccept ? "Saving..." : "Confirm Sent (Accepted)"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid={`reconcile-not-sent-${att.id}`}
+                                        disabled={!hydrated || busyAccept || busyReject}
+                                        onClick={() =>
+                                          void handleReconcileAttempt(
+                                            selectedDetail.delivery.id,
+                                            att.id,
+                                            "confirmed_not_sent"
+                                          )
+                                        }
+                                        className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-50 disabled:opacity-60"
+                                      >
+                                        {busyReject ? "Saving..." : "Confirm Not Sent"}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedDetail.versionLinks.length > 0 && (
+                      <div data-testid="activity-version-links">
+                        <h3 className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-[#5a5064]">
+                          <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Versioned Tracked Links ({selectedDetail.versionLinks.length})
+                        </h3>
+                        <ul className="mt-2 space-y-1">
+                          {selectedDetail.versionLinks.map((vl) => (
+                            <li
+                              key={vl.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#efe7dc] bg-[#fffdf8] px-3 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0 truncate">
+                                <strong className="text-[#211b29]">{vl.label}</strong>{" "}
+                                <span className="font-mono text-[10px] text-[#5a5064]">
+                                  /l/{vl.slug}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 text-[10px] text-[#5a5064]">
+                                <span>
+                                  {vl.clicksFiltered} human / {vl.clicksTotal} total clicks
+                                </span>
+                                <span className="rounded bg-[#f5ede2] px-1.5 py-0.5 font-semibold text-[#211b29]">
+                                  {vl.isActive ? "active" : "archived"}
+                                </span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {selectedDetail.recoveryAudit.length > 0 && (
+                      <div data-testid="activity-recovery-audit">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#5a5064]">
+                          Recovery Audit History ({selectedDetail.recoveryAudit.length})
+                        </h3>
+                        <ul className="mt-2 space-y-1">
+                          {selectedDetail.recoveryAudit.map((ra) => (
+                            <li
+                              key={ra.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#efe7dc] bg-[#fffdf8] px-3 py-1.5 text-[11px]"
+                            >
+                              <span>
+                                <strong className="text-[#211b29]">{ra.operation}</strong>
+                                {ra.previousDeliveryState && ra.newDeliveryState
+                                  ? ` (${ra.previousDeliveryState} -> ${ra.newDeliveryState})`
+                                  : ""}
+                                {ra.reason ? ` · ${ra.reason}` : ""}
+                              </span>
+                              <span className="text-[10px] text-[#877c8f]">
+                                {formatUtcDateTime(ra.createdAt)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 )}
               </article>

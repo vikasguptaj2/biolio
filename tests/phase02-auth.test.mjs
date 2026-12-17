@@ -557,7 +557,7 @@ test("DPDP account export column projections match database.types.ts schema pari
   // Extract every `.from("table") ... .select("col1, col2, ...")` in app/api/account/export/route.ts
   const queryPattern = /\.from\(\s*"([a-z0-9_]+)"\s*\)\s*\.select\(\s*"([^"]+)"\s*\)/g;
   const matches = Array.from(exportTs.matchAll(queryPattern));
-  assert.equal(matches.length, 19, `Expected 19 export table queries, found ${matches.length}`);
+  assert.equal(matches.length, 20, `Expected 20 export table queries, found ${matches.length}`);
 
   for (const [, tableName, selectList] of matches) {
     const tableBlockPattern = new RegExp(

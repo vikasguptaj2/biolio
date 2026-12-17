@@ -283,8 +283,11 @@ export async function reclaimExpiredWorkerLeasesRpc(
   requeuedInbound: number;
   deadLetteredInbound: number;
   reclaimedOutbound: number;
+  unknownIsolatedOutbound: number;
+  requeuedOutbound: number;
+  deadLetteredOutbound: number;
 }> {
-  const { data, error } = await adminDb.rpc("instadm_reclaim_expired_leases_v2");
+  const { data, error } = await adminDb.rpc("instadm_reclaim_expired_leases_v3");
   if (error) {
     throw new Error(`RECLAIM_LEASES_FAILED: ${error.message}`);
   }
@@ -295,6 +298,9 @@ export async function reclaimExpiredWorkerLeasesRpc(
     requeuedInbound: Number(parsed.requeued_inbound ?? 0),
     deadLetteredInbound: Number(parsed.dead_lettered_inbound ?? 0),
     reclaimedOutbound: Number(parsed.reclaimed_outbound ?? 0),
+    unknownIsolatedOutbound: Number(parsed.unknown_isolated_outbound ?? 0),
+    requeuedOutbound: Number(parsed.requeued_outbound ?? 0),
+    deadLetteredOutbound: Number(parsed.dead_lettered_outbound ?? 0),
   };
 }
 
@@ -407,6 +413,23 @@ export async function fetchGlobalAdminQueueHealthRpc(
   });
   if (error) {
     throw new Error(`ADMIN_QUEUE_HEALTH_FAILED: ${error.message}`);
+  }
+  return asPlainObject(data);
+}
+
+export async function fetchOutboundDiagnosticsRpc(
+  params: {
+    workspaceId?: string;
+    providerMode?: WebhookProviderMode;
+  } = {},
+  adminDb: AdminDbClient = createAdminClient()
+) {
+  const { data, error } = await adminDb.rpc("instadm_get_outbound_diagnostics", {
+    p_workspace_id: params.workspaceId ?? undefined,
+    p_provider_mode: params.providerMode ?? undefined,
+  });
+  if (error) {
+    throw new Error(`OUTBOUND_DIAGNOSTICS_FAILED: ${error.message}`);
   }
   return asPlainObject(data);
 }

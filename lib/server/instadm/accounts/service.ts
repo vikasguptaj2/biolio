@@ -96,6 +96,8 @@ export interface InstagramAccountDto {
   diagnostics: Json;
   credentialKeyId: string | null;
   tokenVersion: number;
+  cooldownUntil?: string | null;
+  cooldownReason?: string | null;
   connectedAt: string | null;
   updatedAt: string;
   waitingForEvents: boolean;
@@ -210,6 +212,8 @@ export function serializeInstagramConnection(
     diagnostics: row.diagnostics,
     credentialKeyId: row.credential_key_id ?? null,
     tokenVersion: row.token_version,
+    cooldownUntil: row.cooldown_until ?? null,
+    cooldownReason: row.cooldown_reason ?? null,
     connectedAt: row.connected_at ?? null,
     updatedAt: row.updated_at,
     waitingForEvents: isConnectionWaitingForEvents(row, webhookStatus),
@@ -404,11 +408,44 @@ function buildChannelSession(
       "Instagram connection has an invalid provider_mode."
     );
   }
+  const rawCaps =
+    row.capabilities && typeof row.capabilities === "object" && !Array.isArray(row.capabilities)
+      ? (row.capabilities as Record<string, unknown>)
+      : {};
+  const loginProduct =
+    row.login_product === "facebook_login"
+      ? "facebook_login"
+      : row.login_product === "sandbox"
+        ? "sandbox"
+        : "instagram_login";
+
   return {
     connectionId: row.id,
     workspaceId: row.workspace_id,
     channelType: row.channel_type === "tiktok" ? "tiktok" : "instagram",
     providerMode,
+    loginProduct,
+    grantedScopes: Array.isArray(row.granted_scopes)
+      ? row.granted_scopes.map(String)
+      : undefined,
+    capabilities: {
+      commentTriggers:
+        typeof rawCaps.commentTriggers === "boolean"
+          ? rawCaps.commentTriggers
+          : undefined,
+      linkButtons:
+        typeof rawCaps.linkButtons === "boolean"
+          ? rawCaps.linkButtons
+          : undefined,
+      postbackPayloadLength:
+        typeof rawCaps.postbackPayloadLength === "number"
+          ? rawCaps.postbackPayloadLength
+          : undefined,
+      followStatus:
+        rawCaps.followStatus === "lookup" || rawCaps.followStatus === "webhook"
+          ? rawCaps.followStatus
+          : undefined,
+    },
     externalAccountId: row.ig_user_id,
     username: row.ig_username,
     accessToken,

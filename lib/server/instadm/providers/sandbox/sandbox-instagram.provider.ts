@@ -4,6 +4,7 @@ import type { Database, Json } from "@/src/types/database.types";
 import { CONVERSA_LIMITS } from "@/lib/server/instagram/conversa-core";
 import { INSTAGRAM_PROVIDER_CAPABILITIES } from "@/lib/server/instadm/providers/instagram/core";
 import { ProviderError } from "@/lib/server/instadm/providers/errors";
+import { evaluateSandboxSimulatedFault } from "@/lib/server/instadm/providers/dispatch-core";
 import {
   buildDeterministicSandboxMedia,
   deterministicSandboxUserId,
@@ -345,34 +346,93 @@ export class SandboxInstagramProvider implements ChannelProvider {
     commentId: string,
     message: OutboundMessagePayload
   ): Promise<SendActionResult> {
-    const { data: commentRow } = await this.adminDb
+    const cleanCommentId = commentId.trim();
+    const { data: commentRow, error: commentErr } = await this.adminDb
       .from("instadm_sandbox_messages")
       .select("recipient_external_id, recipient_username, media_id")
       .eq("connection_id", session.connectionId)
-      .eq("comment_id", commentId)
+      .eq("comment_id", cleanCommentId)
       .eq("kind", "comment")
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    const recipientId = commentRow?.recipient_external_id || `sbx_commenter_${commentId}`;
+    if (commentErr) {
+      throw new ProviderError({
+        kind: "transient",
+        code: "SANDBOX_DB_READ_FAILED",
+        message: commentErr.message,
+        httpStatus: 503,
+      });
+    }
+
+    const recipientId = commentRow?.recipient_external_id || `sbx_commenter_${cleanCommentId}`;
+    const simulatedFault = evaluateSandboxSimulatedFault("sandbox", [
+      cleanCommentId,
+      recipientId,
+      commentRow?.recipient_username,
+      message.text,
+    ]);
+    if (simulatedFault) {
+      throw new ProviderError(simulatedFault);
+    }
+
+    // Enforce Meta's single-private-reply-per-comment limit in sandbox
+    const { data: alreadySent, error: dupCheckErr } = await this.adminDb
+      .from("instadm_sandbox_messages")
+      .select("id")
+      .eq("connection_id", session.connectionId)
+      .eq("comment_id", cleanCommentId)
+      .eq("direction", "outbound")
+      .eq("kind", "private_reply")
+      .limit(1)
+      .maybeSingle();
+
+    if (dupCheckErr) {
+      throw new ProviderError({
+        kind: "transient",
+        code: "SANDBOX_DB_READ_FAILED",
+        message: dupCheckErr.message,
+        httpStatus: 503,
+      });
+    }
+
+    if (alreadySent) {
+      throw new ProviderError({
+        kind: "private_reply_used",
+        code: "PRIVATE_REPLY_ALREADY_SENT",
+        message: "A private reply was already sent for this sandbox comment.",
+        subcode: 2534014,
+        httpStatus: 400,
+      });
+    }
+
     const convId = `sbx_conv_${recipientId}`;
     const providerMessageId = `sbx_pr_${crypto.randomBytes(6).toString("hex")}`;
 
-    await this.adminDb.rpc("instadm_sandbox_record_message", {
+    const { error: writeErr } = await this.adminDb.rpc("instadm_sandbox_record_message", {
       p_workspace_id: session.workspaceId,
       p_connection_id: session.connectionId,
       p_direction: "outbound",
       p_kind: "private_reply",
       p_recipient_external_id: recipientId,
       p_recipient_username: commentRow?.recipient_username || undefined,
-      p_comment_id: commentId,
+      p_comment_id: cleanCommentId,
       p_media_id: commentRow?.media_id || undefined,
       p_conversation_id: convId,
       p_message_text: message.text.trim().slice(0, CONVERSA_LIMITS.dmTextLength),
       p_buttons: (message.buttons || []) as unknown as Json,
       p_provider_message_id: providerMessageId,
     });
+
+    if (writeErr) {
+      throw new ProviderError({
+        kind: "transient",
+        code: "SANDBOX_RPC_WRITE_FAILED",
+        message: writeErr.message,
+        httpStatus: 503,
+      });
+    }
 
     return { providerMessageId };
   }
@@ -387,7 +447,7 @@ export class SandboxInstagramProvider implements ChannelProvider {
     const convId = `sbx_conv_${cleanRecipient}`;
     const providerMessageId = `sbx_dm_${crypto.randomBytes(6).toString("hex")}`;
 
-    const { data: existingPeer } = await this.adminDb
+    const { data: existingPeer, error: peerErr } = await this.adminDb
       .from("instadm_sandbox_messages")
       .select("recipient_username")
       .eq("connection_id", session.connectionId)
@@ -397,17 +457,25 @@ export class SandboxInstagramProvider implements ChannelProvider {
       .limit(1)
       .maybeSingle();
 
-    const checkWindowSubject = `${cleanRecipient} ${existingPeer?.recipient_username || ""}`;
-    if (checkWindowSubject.toLowerCase().includes("windowclosed")) {
+    if (peerErr) {
       throw new ProviderError({
-        kind: "window_closed",
-        code: "MESSAGING_WINDOW_CLOSED",
-        message: "Instagram 24-hour messaging window is closed for this sandbox recipient.",
-        httpStatus: 400,
+        kind: "transient",
+        code: "SANDBOX_DB_READ_FAILED",
+        message: peerErr.message,
+        httpStatus: 503,
       });
     }
 
-    await this.adminDb.rpc("instadm_sandbox_record_message", {
+    const simulatedFault = evaluateSandboxSimulatedFault("sandbox", [
+      cleanRecipient,
+      existingPeer?.recipient_username,
+      message.text,
+    ]);
+    if (simulatedFault) {
+      throw new ProviderError(simulatedFault);
+    }
+
+    const { error: writeErr } = await this.adminDb.rpc("instadm_sandbox_record_message", {
       p_workspace_id: session.workspaceId,
       p_connection_id: session.connectionId,
       p_direction: "outbound",
@@ -421,6 +489,15 @@ export class SandboxInstagramProvider implements ChannelProvider {
       p_metadata: options?.quickReplies ? { quickReplies: options.quickReplies } : {},
     });
 
+    if (writeErr) {
+      throw new ProviderError({
+        kind: "transient",
+        code: "SANDBOX_RPC_WRITE_FAILED",
+        message: writeErr.message,
+        httpStatus: 503,
+      });
+    }
+
     return { providerMessageId };
   }
 
@@ -429,17 +506,36 @@ export class SandboxInstagramProvider implements ChannelProvider {
     commentId: string,
     text: string
   ): Promise<SendActionResult> {
+    const cleanCommentId = commentId.trim();
+    const simulatedFault = evaluateSandboxSimulatedFault("sandbox", [
+      cleanCommentId,
+      text,
+    ]);
+    if (simulatedFault) {
+      throw new ProviderError(simulatedFault);
+    }
+
     const providerMessageId = `sbx_pub_${crypto.randomBytes(6).toString("hex")}`;
-    await this.adminDb.rpc("instadm_sandbox_record_message", {
+    const { error: writeErr } = await this.adminDb.rpc("instadm_sandbox_record_message", {
       p_workspace_id: session.workspaceId,
       p_connection_id: session.connectionId,
       p_direction: "outbound",
       p_kind: "public_reply",
-      p_recipient_external_id: commentId,
-      p_comment_id: commentId,
+      p_recipient_external_id: cleanCommentId,
+      p_comment_id: cleanCommentId,
       p_message_text: text.trim().slice(0, CONVERSA_LIMITS.publicReplyLength),
       p_provider_message_id: providerMessageId,
     });
+
+    if (writeErr) {
+      throw new ProviderError({
+        kind: "transient",
+        code: "SANDBOX_RPC_WRITE_FAILED",
+        message: writeErr.message,
+        httpStatus: 503,
+      });
+    }
+
     return { providerMessageId };
   }
 

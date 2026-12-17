@@ -836,8 +836,11 @@ export function InstadmAccountsClient({
       });
       const body = (await res.json()) as {
         summary?: {
+          inboundProcessed?: number;
           inbound?: { processed?: number; deliveriesCreated?: number };
-          outbound?: { sent?: number; awaitingResponse?: number };
+          outbound?: { sent?: number; awaitingResponse?: number; outcomeUnknown?: number };
+          scopesBound?: number;
+          bufferBound?: number;
           scopeSync?: { nextPostBound?: number; bufferBound?: number };
         };
       };
@@ -848,12 +851,13 @@ export function InstadmAccountsClient({
         });
         return;
       }
-      const processed = body.summary.inbound?.processed ?? 0;
+      const processed =
+        body.summary.inboundProcessed ?? body.summary.inbound?.processed ?? 0;
       const sent = body.summary.outbound?.sent ?? 0;
       const awaiting = body.summary.outbound?.awaitingResponse ?? 0;
       const bound =
-        (body.summary.scopeSync?.nextPostBound ?? 0) +
-        (body.summary.scopeSync?.bufferBound ?? 0);
+        (body.summary.scopesBound ?? body.summary.scopeSync?.nextPostBound ?? 0) +
+        (body.summary.bufferBound ?? body.summary.scopeSync?.bufferBound ?? 0);
       await reloadAccounts();
       if (selectedAccount) {
         await loadDiagnostics(selectedAccount.id);
@@ -1163,6 +1167,13 @@ export function InstadmAccountsClient({
                     <dd className="text-[#211b29]">{formatDateTime(acc.lastWebhookReceivedAt)}</dd>
                   </div>
                 </dl>
+
+                {acc.cooldownUntil && (
+                  <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950">
+                    Cooldown active until {formatDateTime(acc.cooldownUntil)}
+                    {acc.cooldownReason ? ` (${acc.cooldownReason})` : ""}
+                  </p>
+                )}
 
                 {acc.lastErrorMessage && (
                   <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800">
@@ -1630,6 +1641,41 @@ export function InstadmAccountsClient({
                       </div>
                     </div>
                   </div>
+
+                  {queueSummary && (
+                    <div className="grid gap-2 sm:grid-cols-5">
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Outbound ready</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-[#211b29]">
+                          {queueSummary.outboundQueue.ready}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Delayed</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-[#211b29]">
+                          {queueSummary.outboundQueue.delayed}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Sent</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-emerald-700">
+                          {queueSummary.outboundQueue.sent}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Outbound DLQ</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-rose-700">
+                          {queueSummary.outboundQueue.deadLetter}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Unconfirmed</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-amber-800">
+                          {queueSummary.outboundQueue.outcomeUnknown}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-[#5a5064]">

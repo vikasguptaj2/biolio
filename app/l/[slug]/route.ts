@@ -20,17 +20,22 @@ export async function GET(
       slug,
       ref,
       clientIp,
+      method: request.method,
+      userAgent: request.headers.get("user-agent"),
+      purpose: request.headers.get("purpose"),
+      secPurpose: request.headers.get("sec-purpose"),
+      xMoz: request.headers.get("x-moz"),
     });
 
     if (!res) {
       return new NextResponse("Not Found", {
         status: 404,
-        headers: { "Cache-Control": "no-store" },
+        headers: { "Cache-Control": "private, no-store" },
       });
     }
 
     const redirect = NextResponse.redirect(res.destinationUrl, { status: 302 });
-    redirect.headers.set("Cache-Control", "no-store");
+    redirect.headers.set("Cache-Control", "private, no-store");
     redirect.headers.set("Referrer-Policy", "no-referrer");
     return redirect;
   } catch {

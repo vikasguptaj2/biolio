@@ -116,6 +116,17 @@ export interface RawGraphErrorInput {
   retryAfterHeader?: string | null;
   isPostMutation?: boolean;
   isTimeoutOrNetwork?: boolean;
+  networkErrorCode?: string | null;
+}
+
+function isPreConnectFailure(networkCode: string | null | undefined, message: string): boolean {
+  const combined = `${networkCode || ""} ${message}`.toUpperCase();
+  return (
+    combined.includes("ECONNREFUSED") ||
+    combined.includes("ENOTFOUND") ||
+    combined.includes("EAI_AGAIN") ||
+    combined.includes("EHOSTUNREACH")
+  );
 }
 
 function parseRetryAfter(raw: string | null | undefined): number | null {
@@ -149,6 +160,14 @@ export function classifyGraphError(input: RawGraphErrorInput): ProviderError {
 
   if (input.isTimeoutOrNetwork) {
     if (input.isPostMutation) {
+      if (isPreConnectFailure(input.networkErrorCode, rawMessage)) {
+        return new ProviderError({
+          kind: "transient",
+          code: "META_NETWORK_PRECONNECT",
+          message: rawMessage || "Upstream unreachable before POST request dispatch.",
+          httpStatus: status ?? 503,
+        });
+      }
       return new ProviderError({
         kind: "outcome_unknown",
         code: "META_OUTCOME_UNKNOWN",
@@ -165,13 +184,26 @@ export function classifyGraphError(input: RawGraphErrorInput): ProviderError {
   }
 
   if (
+    input.isPostMutation &&
+    (status === 408 || status === 504 || status === 524)
+  ) {
+    return new ProviderError({
+      kind: "outcome_unknown",
+      code: `META_TIMEOUT_HTTP_${status}`,
+      message:
+        rawMessage || `Upstream HTTP ${status} after outbound POST request.`,
+      httpStatus: status,
+    });
+  }
+
+  if (
     (numericCode === 10 && subcode === 2534022) ||
-    /outside.*(allowed|24).*(window|hour)/i.test(rawMessage)
+    /outside.*(allowed|24).*(window|hour)|7[- ]day.*window/i.test(rawMessage)
   ) {
     return new ProviderError({
       kind: "window_closed",
       code: "MESSAGING_WINDOW_CLOSED",
-      message: "Instagram 24-hour messaging window is closed for this recipient.",
+      message: "Instagram messaging window is closed for this recipient or comment.",
       subcode,
       httpStatus: status,
     });
@@ -193,12 +225,17 @@ export function classifyGraphError(input: RawGraphErrorInput): ProviderError {
 
   if (
     subcode === 2534015 ||
-    /comment.*(?:deleted|hidden|not found|expired|7 day)/i.test(rawMessage)
+    subcode === 2018001 ||
+    /comment.*(?:deleted|hidden|not found|expired|7 day)|no matching user/i.test(
+      rawMessage
+    ) ||
+    (numericCode === 100 &&
+      /(?:recipient|comment|user|media|invalid igsid)/i.test(rawMessage))
   ) {
     return new ProviderError({
       kind: "comment_ineligible",
-      code: "COMMENT_INELIGIBLE",
-      message: "This comment is no longer eligible for a reply.",
+      code: "COMMENT_OR_RECIPIENT_INELIGIBLE",
+      message: "Target comment or Instagram recipient is ineligible, hidden, or unavailable.",
       subcode,
       httpStatus: status,
     });
@@ -388,10 +425,21 @@ export class InstagramGraphClient {
       });
     } catch (err) {
       clearTimeout(timer);
+      const errProps =
+        err instanceof Error
+          ? (err as { cause?: { code?: unknown }; code?: unknown })
+          : null;
+      const netCause =
+        typeof errProps?.cause?.code === "string"
+          ? errProps.cause.code
+          : typeof errProps?.code === "string"
+            ? errProps.code
+            : null;
       throw classifyGraphError({
         message: err instanceof Error ? err.message : "Network error calling Instagram API",
         isTimeoutOrNetwork: true,
         isPostMutation: method === "POST",
+        networkErrorCode: netCause,
       });
     } finally {
       clearTimeout(timer);
@@ -596,6 +644,7 @@ export class InstagramProvider implements ChannelProvider {
 
   private readonly envConfig: InstadmProviderEnvConfig;
   private readonly client: InstagramGraphClient;
+  private readonly facebookClient: InstagramGraphClient | null;
   private readonly fetchImpl: typeof fetch;
   private readonly oauthTokenUrl: string;
   private readonly graphHost: string;
@@ -615,7 +664,21 @@ export class InstagramProvider implements ChannelProvider {
       baseUrl: options.graphBaseUrl ?? `${this.graphHost}/${this.envConfig.graphApiVersion}`,
       fetchImpl: this.fetchImpl,
     });
+    this.facebookClient = options.graphBaseUrl
+      ? null
+      : new InstagramGraphClient({
+          graphApiVersion: this.envConfig.graphApiVersion,
+          baseUrl: `https://graph.facebook.com/${this.envConfig.graphApiVersion}`,
+          fetchImpl: this.fetchImpl,
+        });
     this.oauthTokenUrl = options.oauthTokenUrl ?? OAUTH_TOKEN_URL;
+  }
+
+  private clientForSession(session?: ChannelSession): InstagramGraphClient {
+    if (session?.loginProduct === "facebook_login" && this.facebookClient) {
+      return this.facebookClient;
+    }
+    return this.client;
   }
 
   public isConfigured(): boolean {
@@ -1052,7 +1115,7 @@ export class InstagramProvider implements ChannelProvider {
     commentId: string,
     message: OutboundMessagePayload
   ): Promise<SendActionResult> {
-    const res = await this.client.request<{ message_id?: string }>(
+    const res = await this.clientForSession(session).request<{ message_id?: string }>(
       `${session.externalAccountId}/messages`,
       {
         method: "POST",
@@ -1063,7 +1126,16 @@ export class InstagramProvider implements ChannelProvider {
         },
       }
     );
-    return { providerMessageId: String(res.message_id || "") };
+    const providerMessageId = String(res.message_id || "").trim();
+    if (!providerMessageId) {
+      throw new ProviderError({
+        kind: "outcome_unknown",
+        code: "META_EMPTY_MESSAGE_ID",
+        message: "Instagram API returned 200 without message_id for sendPrivateReply.",
+        httpStatus: 200,
+      });
+    }
+    return { providerMessageId };
   }
 
   public async sendMessage(
@@ -1072,7 +1144,7 @@ export class InstagramProvider implements ChannelProvider {
     message: OutboundMessagePayload,
     options?: SendMessageOptions
   ): Promise<SendActionResult> {
-    const res = await this.client.request<{ message_id?: string }>(
+    const res = await this.clientForSession(session).request<{ message_id?: string }>(
       `${session.externalAccountId}/messages`,
       {
         method: "POST",
@@ -1083,7 +1155,16 @@ export class InstagramProvider implements ChannelProvider {
         },
       }
     );
-    return { providerMessageId: String(res.message_id || "") };
+    const providerMessageId = String(res.message_id || "").trim();
+    if (!providerMessageId) {
+      throw new ProviderError({
+        kind: "outcome_unknown",
+        code: "META_EMPTY_MESSAGE_ID",
+        message: "Instagram API returned 200 without message_id for sendMessage.",
+        httpStatus: 200,
+      });
+    }
+    return { providerMessageId };
   }
 
   public async replyToComment(
@@ -1091,7 +1172,7 @@ export class InstagramProvider implements ChannelProvider {
     commentId: string,
     text: string
   ): Promise<SendActionResult> {
-    const res = await this.client.request<{ id?: string }>(
+    const res = await this.clientForSession(session).request<{ id?: string }>(
       `${commentId}/replies`,
       {
         method: "POST",
@@ -1101,7 +1182,16 @@ export class InstagramProvider implements ChannelProvider {
         },
       }
     );
-    return { providerMessageId: String(res.id || "") };
+    const providerMessageId = String(res.id || "").trim();
+    if (!providerMessageId) {
+      throw new ProviderError({
+        kind: "outcome_unknown",
+        code: "META_EMPTY_COMMENT_REPLY_ID",
+        message: "Instagram API returned 200 without reply id for replyToComment.",
+        httpStatus: 200,
+      });
+    }
+    return { providerMessageId };
   }
 
   public async getContactProfile(
@@ -1109,7 +1199,7 @@ export class InstagramProvider implements ChannelProvider {
     contactExternalId: string
   ): Promise<ContactLookupResult> {
     try {
-      const res = await this.client.request<{
+      const res = await this.clientForSession(session).request<{
         username?: string;
         is_user_follow_business?: boolean;
       }>(contactExternalId, {

@@ -1,8 +1,24 @@
 /**
- * Pure outbound queue result classification helpers for Stage 6.11 worker loops.
+ * Pure outbound queue result classification helpers for Phase 6–7 worker loops.
  */
 
-import type { DeliveryStepExecutionResult } from "../engine/delivery-core";
+import type { OutboundJobKind } from "../delivery/types";
+import type {
+  DeliveryStepExecutionResult,
+  LeasedOutboundJobExecutionResult,
+} from "../engine/delivery-core";
+
+export function parseOutboundJobKind(raw: unknown): OutboundJobKind {
+  switch (raw) {
+    case "postback":
+    case "action_step":
+    case "public_reply":
+    case "start":
+      return raw;
+    default:
+      return "start";
+  }
+}
 
 export interface OutboundBatchSummary {
   allowed: boolean;
@@ -15,6 +31,8 @@ export interface OutboundBatchSummary {
   retried: number;
   deadLettered: number;
   outcomeUnknown: number;
+  leaseFenced?: number;
+  lateAcceptanceSaved?: number;
 }
 
 export function createEmptyOutboundBatchSummary(
@@ -32,6 +50,8 @@ export function createEmptyOutboundBatchSummary(
     retried: 0,
     deadLettered: 0,
     outcomeUnknown: 0,
+    leaseFenced: 0,
+    lateAcceptanceSaved: 0,
   };
 }
 
@@ -61,4 +81,63 @@ export function tallyFailedDeliveryOutcome(
   } else {
     summary.retried += 1;
   }
+}
+
+export function tallyLeasedExecutionOutcome(
+  summary: OutboundBatchSummary,
+  result: LeasedOutboundJobExecutionResult
+): void {
+  switch (result.status) {
+    case "completed": {
+      if (result.lateAcceptanceSaved) {
+        summary.lateAcceptanceSaved = (summary.lateAcceptanceSaved ?? 0) + 1;
+      }
+      if (result.outcome === "sent") {
+        summary.sent += 1;
+      } else if (result.outcome === "awaiting_response") {
+        summary.awaitingResponse += 1;
+      } else {
+        summary.skipped += 1;
+      }
+      break;
+    }
+    case "deferred": {
+      summary.rateLimitedDeferred += 1;
+      break;
+    }
+    case "retry_scheduled": {
+      summary.retried += 1;
+      break;
+    }
+    case "failed": {
+      summary.deadLettered += 1;
+      break;
+    }
+    case "outcome_unknown": {
+      summary.outcomeUnknown += 1;
+      break;
+    }
+    case "lease_fenced": {
+      summary.leaseFenced = (summary.leaseFenced ?? 0) + 1;
+      break;
+    }
+  }
+}
+
+export function resolveAbortDenialCode(
+  signal?: { aborted: boolean } | null
+): string | null {
+  return signal?.aborted ? "WORKER_SHUTTING_DOWN" : null;
+}
+
+/**
+ * Translates TS/API operator reconciliation resolutions into the PostgreSQL
+ * `instadm_operator_reconcile_attempt` `p_resolution` enum values.
+ */
+export function mapOperatorResolutionToSql(
+  resolution: "confirmed_accepted" | "confirmed_not_sent"
+): "reconcile_accepted" | "reconcile_unsent" {
+  return resolution === "confirmed_accepted"
+    ? "reconcile_accepted"
+    : "reconcile_unsent";
 }
