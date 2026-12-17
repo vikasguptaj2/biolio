@@ -27,6 +27,8 @@ import {
   buildSandboxWebhookEnvelope,
   type SandboxSimulatedEventKind,
 } from "@/lib/server/instadm/webhooks/sandbox-fixtures";
+import { createPostbackToken } from "@/lib/server/instadm/engine/postback-token";
+import { CONVERSA_CHANNEL_CAPABILITIES } from "@/lib/server/instagram/conversa-core";
 import type {
   AppCredentialsCheckStatus,
   ChannelProvider,
@@ -272,6 +274,122 @@ async function fetchConnectionAndCredentials(connectionId: string): Promise<{
         : null,
     hasCredentials: obj.has_credentials === true,
   };
+}
+
+export interface LoadedConnectionSession {
+  row: ConnectionRow;
+  session: ChannelSession;
+  providerMode: InstadmProviderMode;
+  needsReencryption: boolean;
+}
+
+/**
+ * Internal server helper returning decrypted ChannelSession for background
+ * engines and scope resolution without exposing encrypted credentials to routes.
+ */
+export async function loadChannelSessionByConnectionId(
+  rawConnectionId: string,
+  options?: {
+    expectedWorkspaceId?: string;
+    requireConnected?: boolean;
+    requireUnpaused?: boolean;
+  }
+): Promise<LoadedConnectionSession> {
+  const connectionId = assertUuid(rawConnectionId);
+  const loaded = await fetchConnectionAndCredentials(connectionId);
+
+  if (
+    options?.expectedWorkspaceId &&
+    loaded.row.workspace_id !== options.expectedWorkspaceId
+  ) {
+    throw new RouteAccessError(404, "NOT_FOUND", "Instagram account not found.");
+  }
+
+  const requireConnected = options?.requireConnected ?? true;
+  if (
+    requireConnected &&
+    (loaded.row.disconnected_at !== null || loaded.row.status !== "connected")
+  ) {
+    throw new RouteAccessError(
+      422,
+      "CHANNEL_NEEDS_REAUTH",
+      "Instagram account connection is disconnected or requires reconnection."
+    );
+  }
+
+  if (options?.requireUnpaused && loaded.row.is_paused) {
+    throw new RouteAccessError(
+      409,
+      "CHANNEL_INACTIVE",
+      "Instagram account automation is currently paused."
+    );
+  }
+
+  const providerMode = parseStrictProviderMode(loaded.row.provider_mode);
+  if (!providerMode) {
+    throw new RouteAccessError(
+      500,
+      "INVALID_PROVIDER_MODE",
+      "Instagram connection has an invalid provider_mode."
+    );
+  }
+
+  if (
+    !loaded.credentialsCiphertext &&
+    !loaded.legacyEncryptedBase64 &&
+    providerMode === "sandbox"
+  ) {
+    return {
+      row: loaded.row,
+      session: buildChannelSession(loaded.row, "sandbox-session-token"),
+      providerMode,
+      needsReencryption: false,
+    };
+  }
+
+  if (!loaded.hasCredentials) {
+    throw new RouteAccessError(
+      422,
+      "CHANNEL_NEEDS_REAUTH",
+      "Instagram account credentials are missing. Reconnect the account."
+    );
+  }
+
+  const decrypted = decryptInstagramCredentials({
+    credentialsCiphertext: loaded.credentialsCiphertext,
+    legacyEncryptedBase64: loaded.legacyEncryptedBase64,
+  });
+
+  return {
+    row: loaded.row,
+    session: buildChannelSession(loaded.row, decrypted.payload.accessToken),
+    providerMode,
+    needsReencryption: decrypted.needsReencryption,
+  };
+}
+
+export async function markConnectionNeedsReauth(params: {
+  workspaceId: string;
+  connectionId: string;
+  errorCode?: string;
+  errorMessage?: string;
+  actorUserId?: string | null;
+}): Promise<void> {
+  const adminDb = createAdminClient();
+  await adminDb.rpc("instadm_update_connection_diagnostics", {
+    p_workspace_id: params.workspaceId,
+    p_connection_id: assertUuid(params.connectionId),
+    p_actor_user_id: params.actorUserId ?? undefined,
+    p_status: "expired",
+    p_webhook_subscribed: false,
+    p_last_error_code: params.errorCode || "CHANNEL_NEEDS_REAUTH",
+    p_last_error_category: "auth",
+    p_last_error_message:
+      redactSensitiveText(
+        params.errorMessage || "Instagram authorization expired or was revoked."
+      ),
+    p_audit_action: "channel.needs_reauth",
+  });
 }
 
 function buildChannelSession(
@@ -1540,6 +1658,118 @@ export async function simulateSandboxAccountEvent(
     ignoreReason: ingested.ignoreReason,
     conversationId: built.conversationId,
     parsedKind: ingested.parsedKind,
+  };
+}
+
+/**
+ * Simulates the contact tapping an awaiting opening/follow-gate postback button
+ * on a Sandbox delivery, signing the genuine `cv1`/`c1` HMAC payload and entering
+ * the canonical webhook ingestion + outbound postback queue.
+ */
+export async function simulateSandboxAccountTap(
+  ctx: InstadmAuthorizedContext,
+  rawConnectionId: string,
+  rawDeliveryId: string
+): Promise<{
+  inboundEventId: string;
+  jobId: string | null;
+  correlationId: string;
+  enqueued: boolean;
+  deliveryId: string;
+}> {
+  if (ctx.mode !== "SANDBOX") {
+    throw new RouteAccessError(
+      403,
+      "SANDBOX_ONLY",
+      "Button tap simulation is only available in Sandbox mode."
+    );
+  }
+  const deliveryId = assertUuid(rawDeliveryId);
+  const { row } = await resolveActiveChannelSession(ctx, rawConnectionId);
+  const adminDb = createAdminClient();
+
+  const { data: delivery, error } = await adminDb
+    .from("instadm_deliveries")
+    .select("id, contact_id, contact_external_id, status, stage")
+    .eq("id", deliveryId)
+    .eq("workspace_id", ctx.workspaceId)
+    .eq("connection_id", row.id)
+    .maybeSingle();
+
+  if (error || !delivery) {
+    throw new RouteAccessError(404, "NOT_FOUND", "Sandbox delivery not found.");
+  }
+  if (delivery.status !== "AWAITING_RESPONSE") {
+    throw new RouteAccessError(
+      409,
+      "DELIVERY_NOT_AWAITING_RESPONSE",
+      `Delivery is currently ${delivery.status} and has no pending button tap.`
+    );
+  }
+
+  let contactUsername = "sandbox_fan";
+  if (delivery.contact_id) {
+    const { data: contactRow } = await adminDb
+      .from("instadm_contacts")
+      .select("username")
+      .eq("id", delivery.contact_id)
+      .maybeSingle();
+    if (contactRow?.username) {
+      contactUsername = contactRow.username;
+    }
+  }
+
+  const maxPayloadLen =
+    row.channel_type === "tiktok"
+      ? CONVERSA_CHANNEL_CAPABILITIES.TIKTOK.postbackPayloadLength
+      : CONVERSA_CHANNEL_CAPABILITIES.INSTAGRAM.postbackPayloadLength;
+
+  const signedPayload = createPostbackToken(delivery.id, maxPayloadLen);
+  const built = buildSandboxWebhookEnvelope({
+    accountExternalId: row.ig_user_id,
+    kind: "postback",
+    username: contactUsername,
+    text: "Tap button",
+    senderExternalIdOverride: delivery.contact_external_id,
+    postbackPayload: signedPayload,
+    postbackTitle: "Continue",
+  });
+
+  const ingested = await ingestSandboxSimulatedWebhook(
+    {
+      workspaceId: ctx.workspaceId,
+      connectionId: row.id,
+      externalAccountId: row.ig_user_id,
+      rawPayload: built.payload,
+    },
+    adminDb
+  );
+
+  await adminDb.rpc("instadm_sandbox_record_message", {
+    p_workspace_id: ctx.workspaceId,
+    p_connection_id: row.id,
+    p_direction: "inbound",
+    p_kind: "postback",
+    p_recipient_external_id: built.senderExternalId,
+    p_recipient_username: contactUsername,
+    p_conversation_id: built.conversationId,
+    p_message_text: "Tapped interactive button",
+    p_provider_message_id: built.externalEventId,
+    p_metadata: {
+      simulated: true,
+      simulatedKind: "postback",
+      deliveryId: delivery.id,
+      inboundEventId: ingested.inboundEventId,
+      correlationId: ingested.correlationId,
+    },
+  });
+
+  return {
+    inboundEventId: ingested.inboundEventId,
+    jobId: ingested.jobId,
+    correlationId: ingested.correlationId,
+    enqueued: ingested.enqueued,
+    deliveryId: delivery.id,
   };
 }
 

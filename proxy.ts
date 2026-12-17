@@ -18,6 +18,7 @@ const STATIC_ROOT_SEGMENTS = new Set([
   "faq",
   "forgot-password",
   "invite",
+  "l",
   "onboarding",
   "pricing",
   "privacy",
@@ -181,7 +182,7 @@ async function resolvePublicRouteResponse(request: NextRequest): Promise<NextRes
  * - Protects private creator (`/dashboard/*`, `/onboarding`) and `/admin/*` sessions.
  * - Pre-validates public Bio handle, blog, and work routes before Cache Components
  *   streaming commits HTTP 200 shell headers, returning real HTTP 404 on missing pages.
- * - Excludes `/api/*`, `/auth/*`, `/r/*`, static marketing pages, and assets (Audit B-09).
+ * - Excludes `/api/*`, `/auth/*`, `/l/*`, `/r/*`, static marketing pages, and assets (Audit B-09).
  */
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -200,6 +201,6 @@ export const config = {
     "/dashboard/:path*",
     "/onboarding",
     "/admin/:path*",
-    "/((?!api/|_next/|auth/|r/|templates/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
+    "/((?!api/|_next/|auth/|l/|r/|templates/|favicon\\.ico|robots\\.txt|sitemap\\.xml).*)",
   ],
 };

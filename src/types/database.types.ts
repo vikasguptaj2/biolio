@@ -2199,12 +2199,16 @@ export type Database = {
           created_at: string
           dedup_key: string
           external_event_id: string
+          failed_at: string | null
+          follow_prompts: number
           id: string
           inbound_event_id: string | null
           last_error_code: string | null
           last_error_message: string | null
           matched_keyword: string | null
           provider_message_id: string | null
+          public_reply_error: string | null
+          public_reply_sent_at: string | null
           rendered_payload: NonNullable<Json>
           rule_id: string | null
           rule_version_id: string | null
@@ -2213,6 +2217,7 @@ export type Database = {
           stage: string
           status: string
           trigger_kind: string
+          trigger_text: string
           updated_at: string
           workspace_id: string
         }
@@ -2225,12 +2230,16 @@ export type Database = {
           created_at?: string
           dedup_key: string
           external_event_id: string
+          failed_at?: string | null
+          follow_prompts?: number
           id?: string
           inbound_event_id?: string | null
           last_error_code?: string | null
           last_error_message?: string | null
           matched_keyword?: string | null
           provider_message_id?: string | null
+          public_reply_error?: string | null
+          public_reply_sent_at?: string | null
           rendered_payload?: NonNullable<Json>
           rule_id?: string | null
           rule_version_id?: string | null
@@ -2239,6 +2248,7 @@ export type Database = {
           stage?: string
           status?: string
           trigger_kind: string
+          trigger_text?: string
           updated_at?: string
           workspace_id: string
         }
@@ -2250,12 +2260,16 @@ export type Database = {
           created_at?: string
           dedup_key?: string
           external_event_id?: string
+          failed_at?: string | null
+          follow_prompts?: number
           id?: string
           inbound_event_id?: string | null
           last_error_code?: string | null
           last_error_message?: string | null
           matched_keyword?: string | null
           provider_message_id?: string | null
+          public_reply_error?: string | null
+          public_reply_sent_at?: string | null
           rendered_payload?: NonNullable<Json>
           rule_id?: string | null
           rule_version_id?: string | null
@@ -2264,6 +2278,7 @@ export type Database = {
           stage?: string
           status?: string
           trigger_kind?: string
+          trigger_text?: string
           updated_at?: string
           workspace_id?: string
         }
@@ -2326,7 +2341,9 @@ export type Database = {
           provider_error_code: string | null
           provider_error_subcode: string | null
           provider_message_id: string | null
+          request_summary: NonNullable<Json>
           response_summary: string | null
+          step_tag: string
           workspace_id: string
         }
         ComputedFields: never
@@ -2343,7 +2360,9 @@ export type Database = {
           provider_error_code?: string | null
           provider_error_subcode?: string | null
           provider_message_id?: string | null
+          request_summary?: NonNullable<Json>
           response_summary?: string | null
+          step_tag?: string
           workspace_id: string
         }
         Update: {
@@ -2359,7 +2378,9 @@ export type Database = {
           provider_error_code?: string | null
           provider_error_subcode?: string | null
           provider_message_id?: string | null
+          request_summary?: NonNullable<Json>
           response_summary?: string | null
+          step_tag?: string
           workspace_id?: string
         }
         Relationships: [
@@ -4226,7 +4247,7 @@ export type Database = {
       current_public_bio_sites: {
         Row: {
           bio_profile_id: string
-          handle: string | null
+          handle: string
           published_at: string
           snapshot_payload: NonNullable<Json>
           version_id: string
@@ -4746,6 +4767,32 @@ export type Database = {
           workspace_id: string
         }[]
       }
+      instadm_claim_outbound_jobs_v3: {
+        Args: {
+          p_batch_size?: number
+          p_hostname?: string
+          p_lease_seconds?: number
+          p_provider_mode: string
+          p_worker_id: string
+        }
+        Returns: {
+          attempt_count: number
+          available_at: string
+          connection_id: string
+          deferral_count: number
+          delivery_id: string
+          fence_token: number
+          id: string
+          idempotency_key: string
+          job_context: Json
+          job_kind: string
+          lease_expires_at: string
+          lease_token: string
+          max_attempts: number
+          provider_mode: string
+          workspace_id: string
+        }[]
+      }
       instadm_close_team_workspace: {
         Args: {
           p_actor_user_id: string
@@ -4850,17 +4897,41 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_delete_automation_rule: {
+        Args: {
+          p_actor_user_id: string
+          p_rule_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_disable_mfa: {
         Args: {
           p_user_id: string
         }
         Returns: boolean
       }
+      instadm_disconnect_buffer_connection: {
+        Args: {
+          p_actor_user_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_disconnect_instagram_connection: {
         Args: {
           p_actor_user_id?: string
           p_connection_id: string
           p_reason?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_duplicate_automation_rule: {
+        Args: {
+          p_actor_user_id: string
+          p_new_slugs?: (string)[]
+          p_source_rule_id: string
           p_workspace_id: string
         }
         Returns: Json
@@ -4923,6 +4994,36 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_enqueue_outbound_delivery_v2: {
+        Args: {
+          p_connection_id: string
+          p_contact_external_id: string
+          p_contact_id: string
+          p_dedup_key: string
+          p_external_event_id: string
+          p_inbound_event_id: string
+          p_matched_keyword?: string
+          p_once_per_contact?: boolean
+          p_rendered_payload?: Json
+          p_rule_id: string
+          p_rule_version_id: string
+          p_scheduled_at?: string
+          p_stage?: string
+          p_trigger_kind: string
+          p_trigger_text?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_enqueue_outbound_postback: {
+        Args: {
+          p_connection_id: string
+          p_delivery_id: string
+          p_sender_external_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_fail_inbound_job: {
         Args: {
           p_backoff_seconds?: number
@@ -4973,6 +5074,39 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_finish_outbound_job_v2: {
+        Args: {
+          p_delivery_stage?: string
+          p_delivery_status?: string
+          p_error_code?: string
+          p_error_message?: string
+          p_fence_token: number
+          p_increment_follow_prompts?: boolean
+          p_job_id: string
+          p_lease_token: string
+          p_outcome: string
+          p_provider_message_id?: string
+          p_public_reply_error?: string
+          p_public_reply_sent_at?: string
+          p_rendered_payload?: Json
+          p_retry_after_seconds?: number
+          p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_get_buffer_cache: {
+        Args: {
+          p_cache_key: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_get_buffer_credentials: {
+        Args: {
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_get_creator_security: {
         Args: {
           p_user_id: string
@@ -4989,6 +5123,21 @@ export type Database = {
         Args: {
           p_actor_role_id: string
           p_actor_user_id: string
+        }
+        Returns: Json
+      }
+      instadm_get_rule_stats: {
+        Args: {
+          p_rule_ids?: (string)[]
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_get_workspace_analytics: {
+        Args: {
+          p_days?: number
+          p_provider_mode?: string
+          p_workspace_id: string
         }
         Returns: Json
       }
@@ -5097,6 +5246,33 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_record_buffer_sync_status: {
+        Args: {
+          p_clear_error?: boolean
+          p_last_error?: string
+          p_last_synced_at?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_record_delivery_action: {
+        Args: {
+          p_action_kind: string
+          p_attempt_number: number
+          p_delivery_id: string
+          p_http_status?: number
+          p_idempotency_key: string
+          p_outcome: string
+          p_provider_error_code?: string
+          p_provider_error_subcode?: string
+          p_provider_message_id?: string
+          p_request_summary?: Json
+          p_response_summary?: string
+          p_step_tag?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_record_webhook_status: {
         Args: {
           p_channel_type?: string
@@ -5119,6 +5295,21 @@ export type Database = {
         Args: {
           p_recovery_code_hashes: (string)[]
           p_user_id: string
+        }
+        Returns: Json
+      }
+      instadm_register_tracked_link_click: {
+        Args: {
+          p_delivery_id?: string
+          p_slug: string
+          p_visitor_hash?: string
+        }
+        Returns: Json
+      }
+      instadm_release_account_rate_slot: {
+        Args: {
+          p_connection_id: string
+          p_delivery_id?: string
         }
         Returns: Json
       }
@@ -5192,12 +5383,32 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_reschedule_outbound_rate_limited_v2: {
+        Args: {
+          p_fence_token: number
+          p_job_id: string
+          p_lease_token: string
+          p_max_deferrals?: number
+          p_next_available_at: string
+          p_worker_id: string
+        }
+        Returns: Json
+      }
       instadm_resend_workspace_invitation: {
         Args: {
           p_actor_user_id: string
           p_expires_at: string
           p_invitation_id: string
           p_token_hash: string
+        }
+        Returns: Json
+      }
+      instadm_resolve_automation_scope: {
+        Args: {
+          p_actor_user_id?: string
+          p_media_id: string
+          p_rule_id: string
+          p_workspace_id: string
         }
         Returns: Json
       }
@@ -5238,10 +5449,72 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_save_automation_rule: {
+        Args: {
+          p_actor_user_id?: string
+          p_buffer_post_id?: string
+          p_connection_id?: string
+          p_keywords?: (string)[]
+          p_match_mode?: string
+          p_media_ids?: (string)[]
+          p_name?: string
+          p_once_per_contact?: boolean
+          p_post_scope?: string
+          p_priority?: number
+          p_response_config?: Json
+          p_rule_id?: string
+          p_status?: string
+          p_tracked_links?: Json
+          p_trigger_type?: string
+          p_whole_word?: boolean
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_set_automation_rule_status: {
+        Args: {
+          p_actor_user_id: string
+          p_rule_id: string
+          p_status: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_set_buffer_cache: {
+        Args: {
+          p_cache_key: string
+          p_payload: Json
+          p_ttl_seconds?: number
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_touch_contact: {
+        Args: {
+          p_avatar_url?: string
+          p_connection_id: string
+          p_count_interaction?: boolean
+          p_display_name?: string
+          p_external_user_id: string
+          p_interaction_type?: string
+          p_is_follower?: boolean
+          p_username?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_transfer_workspace_ownership: {
         Args: {
           p_actor_user_id: string
           p_target_user_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_update_buffer_selection: {
+        Args: {
+          p_organization_id: string
+          p_organization_name: string
           p_workspace_id: string
         }
         Returns: Json
@@ -5272,6 +5545,17 @@ export type Database = {
         Args: {
           p_actor_user_id: string
           p_name: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_upsert_buffer_connection: {
+        Args: {
+          p_actor_user_id: string
+          p_encrypted_api_key: string
+          p_key_version?: number
+          p_organization_id?: string
+          p_organization_name?: string
           p_workspace_id: string
         }
         Returns: Json

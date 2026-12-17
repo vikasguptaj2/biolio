@@ -43,6 +43,16 @@ const baseSecurityHeaders = [
   },
 ];
 
+const trackedLinkNoReferrerHeaderRule = {
+  source: "/l/:path*",
+  headers: [
+    {
+      key: "Referrer-Policy",
+      value: "no-referrer",
+    },
+  ],
+};
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Portfolio images are served through their permission-checked route on every request.
@@ -78,6 +88,7 @@ const nextConfig: NextConfig = {
             },
           ],
         },
+        trackedLinkNoReferrerHeaderRule,
       ];
     }
 
@@ -108,6 +119,7 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      trackedLinkNoReferrerHeaderRule,
     ];
   },
 };

@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
+import { CREATOR_PILOT } from "@/lib/creator-pilot";
+import { parseConfiguredEnvMode } from "@/lib/instadm/policy-core";
 import { reconcileStalledAccountDeletions } from "@/lib/server/account/reconcile";
 import { getServerEnv } from "@/lib/server/config/env";
+import { resolveArmedBufferAutomations } from "@/lib/server/instadm/buffer/service";
+import { resolvePendingNextPostScopes } from "@/lib/server/instadm/engine/scope-resolver";
 import { reconcileInterruptedMfaRecoveries } from "@/lib/server/instadm/mfa-reconcile";
+import { reclaimExpiredWorkerLeasesRpc } from "@/lib/server/instadm/queue/repository";
+import { loadWebhookIngressFlags } from "@/lib/server/instadm/webhooks/ingestion";
+import { evaluateOutboundDispatchPolicy } from "@/lib/server/instadm/webhooks/policy";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 interface RazorpayPayment {
@@ -54,6 +61,74 @@ async function getOrCreateReconciliationEvent(
   return existing.data.id;
 }
 
+async function runInstadmMaintenance(
+  db: ReturnType<typeof createAdminClient>
+) {
+  let reclaimedLeases = null;
+  try {
+    reclaimedLeases = await reclaimExpiredWorkerLeasesRpc(db);
+  } catch {
+    reclaimedLeases = { ok: false };
+  }
+
+  const nodeEnv = (process.env.NODE_ENV || "development").trim().toLowerCase();
+  const configuredEnv = parseConfiguredEnvMode(
+    process.env.INSTADM_MODE,
+    nodeEnv
+  );
+  const flagsRes = await loadWebhookIngressFlags(db);
+  const liveEnabledEnv =
+    (process.env.LIVE_AUTOMATION_ENABLED || "").trim().toLowerCase() === "true";
+
+  const allowedModes: Array<"sandbox" | "live"> = [];
+  if (configuredEnv.valid && configuredEnv.mode === "SANDBOX" && nodeEnv !== "production") {
+    const sbxPolicy = evaluateOutboundDispatchPolicy({
+      flagsLoaded: flagsRes.flagsLoaded,
+      flags: flagsRes.flags,
+      nodeEnv,
+      automationPaused: CREATOR_PILOT.automationPaused,
+      instadmModeRaw: (process.env.INSTADM_MODE || "").trim().toLowerCase(),
+      liveAutomationEnabled: liveEnabledEnv,
+      targetMode: "sandbox",
+    });
+    if (sbxPolicy.allowed) allowedModes.push("sandbox");
+  } else if (configuredEnv.valid && configuredEnv.mode === "LIVE") {
+    const livePolicy = evaluateOutboundDispatchPolicy({
+      flagsLoaded: flagsRes.flagsLoaded,
+      flags: flagsRes.flags,
+      nodeEnv,
+      automationPaused: CREATOR_PILOT.automationPaused,
+      instadmModeRaw: (process.env.INSTADM_MODE || "").trim().toLowerCase(),
+      liveAutomationEnabled: liveEnabledEnv,
+      targetMode: "live",
+    });
+    if (livePolicy.allowed) allowedModes.push("live");
+  }
+
+  let scopeReconciliation = { checkedRules: 0, checkedChannels: 0, boundCount: 0, errors: 0 };
+  let bufferReconciliation = { checkedRules: 0, boundCount: 0, rateLimited: false, errors: 0 };
+
+  if (allowedModes.length > 0) {
+    try {
+      scopeReconciliation = await resolvePendingNextPostScopes({ allowedModes });
+    } catch {
+      scopeReconciliation = { checkedRules: 0, checkedChannels: 0, boundCount: 0, errors: 1 };
+    }
+    try {
+      bufferReconciliation = await resolveArmedBufferAutomations({ allowedModes });
+    } catch {
+      bufferReconciliation = { checkedRules: 0, boundCount: 0, rateLimited: false, errors: 1 };
+    }
+  }
+
+  return {
+    reclaimed_leases: reclaimedLeases,
+    allowed_scope_modes: allowedModes,
+    scope_reconciliation: scopeReconciliation,
+    buffer_reconciliation: bufferReconciliation,
+  };
+}
+
 export async function GET(request: NextRequest) {
   const env = getServerEnv();
   if (!verifyCronAuth(request, env.CRON_SECRET)) {
@@ -92,6 +167,13 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let instadmMaintenance;
+  try {
+    instadmMaintenance = await runInstadmMaintenance(db);
+  } catch {
+    instadmMaintenance = { error: "instadm_maintenance_failed" };
+  }
+
   if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
     return NextResponse.json({
       ok: true,
@@ -100,6 +182,7 @@ export async function GET(request: NextRequest) {
       subscription_expiry: expiry.data,
       deletion_reconciliation: deletionReconciliation,
       mfa_reconciliation: mfaReconciliation,
+      instadm_maintenance: instadmMaintenance,
     }, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -202,6 +285,7 @@ export async function GET(request: NextRequest) {
     subscription_expiry: expiry.data,
     deletion_reconciliation: deletionReconciliation,
     mfa_reconciliation: mfaReconciliation,
+    instadm_maintenance: instadmMaintenance,
     timestamp: new Date().toISOString(),
   }, { headers: { "Cache-Control": "no-store" } });
 }

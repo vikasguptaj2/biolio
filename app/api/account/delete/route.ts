@@ -279,7 +279,11 @@ export async function POST(request: NextRequest) {
             }
             await db
               .from("automation_rules")
-              .update({ is_enabled: false, updated_at: nowIso })
+              .update({ is_enabled: false, status: "PAUSED", updated_at: nowIso })
+              .eq("workspace_id", row.workspace_id);
+            await db
+              .from("instadm_buffer_integrations")
+              .delete()
               .eq("workspace_id", row.workspace_id);
             await db
               .from("workspaces")
@@ -341,12 +345,17 @@ export async function POST(request: NextRequest) {
             .from("automation_rules")
             .update({
               is_enabled: false,
+              status: "PAUSED",
               updated_at: nowIso,
             })
             .eq("workspace_id", targetWorkspaceId);
           if (error) {
             throw new Error("Could not pause workspace automation rules.");
           }
+          await db
+            .from("instadm_buffer_integrations")
+            .delete()
+            .eq("workspace_id", targetWorkspaceId);
         },
         async unpublishAndAnonymizeBioProfile(targetWorkspaceId, nowIso) {
           const { error } = await db

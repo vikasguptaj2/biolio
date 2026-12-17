@@ -820,6 +820,53 @@ export function InstadmAccountsClient({
     }
   }
 
+  async function handleRunSandboxWorkers() {
+    if (!activeWorkspace || !permissions.has("automations.write")) return;
+    setPendingAction("workers");
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/instadm/sandbox/workers/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          includeScopeSync: true,
+          maxRounds: 4,
+        }),
+      });
+      const body = (await res.json()) as {
+        summary?: {
+          inbound?: { processed?: number; deliveriesCreated?: number };
+          outbound?: { sent?: number; awaitingResponse?: number };
+          scopeSync?: { nextPostBound?: number; bufferBound?: number };
+        };
+      };
+      if (!res.ok || !body.summary) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Could not process sandbox queues.").text,
+        });
+        return;
+      }
+      const processed = body.summary.inbound?.processed ?? 0;
+      const sent = body.summary.outbound?.sent ?? 0;
+      const awaiting = body.summary.outbound?.awaitingResponse ?? 0;
+      const bound =
+        (body.summary.scopeSync?.nextPostBound ?? 0) +
+        (body.summary.scopeSync?.bufferBound ?? 0);
+      await reloadAccounts();
+      if (selectedAccount) {
+        await loadDiagnostics(selectedAccount.id);
+      }
+      setFeedback({
+        type: "success",
+        text: `Processed ${processed} inbound job(s), sent ${sent} automated DM(s), ${awaiting} awaiting tap, ${bound} post scope(s) bound.`,
+      });
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
   function handleCopyUrl(key: string, value: string) {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       void navigator.clipboard.writeText(value);
@@ -1790,21 +1837,40 @@ export function InstadmAccountsClient({
                     </button>
                   </div>
 
-                  {canManage && (
-                    <button
-                      type="submit"
-                      disabled={pendingAction === "simulate" || !simText.trim()}
-                      data-testid="sim-submit-btn"
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
-                    >
-                      {pendingAction === "simulate" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      Simulate inbound event
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {permissions.has("automations.write") && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRunSandboxWorkers()}
+                        disabled={pendingAction === "workers"}
+                        data-testid="sim-run-workers-btn"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#d6ccbe] bg-[#fffdf8] px-3.5 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                      >
+                        {pendingAction === "workers" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Process Sandbox Queues
+                      </button>
+                    )}
+
+                    {canManage && (
+                      <button
+                        type="submit"
+                        disabled={pendingAction === "simulate" || !simText.trim()}
+                        data-testid="sim-submit-btn"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
+                      >
+                        {pendingAction === "simulate" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Simulate inbound event
+                      </button>
+                    )}
+                  </div>
                 </div>
               </form>
 
@@ -1821,19 +1887,33 @@ export function InstadmAccountsClient({
                       : ""}
                     .
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetConvId = simResult.conversationId;
-                      resetInspectorData();
-                      activeConvRef.current = targetConvId;
-                      setActiveConversationId(targetConvId);
-                      setActiveTab("inbox");
-                    }}
-                    className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white"
-                  >
-                    Open Inbox thread
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href="/dashboard/automation/activity"
+                      className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      View Activity
+                    </Link>
+                    <Link
+                      href="/dashboard/automation/contacts"
+                      className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      View Contacts
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetConvId = simResult.conversationId;
+                        resetInspectorData();
+                        activeConvRef.current = targetConvId;
+                        setActiveConversationId(targetConvId);
+                        setActiveTab("inbox");
+                      }}
+                      className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white"
+                    >
+                      Open Inbox thread
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

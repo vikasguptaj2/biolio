@@ -1,0 +1,767 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Hand,
+  Loader2,
+  Play,
+  RefreshCw,
+} from "lucide-react";
+import type {
+  AutomationDto,
+  CursorPageDto,
+  DeliveryActionDto,
+  DeliveryDto,
+  DisplayDeliveryStatusDto,
+} from "@/lib/instadm/automation-schemas";
+import type { InstadmAccessSnapshot } from "@/lib/server/instadm/access";
+import type { InstagramAccountDto } from "@/lib/server/instadm/accounts/service";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import {
+  extractApiError,
+  formatUtcDateTime,
+} from "@/components/instadm/ui-helpers";
+
+const STATUS_OPTIONS: Array<"ALL" | DisplayDeliveryStatusDto> = [
+  "ALL",
+  "PENDING",
+  "AWAITING_TAP",
+  "AWAITING_FOLLOW",
+  "SENT",
+  "FAILED",
+  "SKIPPED",
+];
+
+function DeliveryStatusBadge({ status }: { status: DisplayDeliveryStatusDto }) {
+  const styles =
+    status === "SENT"
+      ? "border-[#b5dfd2] bg-[#e9f7f2] text-[#175948]"
+      : status === "AWAITING_TAP" || status === "AWAITING_FOLLOW"
+        ? "border-[#e3c78d] bg-[#fdf4df] text-[#7a4b09]"
+        : status === "FAILED"
+          ? "border-rose-200 bg-rose-50 text-rose-800"
+          : status === "SKIPPED"
+            ? "border-[#dcd2c5] bg-[#f4efe7] text-[#5b506b]"
+            : "border-sky-200 bg-sky-50 text-sky-900";
+
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${styles}`}
+    >
+      {status.replace("_", " ")}
+    </span>
+  );
+}
+
+export function ActivityClient({
+  snapshot,
+  initialPage,
+  automations,
+  accounts,
+}: {
+  snapshot: InstadmAccessSnapshot;
+  initialPage: CursorPageDto<DeliveryDto>;
+  automations: AutomationDto[];
+  accounts: InstagramAccountDto[];
+}) {
+  const hydrated = useIsHydrated();
+  const activeWs = snapshot.activeWorkspace;
+  const canWrite = Boolean(activeWs?.permissions.includes("automations.write"));
+  const canReplyInbox = Boolean(activeWs?.permissions.includes("inbox.reply"));
+
+  const [items, setItems] = useState<DeliveryDto[]>(initialPage.items);
+  const [nextCursor, setNextCursor] = useState<string | null>(
+    initialPage.nextCursor
+  );
+  const [hasMore, setHasMore] = useState<boolean>(initialPage.hasMore);
+
+  const [statusFilter, setStatusFilter] = useState<"ALL" | DisplayDeliveryStatusDto>("ALL");
+  const [automationId, setAutomationId] = useState<string>("");
+  const [channelId, setChannelId] = useState<string>("");
+
+  const [loading, setLoading] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error" | "info";
+    text: string;
+  } | null>(null);
+
+  const [selectedDetail, setSelectedDetail] = useState<{
+    delivery: DeliveryDto;
+    actions: DeliveryActionDto[];
+  } | null>(null);
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+
+  const controllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
+  const activeWsId = activeWs?.id ?? null;
+
+  async function fetchActivity(opts: {
+    targetStatus: "ALL" | DisplayDeliveryStatusDto;
+    targetAutomationId: string;
+    targetChannelId: string;
+    cursor?: string | null;
+    append: boolean;
+    signal?: AbortSignal;
+  }) {
+    if (!activeWsId) return;
+    const seq = ++requestSeqRef.current;
+    if (opts.append) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
+
+    try {
+      const qs = new URLSearchParams({
+        workspaceId: activeWsId,
+        limit: "25",
+      });
+      if (opts.targetStatus !== "ALL") {
+        qs.set("status", opts.targetStatus);
+      }
+      if (opts.targetAutomationId) {
+        qs.set("automationId", opts.targetAutomationId);
+      }
+      if (opts.targetChannelId) {
+        qs.set("channelId", opts.targetChannelId);
+      }
+      if (opts.cursor) {
+        qs.set("cursor", opts.cursor);
+      }
+
+      const res = await fetch(`/api/instadm/activity?${qs.toString()}`, {
+        signal: opts.signal,
+      });
+      const body = (await res.json()) as Partial<CursorPageDto<DeliveryDto>>;
+      if (seq !== requestSeqRef.current) return;
+
+      if (!res.ok || !Array.isArray(body.items)) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Failed to load automation activity.").text,
+        });
+        return;
+      }
+
+      if (opts.append) {
+        setItems((prev) => {
+          const seen = new Set(prev.map((d) => d.id));
+          const merged = [...prev];
+          for (const item of body.items!) {
+            if (!seen.has(item.id)) {
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      } else {
+        setItems(body.items);
+      }
+      setNextCursor(body.nextCursor ?? null);
+      setHasMore(Boolean(body.hasMore));
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
+      if (seq === requestSeqRef.current) {
+        setFeedback({
+          type: "error",
+          text: "Network error while loading automation activity.",
+        });
+      }
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.abort();
+    };
+  }, []);
+
+  function triggerFilteredReload(opts: {
+    targetStatus: "ALL" | DisplayDeliveryStatusDto;
+    targetAutomationId: string;
+    targetChannelId: string;
+  }) {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    void fetchActivity({
+      ...opts,
+      append: false,
+      signal: controller.signal,
+    });
+  }
+
+  function handleStatusFilterChange(nextStatus: "ALL" | DisplayDeliveryStatusDto) {
+    setStatusFilter(nextStatus);
+    triggerFilteredReload({
+      targetStatus: nextStatus,
+      targetAutomationId: automationId,
+      targetChannelId: channelId,
+    });
+  }
+
+  function handleAutomationFilterChange(nextAutomationId: string) {
+    setAutomationId(nextAutomationId);
+    triggerFilteredReload({
+      targetStatus: statusFilter,
+      targetAutomationId: nextAutomationId,
+      targetChannelId: channelId,
+    });
+  }
+
+  function handleChannelFilterChange(nextChannelId: string) {
+    setChannelId(nextChannelId);
+    triggerFilteredReload({
+      targetStatus: statusFilter,
+      targetAutomationId: automationId,
+      targetChannelId: nextChannelId,
+    });
+  }
+
+  async function loadDeliveryDetail(deliveryId: string) {
+    if (!activeWsId) return;
+    if (selectedDetail?.delivery.id === deliveryId) {
+      setSelectedDetail(null);
+      return;
+    }
+    setLoadingDetailId(deliveryId);
+    try {
+      const res = await fetch(
+        `/api/instadm/activity/${encodeURIComponent(deliveryId)}?workspaceId=${encodeURIComponent(activeWsId)}`
+      );
+      const body = (await res.json()) as {
+        delivery?: DeliveryDto;
+        actions?: DeliveryActionDto[];
+      };
+      if (!res.ok || !body.delivery) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Could not load delivery details.").text,
+        });
+        return;
+      }
+      setSelectedDetail({
+        delivery: body.delivery,
+        actions: Array.isArray(body.actions) ? body.actions : [],
+      });
+    } finally {
+      setLoadingDetailId(null);
+    }
+  }
+
+  async function handleRunSandboxWorkers() {
+    if (!activeWsId || !canWrite) return;
+    setPendingAction("workers");
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/instadm/sandbox/workers/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: activeWsId,
+          includeScopeSync: true,
+          maxRounds: 4,
+        }),
+      });
+      const body = (await res.json()) as {
+        summary?: {
+          inbound?: { processed?: number; deliveriesCreated?: number };
+          outbound?: { sent?: number; awaitingResponse?: number; deferredRateLimit?: number };
+          scopeSync?: { nextPostBound?: number; bufferBound?: number };
+        };
+      };
+      if (!res.ok || !body.summary) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Failed to process sandbox queues.").text,
+        });
+        return;
+      }
+
+      const inCount = body.summary.inbound?.processed ?? 0;
+      const sentCount = body.summary.outbound?.sent ?? 0;
+      const awaitCount = body.summary.outbound?.awaitingResponse ?? 0;
+      const boundCount =
+        (body.summary.scopeSync?.nextPostBound ?? 0) +
+        (body.summary.scopeSync?.bufferBound ?? 0);
+
+      setFeedback({
+        type: "success",
+        text: `Processed ${inCount} inbound job(s) · ${sentCount} DM(s) sent · ${awaitCount} awaiting tap · ${boundCount} scope(s) bound.`,
+      });
+
+      await fetchActivity({
+        targetStatus: statusFilter,
+        targetAutomationId: automationId,
+        targetChannelId: channelId,
+        append: false,
+      });
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function handleSimulateTap(delivery: DeliveryDto) {
+    if (!activeWsId || !canReplyInbox) return;
+    setPendingAction(`tap:${delivery.id}`);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/instadm/sandbox/accounts/${encodeURIComponent(delivery.channelId)}/taps`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workspaceId: activeWsId,
+            deliveryId: delivery.id,
+            runWorkers: true,
+          }),
+        }
+      );
+      const body = (await res.json()) as {
+        kind?: string;
+        workerSummary?: {
+          outbound?: { sent?: number; awaitingResponse?: number };
+        };
+      };
+      if (!res.ok) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Could not simulate button tap.").text,
+        });
+        return;
+      }
+
+      const sent = body.workerSummary?.outbound?.sent ?? 0;
+      const awaiting = body.workerSummary?.outbound?.awaitingResponse ?? 0;
+      setFeedback({
+        type: "success",
+        text: `Simulated ${body.kind || "button"} tap for @${delivery.contact.username || delivery.contact.externalId} (${sent} sent, ${awaiting} awaiting).`,
+      });
+
+      await fetchActivity({
+        targetStatus: statusFilter,
+        targetAutomationId: automationId,
+        targetChannelId: channelId,
+        append: false,
+      });
+
+      if (selectedDetail?.delivery.id === delivery.id) {
+        const detailRes = await fetch(
+          `/api/instadm/activity/${encodeURIComponent(delivery.id)}?workspaceId=${encodeURIComponent(activeWsId)}`
+        );
+        const detailBody = (await detailRes.json()) as {
+          delivery?: DeliveryDto;
+          actions?: DeliveryActionDto[];
+        };
+        if (detailRes.ok && detailBody.delivery) {
+          setSelectedDetail({
+            delivery: detailBody.delivery,
+            actions: Array.isArray(detailBody.actions) ? detailBody.actions : [],
+          });
+        }
+      }
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  if (!activeWs) {
+    return (
+      <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6">
+        <h1 className="font-editorial text-2xl font-bold text-[#211b29]">
+          Select an InstaDM workspace
+        </h1>
+        <p className="mt-1 text-xs text-[#6b606e]">
+          Choose or create an active workspace before inspecting delivery activity.
+        </p>
+        <Link
+          href="/dashboard/automation/workspaces"
+          className="mt-4 inline-flex min-h-10 items-center rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white"
+        >
+          Go to Workspaces
+        </Link>
+      </section>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">
+            Activity ({snapshot.mode})
+          </h1>
+          <p className="mt-1 text-xs text-[#6b606e]">
+            Delivery execution log, interactive gate state, retry attempts, and failure reasons.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {snapshot.mode === "SANDBOX" && canWrite && (
+            <button
+              type="button"
+              data-testid="activity-run-workers-btn"
+              disabled={!hydrated || pendingAction === "workers"}
+              onClick={() => void handleRunSandboxWorkers()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#211b29] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
+            >
+              {pendingAction === "workers" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Process Sandbox Queues
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!hydrated || loading}
+            onClick={() =>
+              void fetchActivity({
+                targetStatus: statusFilter,
+                targetAutomationId: automationId,
+                targetChannelId: channelId,
+                append: false,
+              })
+            }
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#dfd5c7] bg-[#fffdf8] px-3.5 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </button>
+        </div>
+      </header>
+
+      {feedback && (
+        <div
+          role="status"
+          className={`rounded-xl border p-3 text-xs font-semibold ${
+            feedback.type === "error"
+              ? "border-red-200 bg-red-50 text-red-900"
+              : feedback.type === "success"
+                ? "border-[#b5dfd2] bg-[#e9f7f2] text-[#175948]"
+                : "border-[#dcd2c5] bg-[#fffdf8] text-[#211b29]"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      <div className="space-y-3 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-4">
+        <div
+          className="flex flex-wrap gap-1.5"
+          role="group"
+          aria-label="Filter deliveries by status"
+          data-testid="activity-status-filter"
+        >
+          {STATUS_OPTIONS.map((st) => (
+            <button
+              key={st}
+              type="button"
+              disabled={!hydrated}
+              onClick={() => handleStatusFilterChange(st)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                statusFilter === st
+                  ? "bg-[#211b29] text-white"
+                  : "border border-[#dfd5c7] bg-white text-[#211b29] hover:bg-[#f5ede2]"
+              }`}
+            >
+              {st === "ALL" ? "ALL" : st.replace("_", " ")}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="activity-automation-filter"
+              className="block text-[11px] font-bold uppercase text-[#5a5064]"
+            >
+              Automation rule
+            </label>
+            <select
+              id="activity-automation-filter"
+              data-testid="activity-automation-filter"
+              value={automationId}
+              disabled={!hydrated}
+              onChange={(e) => handleAutomationFilterChange(e.target.value)}
+              className="mt-1 min-h-10 w-full rounded-lg border border-[#d6ccbe] bg-white px-3 text-xs text-[#211b29]"
+            >
+              <option value="">All automations</option>
+              {automations.map((rule) => (
+                <option key={rule.id} value={rule.id}>
+                  {rule.name} ({rule.status})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="activity-channel-filter"
+              className="block text-[11px] font-bold uppercase text-[#5a5064]"
+            >
+              Instagram account
+            </label>
+            <select
+              id="activity-channel-filter"
+              data-testid="activity-channel-filter"
+              value={channelId}
+              disabled={!hydrated}
+              onChange={(e) => handleChannelFilterChange(e.target.value)}
+              className="mt-1 min-h-10 w-full rounded-lg border border-[#d6ccbe] bg-white px-3 text-xs text-[#211b29]"
+            >
+              <option value="">All connected accounts</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  @{acc.username.replace(/^@+/, "") || acc.id.slice(0, 8)} ({acc.providerMode})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-8 text-center space-y-3">
+          <Activity className="mx-auto h-7 w-7 text-[#d44d22]" aria-hidden="true" />
+          <p className="text-sm font-bold text-[#211b29]">
+            {loading ? "Loading activity..." : "No deliveries recorded for this filter"}
+          </p>
+          <p className="mx-auto max-w-md text-xs text-[#6b606e]">
+            Trigger an automation via the Sandbox event simulator or live webhooks, then inspect delivery states and step logs here.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {items.map((delivery) => {
+            const isExpanded = selectedDetail?.delivery.id === delivery.id;
+            const canSimulateTap =
+              delivery.providerMode === "sandbox" &&
+              canReplyInbox &&
+              (delivery.status === "AWAITING_TAP" ||
+                delivery.status === "AWAITING_FOLLOW");
+            const tapBusy = pendingAction === `tap:${delivery.id}`;
+
+            return (
+              <article
+                key={delivery.id}
+                data-testid="activity-delivery-row"
+                data-delivery-id={delivery.id}
+                className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DeliveryStatusBadge status={delivery.status} />
+                      <span className="font-bold text-sm text-[#211b29]">
+                        {delivery.automationName}
+                      </span>
+                      <span className="rounded bg-[#f5ede2] px-2 py-0.5 text-[10px] font-bold uppercase text-[#5a5064]">
+                        {delivery.triggerKind}
+                      </span>
+                      {delivery.matchedKeyword && (
+                        <span className="rounded border border-[#dcd2c5] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#211b29]">
+                          keyword: {delivery.matchedKeyword}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#5a5064]">
+                      Fan:{" "}
+                      <strong>
+                        {delivery.contact.username
+                          ? `@${delivery.contact.username}`
+                          : delivery.contact.externalId}
+                      </strong>
+                      {" · "}Channel:{" "}
+                      <strong>
+                        {delivery.channelUsername
+                          ? `@${delivery.channelUsername}`
+                          : delivery.channelId.slice(0, 8)}
+                      </strong>
+                      {" · "}Created {formatUtcDateTime(delivery.createdAt)}
+                      {delivery.sentAt
+                        ? ` · Sent ${formatUtcDateTime(delivery.sentAt)}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canSimulateTap && (
+                      <button
+                        type="button"
+                        data-testid={`activity-tap-${delivery.id}`}
+                        disabled={!hydrated || tapBusy}
+                        onClick={() => void handleSimulateTap(delivery)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-[#f36b3f] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#e15c31] disabled:opacity-60"
+                      >
+                        {tapBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Simulate button tap
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid={`activity-inspect-${delivery.id}`}
+                      disabled={!hydrated || loadingDetailId === delivery.id}
+                      onClick={() => void loadDeliveryDetail(delivery.id)}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[#dfd5c7] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                    >
+                      {loadingDetailId === delivery.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : isExpanded ? (
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {isExpanded ? "Hide steps" : "Inspect"}
+                    </button>
+                  </div>
+                </div>
+
+                {delivery.triggerText && (
+                  <p className="rounded-lg border border-[#efe7dc] bg-white px-3 py-2 text-xs text-[#211b29]">
+                    “{delivery.triggerText}”
+                  </p>
+                )}
+
+                {(delivery.errorMessage || delivery.skipReason) && (
+                  <p className="text-xs text-[#7a4b09]">
+                    {delivery.skipReason
+                      ? `Skip reason: ${delivery.skipReason}`
+                      : `Error (${delivery.errorCode || "FAILED"}): ${delivery.errorMessage}`}
+                  </p>
+                )}
+
+                {isExpanded && selectedDetail && (
+                  <div
+                    data-testid="activity-detail-panel"
+                    className="mt-3 space-y-3 rounded-xl border border-[#dcd2c5] bg-white p-4 text-xs"
+                  >
+                    <div className="grid gap-2 sm:grid-cols-3 text-[11px] text-[#5a5064]">
+                      <div>
+                        DB State:{" "}
+                        <strong className="text-[#211b29]">
+                          {selectedDetail.delivery.dbStatus} / {selectedDetail.delivery.stage}
+                        </strong>
+                      </div>
+                      <div>
+                        Attempts:{" "}
+                        <strong className="text-[#211b29]">
+                          {selectedDetail.delivery.attempts}
+                        </strong>{" "}
+                        · Follow prompts:{" "}
+                        <strong className="text-[#211b29]">
+                          {selectedDetail.delivery.followPrompts}
+                        </strong>
+                      </div>
+                      <div>
+                        Public reply:{" "}
+                        <strong className="text-[#211b29]">
+                          {selectedDetail.delivery.publicReplySent
+                            ? `Sent (${formatUtcDateTime(selectedDetail.delivery.publicReplySentAt)})`
+                            : selectedDetail.delivery.publicReplyError || "Not sent"}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div>
+                      <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#5a5064]">
+                        Execution Timeline ({selectedDetail.actions.length})
+                      </h3>
+                      {selectedDetail.actions.length === 0 ? (
+                        <p className="mt-1 text-[11px] text-[#877c8f]">
+                          No delivery action logs recorded yet.
+                        </p>
+                      ) : (
+                        <div className="mt-2 space-y-1.5">
+                          {selectedDetail.actions.map((act) => (
+                            <div
+                              key={act.id}
+                              data-testid="activity-action-row"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#efe7dc] bg-[#fffdf8] px-3 py-2"
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-bold text-[#211b29]">
+                                    #{act.attemptNumber}
+                                  </span>
+                                  <span className="rounded bg-[#f5ede2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#211b29]">
+                                    {act.actionKind} · {act.stepTag}
+                                  </span>
+                                  <span className="font-bold text-[#175948]">
+                                    {act.outcome}
+                                  </span>
+                                  {act.providerErrorCode && (
+                                    <span className="text-rose-700">
+                                      ({act.providerErrorCode})
+                                    </span>
+                                  )}
+                                </div>
+                                {act.responseSummary && (
+                                  <p className="text-[11px] text-[#5a5064]">
+                                    {act.responseSummary}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-[#877c8f]">
+                                {formatUtcDateTime(act.createdAt)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+
+          {hasMore && nextCursor && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                data-testid="activity-load-more"
+                disabled={!hydrated || loadingMore}
+                onClick={() =>
+                  void fetchActivity({
+                    targetStatus: statusFilter,
+                    targetAutomationId: automationId,
+                    targetChannelId: channelId,
+                    cursor: nextCursor,
+                    append: true,
+                  })
+                }
+                className="inline-flex min-h-10 items-center rounded-lg border border-[#dfd5c7] bg-[#fffdf8] px-4 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+              >
+                {loadingMore ? "Loading..." : "Load more activity"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
