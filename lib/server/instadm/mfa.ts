@@ -188,6 +188,8 @@ export async function getCreatorSecuritySummary(userId: string): Promise<{
   mfaEnabled: boolean;
   mfaEnabledAt: string | null;
   remainingRecoveryCodes: number;
+  recoveryInProgress: boolean;
+  recoveryStage: string;
 }> {
   const adminDb = createAdminClient();
   const { data, error } = await adminDb.rpc("instadm_get_creator_security", {
@@ -198,6 +200,8 @@ export async function getCreatorSecuritySummary(userId: string): Promise<{
       mfaEnabled: false,
       mfaEnabledAt: null,
       remainingRecoveryCodes: 0,
+      recoveryInProgress: false,
+      recoveryStage: "idle",
     };
   }
   const raw = data as Record<string, unknown>;
@@ -209,5 +213,35 @@ export async function getCreatorSecuritySummary(userId: string): Promise<{
       typeof raw.remaining_recovery_codes === "number"
         ? raw.remaining_recovery_codes
         : 0,
+    recoveryInProgress: raw.recovery_in_progress === true,
+    recoveryStage:
+      typeof raw.recovery_stage === "string" ? raw.recovery_stage : "idle",
   };
+}
+
+/**
+ * Fail-closed guard preventing concurrent MFA mutations (`enroll`, `confirm`,
+ * `disable`, or recovery-code regeneration) while a backup-code recovery lease
+ * is active or awaiting finalization.
+ */
+export async function assertNoActiveMfaRecovery(userId: string): Promise<void> {
+  const adminDb = createAdminClient();
+  const { data, error } = await adminDb.rpc("instadm_get_creator_security", {
+    p_user_id: userId,
+  });
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new RouteAccessError(
+      503,
+      "MFA_UNAVAILABLE",
+      "Security state verification is temporarily unavailable. Please retry."
+    );
+  }
+  const raw = data as Record<string, unknown>;
+  if (raw.recovery_in_progress === true) {
+    throw new RouteAccessError(
+      409,
+      "MFA_RECOVERY_IN_PROGRESS",
+      "Two-factor recovery is currently in progress. Wait a few seconds and retry."
+    );
+  }
 }

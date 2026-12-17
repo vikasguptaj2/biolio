@@ -18,9 +18,7 @@ import {
   type AdminSession,
 } from "@/lib/admin-auth";
 import {
-  extractJwtAmrEntries,
-  extractJwtSessionId,
-  extractJwtSubject,
+  extractVerifiedSessionFromClaims,
   type JwtAmrEntry,
 } from "@/lib/recovery-marker";
 import {
@@ -315,7 +313,7 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     { data: adminRoles, error: adminRoleError },
     { data: memberships, error: membershipError },
     aalResult,
-    sessionResult,
+    claimsResult,
     selectedCookie,
   ] = await Promise.all([
     adminDb
@@ -343,70 +341,20 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       data: null,
       error: { name: "AuthRetryableFetchError", status: 503 },
     })),
-    supabase.auth.getSession().catch(() => ({
-      data: { session: null },
-      error: null,
-    })),
+    supabase.auth
+      .getClaims()
+      .then(
+        (res) => ({ data: res.data, error: res.error, threw: false }),
+        () => ({ data: null, error: null, threw: true })
+      ),
     readSelectedInstadmWorkspaceCookie(),
   ]);
 
-  const sessionAccessToken = sessionResult?.data?.session?.access_token;
-  const jwtSubject = extractJwtSubject(sessionAccessToken);
-  let sessionId =
-    sessionAccessToken && (!jwtSubject || jwtSubject === user.id)
-      ? extractJwtSessionId(sessionAccessToken)
-      : null;
-  let sessionAmr: JwtAmrEntry[] =
-    sessionAccessToken && (!jwtSubject || jwtSubject === user.id)
-      ? extractJwtAmrEntries(sessionAccessToken)
-      : [];
-
-  if (!sessionId) {
-    const claimsRes = await supabase.auth.getClaims().catch(() => null);
-    const claims = claimsRes?.data?.claims as
-      | (Record<string, unknown> & {
-          sub?: unknown;
-          session_id?: unknown;
-          amr?: unknown;
-        })
-      | undefined;
-    if (
-      claims &&
-      typeof claims.sub === "string" &&
-      claims.sub === user.id &&
-      typeof claims.session_id === "string" &&
-      claims.session_id.trim()
-    ) {
-      sessionId = claims.session_id.trim();
-      if (Array.isArray(claims.amr)) {
-        sessionAmr = claims.amr
-          .map((entry) =>
-            entry &&
-            typeof entry === "object" &&
-            typeof (entry as { method?: unknown }).method === "string" &&
-            typeof (entry as { timestamp?: unknown }).timestamp === "number" &&
-            Number.isFinite((entry as { timestamp: number }).timestamp) &&
-            (entry as { timestamp: number }).timestamp > 0
-              ? {
-                  method: (entry as { method: string }).method
-                    .trim()
-                    .toLowerCase(),
-                  timestamp: (entry as { timestamp: number }).timestamp,
-                }
-              : null
-          )
-          .filter((entry): entry is JwtAmrEntry => Boolean(entry && entry.method));
-      }
-    }
-  }
-
-  const sessionBindingHash = sessionId
-    ? sha256Hex(`biolio:instadm:session:v1:${user.id}:${sessionId}`)
-    : null;
-  void jwtSubject;
-  void sessionAccessToken;
-
-  if (authTemporarilyUnavailable(aalResult.error as { name?: string; status?: number } | null)) {
+  if (
+    authTemporarilyUnavailable(aalResult.error as { name?: string; status?: number } | null) ||
+    claimsResult.threw ||
+    authTemporarilyUnavailable(claimsResult.error as { name?: string; status?: number } | null)
+  ) {
     const failed = classifyCreatorAuthState({
       hasUser: true,
       emailConfirmed: true,
@@ -424,6 +372,19 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       ...emptyMultiWorkspaceFields(),
     };
   }
+
+  const verifiedClaims = claimsResult.error
+    ? { valid: false, sessionId: null, sessionAmr: [] as JwtAmrEntry[], reason: "missing_claims" as const }
+    : extractVerifiedSessionFromClaims(
+        claimsResult.data?.claims as Record<string, unknown> | undefined,
+        user.id
+      );
+
+  const sessionId = verifiedClaims.valid ? verifiedClaims.sessionId : null;
+  const sessionAmr: JwtAmrEntry[] = verifiedClaims.valid ? verifiedClaims.sessionAmr : [];
+  const sessionBindingHash = sessionId
+    ? sha256Hex(`biolio:instadm:session:v1:${user.id}:${sessionId}`)
+    : null;
 
   const aalCurrentLevel = aalResult.data?.currentLevel ?? null;
   const aalNextLevel = aalResult.data?.nextLevel ?? null;

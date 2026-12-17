@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { CREATOR_PILOT } from "@/lib/creator-pilot";
 import type { WorkspaceMemberRole } from "@/lib/creator-auth-state";
 import {
@@ -140,7 +141,7 @@ function toWorkspaceSummary(
   };
 }
 
-async function loadInstadmFlags(): Promise<{
+async function loadInstadmFlagsUncached(): Promise<{
   loaded: boolean;
   flags: InstadmFlagsSnapshot;
 }> {
@@ -186,13 +187,15 @@ async function loadInstadmFlags(): Promise<{
   }
 }
 
-export async function resolveInstadmAccessSnapshot(options?: {
+const getCachedInstadmFlags = cache(loadInstadmFlagsUncached);
+
+async function resolveInstadmAccessSnapshotUncached(options?: {
   workspaceId?: string;
   requiredPermission?: InstadmPermission;
   sessionContext?: CreatorSessionContext;
 }): Promise<InstadmAccessSnapshot> {
   const ctx = options?.sessionContext ?? (await getCachedCreatorSessionContext());
-  const { loaded: flagsLoaded, flags } = await loadInstadmFlags();
+  const { loaded: flagsLoaded, flags } = await getCachedInstadmFlags();
 
   if (ctx.authState === "service_unavailable") {
     throw new RouteAccessError(
@@ -337,6 +340,26 @@ export async function resolveInstadmAccessSnapshot(options?: {
     sessionId: ctx.sessionId,
     sessionBindingHash: ctx.sessionBindingHash,
   };
+}
+
+const getCachedDefaultInstadmAccessSnapshot = cache(async () =>
+  resolveInstadmAccessSnapshotUncached()
+);
+
+export async function resolveInstadmAccessSnapshot(options?: {
+  workspaceId?: string;
+  requiredPermission?: InstadmPermission;
+  sessionContext?: CreatorSessionContext;
+}): Promise<InstadmAccessSnapshot> {
+  if (
+    !options ||
+    (options.workspaceId === undefined &&
+      options.requiredPermission === undefined &&
+      options.sessionContext === undefined)
+  ) {
+    return getCachedDefaultInstadmAccessSnapshot();
+  }
+  return resolveInstadmAccessSnapshotUncached(options);
 }
 
 /**

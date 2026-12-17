@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
 import {
   LogOut,
   Loader2,
@@ -66,6 +67,7 @@ export function WorkspaceStatusControl({
   canManage?: boolean;
 }) {
   const router = useRouter();
+  const hydrated = useIsHydrated();
   const [status, setStatus] = useState(currentStatus);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -106,7 +108,7 @@ export function WorkspaceStatusControl({
     <>
       <div className="flex items-center justify-end gap-2">
         <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${status === "suspended" ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700"}`}>{status}</span>
-        {canManage ? <button type="button" onClick={() => setOpen(true)} className={`rounded-lg px-2.5 py-1.5 text-[10px] font-bold uppercase ${status === "suspended" ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"}`}>
+        {canManage ? <button type="button" disabled={!hydrated} onClick={() => setOpen(true)} className={`rounded-lg px-2.5 py-1.5 text-[10px] font-bold uppercase ${status === "suspended" ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"}`}>
           {status === "suspended" ? "Reactivate" : "Suspend"}
         </button> : null}
       </div>
@@ -494,6 +496,7 @@ export function WorkspaceInstadmPauseControl({
   canManage?: boolean;
 }) {
   const router = useRouter();
+  const hydrated = useIsHydrated();
   const [isPaused, setIsPaused] = useState(paused);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -536,6 +539,7 @@ export function WorkspaceInstadmPauseControl({
         {canManage ? (
           <button
             type="button"
+            disabled={!hydrated}
             onClick={() => setOpen(true)}
             className="rounded-lg border border-[#ded5ca] bg-white px-2 py-1 text-[10px] font-bold text-[#211b29]"
           >

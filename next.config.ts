@@ -52,6 +52,9 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   experimental: {
     agentUpgrade: "security",
+    ...(process.env.NEXT_TURBOPACK_DEV_FS_CACHE === "false"
+      ? { turbopackFileSystemCacheForDev: false }
+      : {}),
   },
   turbopack: {
     root: process.cwd(),

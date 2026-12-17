@@ -6,7 +6,18 @@ $ErrorActionPreference = "Stop"
 $webRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $webRoot
 
-# 1. Fail-closed verification that local Supabase CLI stack is strictly loopback
+# 1. Fail-closed verification that local Supabase CLI stack and DB container strictly match this repo (`biolio`)
+$configTomlPath = Join-Path $webRoot "supabase\config.toml"
+if (-not (Test-Path $configTomlPath)) {
+  throw "SAFETY_ABORT: Missing supabase/config.toml at $configTomlPath."
+}
+$configRaw = Get-Content -LiteralPath $configTomlPath -Raw
+$expectedProjectId = if ($configRaw -match '(?m)^\s*project_id\s*=\s*"([^"]+)"') { $Matches[1].Trim() } else { "" }
+if ($expectedProjectId -ne "biolio") {
+  throw "SAFETY_ABORT: Expected project_id = 'biolio' in supabase/config.toml, found '$expectedProjectId'."
+}
+$expectedDbContainer = "supabase_db_$expectedProjectId"
+
 $statusLines = & cmd /c "npx --yes supabase status -o env 2>&1"
 if ($LASTEXITCODE -ne 0) {
   throw "Local Supabase stack is not running. Start it with 'npx supabase start' first."
@@ -31,12 +42,22 @@ if ($localSupaUrl -notmatch '^http://(?:127\.0\.0\.1|localhost)(?::\d+)?$') {
   throw "SAFETY_ABORT: Local Supabase API_URL '$localSupaUrl' is not loopback."
 }
 
-$dbContainer = (& docker ps --filter "name=supabase_db_" --format "{{.Names}}" | Select-Object -First 1)
-if (-not $dbContainer) {
-  throw "No running local supabase_db_* container found."
+$matchingContainers = @(& docker ps --filter "label=com.supabase.cli.project=$expectedProjectId" --format "{{.Names}}" 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($matchingContainers -notcontains $expectedDbContainer) {
+  throw "SAFETY_ABORT: Expected local DB container '$expectedDbContainer' (project label '$expectedProjectId') is not running. Running labeled containers: $($matchingContainers -join ', ')"
+}
+$labelsRaw = (& docker inspect --format "{{json .Config.Labels}}" $expectedDbContainer 2>$null | Out-String).Trim()
+if (-not $labelsRaw) {
+  throw "SAFETY_ABORT: Could not inspect Docker labels for '$expectedDbContainer'."
+}
+$labelsObj = $labelsRaw | ConvertFrom-Json
+$containerProjectLabel = $labelsObj."com.supabase.cli.project"
+if ($containerProjectLabel -ne $expectedProjectId) {
+  throw "SAFETY_ABORT: Container '$expectedDbContainer' project label mismatch ('$containerProjectLabel' != '$expectedProjectId')."
 }
 
-$sqlFiles = @(
+# 2. Discover all transactional SQL fixtures under supabase/tests/*.sql with mandatory floor check
+$requiredSqlFiles = @(
   "supabase/tests/phase01_reconcile_checks.sql",
   "supabase/tests/phase02_auth_lifecycle.sql",
   "supabase/tests/phase4_rls_isolation.sql",
@@ -47,11 +68,30 @@ $sqlFiles = @(
   "supabase/tests/instadm_phase5_webhooks_and_queues.sql",
   "supabase/tests/instadm_phase5_1_remediation.sql"
 )
+$discoveredSqlFiles = @(
+  Get-ChildItem -LiteralPath (Join-Path $webRoot "supabase\tests") -Filter "*.sql" -File |
+    ForEach-Object { "supabase/tests/$($_.Name)" } |
+    Sort-Object {
+      $name = Split-Path $_ -Leaf
+      if ($name -match '^phase0?(\d+)') { "0_" + $Matches[1].PadLeft(4, '0') + "_" + $name }
+      elseif ($name -match '^portfolio') { "1_0000_" + $name }
+      elseif ($name -match '^instadm_phase(\d+(?:_\d+)?)') { "2_" + $Matches[1] + "_" + $name }
+      else { "9_" + $name }
+    }
+)
+if ($discoveredSqlFiles.Count -lt 9) {
+  throw "SAFETY_ABORT: Expected at least 9 SQL fixtures in supabase/tests, found $($discoveredSqlFiles.Count)."
+}
+foreach ($reqSql in $requiredSqlFiles) {
+  if ($discoveredSqlFiles -notcontains $reqSql) {
+    throw "SAFETY_ABORT: Required SQL fixture '$reqSql' missing from supabase/tests."
+  }
+}
 
-foreach ($sqlFile in $sqlFiles) {
-  Write-Host "Running SQL fixture [$sqlFile] via psql -X -v ON_ERROR_STOP=1..." -ForegroundColor Cyan
+foreach ($sqlFile in $discoveredSqlFiles) {
+  Write-Host "Running SQL fixture [$sqlFile] against $expectedDbContainer via psql -X -v ON_ERROR_STOP=1..." -ForegroundColor Cyan
   $rawSql = Get-Content -LiteralPath (Join-Path $webRoot $sqlFile) -Raw
-  $rawSql | & docker exec -i $dbContainer psql -X -U postgres -d postgres -v ON_ERROR_STOP=1
+  $rawSql | & docker exec -i $expectedDbContainer psql -X -U postgres -d postgres -v ON_ERROR_STOP=1
   if ($LASTEXITCODE -ne 0) {
     throw "SQL fixture failed: $sqlFile (exit=$LASTEXITCODE)"
   }
@@ -77,10 +117,12 @@ if (-not $SkipConcurrency) {
     [Environment]::SetEnvironmentVariable($k, $overrides[$k], "Process")
   }
   try {
-    Write-Host "Running independent-session Phase 2 DB concurrency verification..." -ForegroundColor Cyan
-    & node "scripts/verify-instadm-phase2-db.mjs"
-    if ($LASTEXITCODE -ne 0) {
-      throw "Independent-session Phase 2 DB concurrency check failed (exit=$LASTEXITCODE)"
+    foreach ($concScript in @("scripts/verify-instadm-phase2-db.mjs", "scripts/verify-instadm-phase5-db.mjs")) {
+      Write-Host "Running independent-session DB concurrency verification [$concScript]..." -ForegroundColor Cyan
+      & node $concScript
+      if ($LASTEXITCODE -ne 0) {
+        throw "Independent-session DB concurrency check failed: $concScript (exit=$LASTEXITCODE)"
+      }
     }
   } finally {
     foreach ($k in $overrides.Keys) {

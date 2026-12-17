@@ -3,6 +3,7 @@
 import { useState, Suspense } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
 import { KeyRound, Mail, ArrowLeft, AlertCircle, CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
 
 function mapResetRequestError(message: string | undefined): string {
@@ -14,6 +15,7 @@ function mapResetRequestError(message: string | undefined): string {
 }
 
 function ForgotPasswordScreen() {
+  const hydrated = useIsHydrated();
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +114,7 @@ function ForgotPasswordScreen() {
               </div>
             </div>
           ) : (
-            <form onSubmit={handleResetRequest} className="space-y-4">
+            <form method="post" onSubmit={handleResetRequest} className="space-y-4">
               <div>
                 <label htmlFor="forgot-password-email" className="block text-xs font-bold uppercase tracking-wider text-[#4b4351] mb-1.5">
                   Account Email Address
@@ -135,7 +137,7 @@ function ForgotPasswordScreen() {
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={!hydrated || loading}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#f36b3f] py-3 px-5 text-sm font-bold text-white shadow-sm hover:bg-[#e25c30] disabled:opacity-50 transition-all cursor-pointer"
               >
                 {loading ? (

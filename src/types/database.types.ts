@@ -5039,6 +5039,28 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_list_interrupted_mfa_recoveries: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: {
+          pending_recovery_code_hash: string
+          recovery_factors_cleared: boolean
+          recovery_lock_expires_at: string
+          recovery_lock_id: string
+          recovery_stage: string
+          user_id: string
+        }[]
+      }
+      instadm_mark_mfa_recovery_pending_finalize: {
+        Args: {
+          p_code_hash: string
+          p_lease_id: string
+          p_ttl_seconds?: number
+          p_user_id: string
+        }
+        Returns: Json
+      }
       instadm_process_meta_data_deletion: {
         Args: {
           p_confirmation_code: string
@@ -5065,6 +5087,14 @@ export type Database = {
       }
       instadm_reclaim_expired_leases_v2: {
         Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      instadm_reconcile_mfa_recovery: {
+        Args: {
+          p_auth_factors_remaining: boolean
+          p_lease_id: string
+          p_user_id: string
+        }
         Returns: Json
       }
       instadm_record_webhook_status: {
@@ -5115,6 +5145,14 @@ export type Database = {
           p_job_id: string
           p_lease_token: string
           p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_renew_mfa_recovery_lease: {
+        Args: {
+          p_lease_id: string
+          p_ttl_seconds?: number
+          p_user_id: string
         }
         Returns: Json
       }

@@ -14,8 +14,10 @@ import {
   CREATOR_HANDLE_REGEX,
   useHandleAvailability,
 } from "@/components/auth/use-handle-availability";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
 
 export function OnboardingForm({ name, preferredHandle }: { name: string; preferredHandle: string }) {
+  const hydrated = useIsHydrated();
   const searchParams = useSearchParams();
 
   const [step, setStep] = useState(1);
@@ -213,6 +215,7 @@ export function OnboardingForm({ name, preferredHandle }: { name: string; prefer
               <div className="pt-4 flex justify-end">
                 <button
                   type="button"
+                  disabled={!hydrated}
                   onClick={handleStepOneContinue}
                   className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#3a3040] transition-colors cursor-pointer"
                 >
@@ -238,7 +241,7 @@ export function OnboardingForm({ name, preferredHandle }: { name: string; prefer
                 </button>
                 <button
                   type="button"
-                  disabled={loading}
+                  disabled={!hydrated || loading}
                   onClick={handleCompleteOnboarding}
                   className="inline-flex items-center gap-2 rounded-lg bg-[#f36b3f] px-6 py-3 text-xs font-bold text-white shadow-md hover:bg-[#ee7048] disabled:opacity-50 transition-all cursor-pointer"
                 >

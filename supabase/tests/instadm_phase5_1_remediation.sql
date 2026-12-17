@@ -25,8 +25,12 @@ BEGIN
     'public.instadm_defer_inbound_job(uuid,text,uuid,bigint,text,text,integer)',
     'public.instadm_claim_outbound_jobs_v2(text,text,integer,integer,text)',
     'public.instadm_begin_mfa_recovery(uuid,text[],uuid,integer)',
+    'public.instadm_renew_mfa_recovery_lease(uuid,uuid,integer)',
+    'public.instadm_mark_mfa_recovery_pending_finalize(uuid,uuid,text,integer)',
     'public.instadm_abort_mfa_recovery(uuid,uuid)',
-    'public.instadm_finalize_mfa_recovery(uuid,uuid,text)'
+    'public.instadm_finalize_mfa_recovery(uuid,uuid,text)',
+    'public.instadm_list_interrupted_mfa_recoveries(integer)',
+    'public.instadm_reconcile_mfa_recovery(uuid,uuid,boolean)'
   ] LOOP
     IF to_regprocedure(v_fn) IS NULL THEN
       RAISE EXCEPTION 'Missing Phase 5.1 RPC: %', v_fn;
@@ -258,6 +262,91 @@ BEGIN
 
   IF COALESCE(((public.instadm_get_creator_security(v_owner_a))->>'mfa_enabled')::boolean, TRUE) IS NOT FALSE THEN
     RAISE EXCEPTION 'MFA should be disabled cleanly after finalize';
+  END IF;
+
+  -- 2e. MFA recovery lease renewal, pending_finalize abort guard, concurrent lock blocking & reconciliation
+  PERFORM public.instadm_activate_mfa(v_owner_a, ARRAY[v_hash1]);
+
+  v_res := public.instadm_begin_mfa_recovery(v_owner_a, ARRAY[v_hash1], v_lease_1, 30);
+  IF COALESCE((v_res->>'ok')::boolean, FALSE) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Begin recovery for lock-guard test failed: %', v_res;
+  END IF;
+
+  -- Active recovery lock blocks activate/regenerate/disable/consume and surfaces in security summary
+  v_res := public.instadm_get_creator_security(v_owner_a);
+  IF COALESCE((v_res->>'recovery_in_progress')::boolean, FALSE) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Expected recovery_in_progress=true while lease active: %', v_res;
+  END IF;
+
+  v_res := public.instadm_activate_mfa(v_owner_a, ARRAY[v_hash1]);
+  IF (v_res->>'code') <> 'MFA_RECOVERY_IN_PROGRESS' THEN
+    RAISE EXCEPTION 'Expected instadm_activate_mfa blocked during active recovery: %', v_res;
+  END IF;
+
+  v_res := public.instadm_regenerate_recovery_codes(v_owner_a, ARRAY[repeat('2', 64)]);
+  IF (v_res->>'code') <> 'MFA_RECOVERY_IN_PROGRESS' THEN
+    RAISE EXCEPTION 'Expected instadm_regenerate_recovery_codes blocked during active recovery: %', v_res;
+  END IF;
+
+  IF public.instadm_disable_mfa(v_owner_a) IS NOT FALSE THEN
+    RAISE EXCEPTION 'Expected instadm_disable_mfa blocked (false) during active recovery';
+  END IF;
+
+  IF public.instadm_consume_recovery_code(v_owner_a, v_hash1) IS NOT FALSE THEN
+    RAISE EXCEPTION 'Expected instadm_consume_recovery_code blocked during active recovery';
+  END IF;
+
+  -- Lease renewal succeeds for active lease & rejects mismatched lease ID
+  v_res := public.instadm_renew_mfa_recovery_lease(v_owner_a, v_lease_1, 45);
+  IF COALESCE((v_res->>'ok')::boolean, FALSE) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Expected instadm_renew_mfa_recovery_lease success: %', v_res;
+  END IF;
+  v_res := public.instadm_renew_mfa_recovery_lease(v_owner_a, v_lease_2, 45);
+  IF (v_res->>'code') <> 'MFA_RECOVERY_LEASE_INVALID' THEN
+    RAISE EXCEPTION 'Expected MFA_RECOVERY_LEASE_INVALID for wrong lease ID: %', v_res;
+  END IF;
+
+  -- Transition to pending_finalize: abort MUST fail (MFA_FACTORS_ALREADY_CLEARED), and reconciler finishes disabling cleanly when Auth has 0 factors
+  v_res := public.instadm_mark_mfa_recovery_pending_finalize(v_owner_a, v_lease_1, v_hash1, 60);
+  IF COALESCE((v_res->>'ok')::boolean, FALSE) IS NOT TRUE THEN
+    RAISE EXCEPTION 'mark_mfa_recovery_pending_finalize failed: %', v_res;
+  END IF;
+
+  v_res := public.instadm_abort_mfa_recovery(v_owner_a, v_lease_1);
+  IF (v_res->>'code') <> 'MFA_FACTORS_ALREADY_CLEARED' THEN
+    RAISE EXCEPTION 'Abort must refuse clearing pending_finalize state: %', v_res;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.instadm_list_interrupted_mfa_recoveries(50)
+     WHERE user_id = v_owner_a AND recovery_lock_id = v_lease_1 AND recovery_stage = 'pending_finalize'
+  ) THEN
+    RAISE EXCEPTION 'Expected pending_finalize recovery row in interrupted recovery list';
+  END IF;
+
+  v_res := public.instadm_reconcile_mfa_recovery(v_owner_a, v_lease_1, FALSE);
+  IF COALESCE((v_res->>'ok')::boolean, FALSE) IS NOT TRUE OR (v_res->>'action') <> 'finalized_mfa_disabled' THEN
+    RAISE EXCEPTION 'Expected reconciler to finalize MFA disabled when Auth has 0 factors: %', v_res;
+  END IF;
+
+  -- Expired deleting_factors lease with factors still in Auth clears lock WITHOUT burning recovery codes
+  PERFORM public.instadm_activate_mfa(v_owner_a, ARRAY[v_hash1]);
+  v_res := public.instadm_begin_mfa_recovery(v_owner_a, ARRAY[v_hash1], v_lease_2, 5);
+  IF COALESCE((v_res->>'ok')::boolean, FALSE) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Begin second recovery failed: %', v_res;
+  END IF;
+  UPDATE private_integrations.creator_security
+     SET recovery_lock_expires_at = now() - interval '1 minute'
+   WHERE user_id = v_owner_a;
+
+  v_res := public.instadm_reconcile_mfa_recovery(v_owner_a, v_lease_2, TRUE);
+  IF COALESCE((v_res->>'ok')::boolean, FALSE) IS NOT TRUE OR (v_res->>'action') <> 'cleared_expired_lock_preserved_codes' THEN
+    RAISE EXCEPTION 'Expected expired lock cleanup preserving codes: %', v_res;
+  END IF;
+  v_res := public.instadm_get_creator_security(v_owner_a);
+  IF COALESCE((v_res->>'mfa_enabled')::boolean, FALSE) IS NOT TRUE
+     OR COALESCE((v_res->>'remaining_recovery_codes')::integer, 0) <> 1 THEN
+    RAISE EXCEPTION 'Expired lock cleanup must preserve MFA enabled & unburned codes: %', v_res;
   END IF;
 END
 $func$;

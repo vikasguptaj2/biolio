@@ -23,6 +23,7 @@ export interface InboundExecutionDeps {
   liveAutomationEnabled: boolean;
   parseConfiguredEnvMode: typeof parseConfiguredEnvMode;
   parseStrictProviderMode: typeof parseStrictProviderMode;
+  operatingModeToProviderModeStrict: typeof operatingModeToProviderModeStrict;
   classifyQueueFailure: typeof classifyQueueFailure;
   computeRetryBackoffSeconds: typeof computeRetryBackoffSeconds;
   shouldDeadLetterOnFailure: typeof shouldDeadLetterOnFailure;
@@ -73,7 +74,6 @@ export interface InboundExecutionDeps {
 }
 
 export interface InboundBatchDeps extends InboundExecutionDeps {
-  operatingModeToProviderModeStrict: typeof operatingModeToProviderModeStrict;
   claimJobs: (params: {
     workerId: string;
     providerMode: WebhookProviderMode;
@@ -89,6 +89,7 @@ export type InboundJobExecutionOutcome =
   | "retried"
   | "dead_letter"
   | "deferred_live_paused"
+  | "deferred_paused"
   | "lease_lost";
 
 export interface InboundBatchProcessResult {
@@ -99,7 +100,10 @@ export interface InboundBatchProcessResult {
   ignored: number;
   retried: number;
   deadLettered: number;
+  /** Count of live jobs deferred due to live automation pause (`LIVE_AUTOMATION_PAUSED`). */
   deferredLivePaused: number;
+  /** Total deferred jobs across live-pause, sandbox-disabled, and killswitch/flag-unavailable deferrals. */
+  deferredPaused: number;
 }
 
 /**
@@ -136,20 +140,6 @@ export async function executeLeasedInboundJobCore(
     return failed.deadLettered ? "dead_letter" : "retried";
   }
 
-  const envParsed = deps.parseConfiguredEnvMode(deps.configuredEnvMode, deps.nodeEnv);
-  if (!envParsed.valid || envParsed.mode === "DISABLED") {
-    const deferred = await deps.deferJob({
-      jobId: job.id,
-      workerId,
-      leaseToken: job.leaseToken,
-      fenceToken: job.fenceToken,
-      reasonCode: "LIVE_AUTOMATION_PAUSED",
-      reasonMessage: "InstaDM operating mode is disabled or invalid; retaining job in queue.",
-      delaySeconds: 300,
-    });
-    return deferred.ok ? "deferred_live_paused" : "lease_lost";
-  }
-
   if (jobMode === "sandbox" && deps.nodeEnv === "production") {
     const failed = await deps.failJob({
       jobId: job.id,
@@ -164,30 +154,118 @@ export async function executeLeasedInboundJobCore(
     return failed.deadLettered ? "dead_letter" : "retried";
   }
 
-  if (jobMode === "live") {
-    const flagsRes = await deps.loadFlags();
-    if (
-      envParsed.mode !== "LIVE" ||
-      deps.automationPaused ||
+  const envParsed = deps.parseConfiguredEnvMode(deps.configuredEnvMode, deps.nodeEnv);
+  if (!envParsed.valid || envParsed.mode === "DISABLED") {
+    const deferred = await deps.deferJob({
+      jobId: job.id,
+      workerId,
+      leaseToken: job.leaseToken,
+      fenceToken: job.fenceToken,
+      reasonCode: jobMode === "live" ? "LIVE_AUTOMATION_PAUSED" : "INSTADM_MODE_DISABLED",
+      reasonMessage: envParsed.valid
+        ? "InstaDM operating mode is disabled; retaining job in queue."
+        : "Invalid INSTADM_MODE configuration; retaining job in queue fail-closed.",
+      delaySeconds: 300,
+    });
+    if (!deferred.ok) return "lease_lost";
+    return jobMode === "live" ? "deferred_live_paused" : "deferred_paused";
+  }
+
+  const configuredProviderMode = deps.operatingModeToProviderModeStrict(envParsed.mode);
+  if (!configuredProviderMode || configuredProviderMode !== jobMode) {
+    const failed = await deps.failJob({
+      jobId: job.id,
+      workerId,
+      leaseToken: job.leaseToken,
+      fenceToken: job.fenceToken,
+      errorCode: "MODE_MISMATCH",
+      errorMessage: `Inbound job provider_mode "${jobMode}" does not match configured mode "${configuredProviderMode ?? "none"}".`,
+      retryable: false,
+    });
+    if (!failed.ok) return "lease_lost";
+    return failed.deadLettered ? "dead_letter" : "retried";
+  }
+
+  let flagsRes: { flagsLoaded: boolean; flags: WebhookIngestionFlagsSnapshot };
+  try {
+    flagsRes = await deps.loadFlags();
+  } catch {
+    flagsRes = {
+      flagsLoaded: false,
+      flags: {
+        instadmGlobalKillswitch: false,
+        automationDispatchKillswitch: false,
+        instagramWebhooksKillswitch: false,
+        instadmSandboxEnabled: false,
+        instagramAutomationEnabled: false,
+        instagramWebhookIngestionEnabled: false,
+      },
+    };
+  }
+
+  if (!flagsRes.flagsLoaded) {
+    const deferred = await deps.deferJob({
+      jobId: job.id,
+      workerId,
+      leaseToken: job.leaseToken,
+      fenceToken: job.fenceToken,
+      reasonCode: "FLAGS_UNAVAILABLE",
+      reasonMessage:
+        "Feature flags unavailable; deferring job fail-closed without consuming retry attempt.",
+      delaySeconds: 300,
+    });
+    return deferred.ok ? "deferred_paused" : "lease_lost";
+  }
+
+  if (
+    flagsRes.flags.instadmGlobalKillswitch ||
+    flagsRes.flags.instagramWebhooksKillswitch
+  ) {
+    const deferred = await deps.deferJob({
+      jobId: job.id,
+      workerId,
+      leaseToken: job.leaseToken,
+      fenceToken: job.fenceToken,
+      reasonCode: "KILLSWITCH_ACTIVE",
+      reasonMessage:
+        "InstaDM inbound killswitch active; deferring job without consuming retry attempt.",
+      delaySeconds: 300,
+    });
+    return deferred.ok ? "deferred_paused" : "lease_lost";
+  }
+
+  if (jobMode === "sandbox" && !flagsRes.flags.instadmSandboxEnabled) {
+    const deferred = await deps.deferJob({
+      jobId: job.id,
+      workerId,
+      leaseToken: job.leaseToken,
+      fenceToken: job.fenceToken,
+      reasonCode: "SANDBOX_DISABLED",
+      reasonMessage:
+        "Sandbox queue processing disabled by platform configuration; deferring without consuming retry attempt.",
+      delaySeconds: 300,
+    });
+    return deferred.ok ? "deferred_paused" : "lease_lost";
+  }
+
+  if (
+    jobMode === "live" &&
+    (deps.automationPaused ||
       deps.liveAutomationEnabled !== true ||
-      !flagsRes.flagsLoaded ||
       !flagsRes.flags.instagramAutomationEnabled ||
-      flagsRes.flags.instadmGlobalKillswitch ||
-      flagsRes.flags.instagramWebhooksKillswitch ||
-      flagsRes.flags.automationDispatchKillswitch
-    ) {
-      const deferred = await deps.deferJob({
-        jobId: job.id,
-        workerId,
-        leaseToken: job.leaseToken,
-        fenceToken: job.fenceToken,
-        reasonCode: "LIVE_AUTOMATION_PAUSED",
-        reasonMessage:
-          "Live automation processing remains paused; deferred without consuming retry attempt.",
-        delaySeconds: 300,
-      });
-      return deferred.ok ? "deferred_live_paused" : "lease_lost";
-    }
+      flagsRes.flags.automationDispatchKillswitch)
+  ) {
+    const deferred = await deps.deferJob({
+      jobId: job.id,
+      workerId,
+      leaseToken: job.leaseToken,
+      fenceToken: job.fenceToken,
+      reasonCode: "LIVE_AUTOMATION_PAUSED",
+      reasonMessage:
+        "Live automation processing remains paused; deferred without consuming retry attempt.",
+      delaySeconds: 300,
+    });
+    return deferred.ok ? "deferred_live_paused" : "lease_lost";
   }
 
   try {
@@ -291,6 +369,7 @@ export async function processInboundQueueBatchCore(
       retried: 0,
       deadLettered: 0,
       deferredLivePaused: 0,
+      deferredPaused: 0,
     };
   }
 
@@ -304,6 +383,7 @@ export async function processInboundQueueBatchCore(
       retried: 0,
       deadLettered: 0,
       deferredLivePaused: 0,
+      deferredPaused: 0,
     };
   }
 
@@ -320,6 +400,7 @@ export async function processInboundQueueBatchCore(
         retried: 0,
         deadLettered: 0,
         deferredLivePaused: 0,
+        deferredPaused: 0,
       };
     }
   }
@@ -341,6 +422,7 @@ export async function processInboundQueueBatchCore(
       retried: 0,
       deadLettered: 0,
       deferredLivePaused: 0,
+      deferredPaused: 0,
     };
   }
 
@@ -354,6 +436,7 @@ export async function processInboundQueueBatchCore(
       retried: 0,
       deadLettered: 0,
       deferredLivePaused: 0,
+      deferredPaused: 0,
     };
   }
 
@@ -373,6 +456,7 @@ export async function processInboundQueueBatchCore(
       retried: 0,
       deadLettered: 0,
       deferredLivePaused: 0,
+      deferredPaused: 0,
     };
   }
 
@@ -389,6 +473,7 @@ export async function processInboundQueueBatchCore(
   let retried = 0;
   let deadLettered = 0;
   let deferredLivePaused = 0;
+  let deferredPaused = 0;
 
   for (const job of jobs) {
     const outcome = await executeLeasedInboundJobCore(
@@ -405,7 +490,12 @@ export async function processInboundQueueBatchCore(
     else if (outcome === "ignored") ignored += 1;
     else if (outcome === "retried") retried += 1;
     else if (outcome === "dead_letter") deadLettered += 1;
-    else if (outcome === "deferred_live_paused") deferredLivePaused += 1;
+    else if (outcome === "deferred_live_paused") {
+      deferredLivePaused += 1;
+      deferredPaused += 1;
+    } else if (outcome === "deferred_paused") {
+      deferredPaused += 1;
+    }
   }
 
   return {
@@ -417,5 +507,6 @@ export async function processInboundQueueBatchCore(
     retried,
     deadLettered,
     deferredLivePaused,
+    deferredPaused,
   };
 }

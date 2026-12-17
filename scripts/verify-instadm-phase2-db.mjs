@@ -10,6 +10,30 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function createUserWithRetry(adminDb, payload, maxAttempts = 3) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const res = await adminDb.auth.admin.createUser(payload);
+    if (!res.error && res.data?.user?.id) {
+      return res.data.user;
+    }
+    lastError = res.error || new Error("createUser returned no user id");
+    const msg = String(lastError?.message || "");
+    const status = Number(lastError?.status || 0);
+    const retryable =
+      lastError?.name === "AuthRetryableFetchError" ||
+      status === 502 ||
+      status === 503 ||
+      status === 504 ||
+      /timed out|timeout|retry|ECONNRESET|ETIMEDOUT/i.test(msg);
+    if (!retryable || attempt === maxAttempts) {
+      throw lastError;
+    }
+    await sleep(attempt * 1500);
+  }
+  throw lastError;
+}
+
 async function run() {
   const { supabaseUrl, anonKey, serviceKey } = assertLocalSupabaseEnv({
     requireServiceRole: true,
@@ -33,14 +57,10 @@ async function run() {
 
   try {
     console.log("0. Provision two isolated local users & workspaces...");
-    const [{ data: uAData, error: uAErr }, { data: uBData, error: uBErr }] = await Promise.all([
-      adminDb.auth.admin.createUser({ email: emailA, password, email_confirm: true }),
-      adminDb.auth.admin.createUser({ email: emailB, password, email_confirm: true }),
-    ]);
-    assert.ifError(uAErr);
-    assert.ifError(uBErr);
-    userA = uAData.user.id;
-    userB = uBData.user.id;
+    const uA = await createUserWithRetry(adminDb, { email: emailA, password, email_confirm: true });
+    const uB = await createUserWithRetry(adminDb, { email: emailB, password, email_confirm: true });
+    userA = uA.id;
+    userB = uB.id;
 
     const authClient = createClient(supabaseUrl, anonKey, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -422,5 +442,5 @@ async function run() {
 
 run().catch((err) => {
   console.error("INSTADM_PHASE2_DB_CHECK_FAILED:", err);
-  process.exit(1);
+  process.exitCode = 1;
 });

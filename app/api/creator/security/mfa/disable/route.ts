@@ -8,6 +8,7 @@ import {
   verifySameOrigin,
 } from "@/lib/server/http/guard";
 import {
+  assertNoActiveMfaRecovery,
   insertCreatorSecurityAudit,
   verifyCreatorReauthentication,
 } from "@/lib/server/instadm/mfa";
@@ -31,6 +32,8 @@ export async function POST(request: NextRequest) {
       sessionId: creator.sessionId,
       sessionAmr: creator.sessionAmr,
     });
+
+    await assertNoActiveMfaRecovery(creator.user.id);
 
     const supabase = await createClient();
     const listed = await supabase.auth.mfa.listFactors();
@@ -58,11 +61,19 @@ export async function POST(request: NextRequest) {
       "instadm_disable_mfa",
       { p_user_id: creator.user.id }
     );
-    if (rpcErr || disabledOk !== true) {
+    if (rpcErr) {
       throw new RouteAccessError(
         503,
         "MFA_DISABLE_FAILED",
         "Authenticator factors were removed, but two-factor recovery state could not be cleared."
+      );
+    }
+    if (disabledOk !== true) {
+      await assertNoActiveMfaRecovery(creator.user.id);
+      throw new RouteAccessError(
+        503,
+        "MFA_DISABLE_FAILED",
+        "Two-factor security state was not found or could not be cleared."
       );
     }
 

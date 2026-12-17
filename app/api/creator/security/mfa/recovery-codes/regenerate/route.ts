@@ -8,6 +8,7 @@ import {
   verifySameOrigin,
 } from "@/lib/server/http/guard";
 import {
+  assertNoActiveMfaRecovery,
   generateCreatorRecoveryCodes,
   insertCreatorSecurityAudit,
   verifyCreatorReauthentication,
@@ -39,6 +40,8 @@ export async function POST(request: NextRequest) {
       sessionId: creator.sessionId,
       sessionAmr: creator.sessionAmr,
     });
+
+    await assertNoActiveMfaRecovery(creator.user.id);
 
     const { codes, hashes } = generateCreatorRecoveryCodes(creator.user.id);
     const adminDb = createAdminClient();

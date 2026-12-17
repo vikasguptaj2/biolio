@@ -8,6 +8,7 @@ import {
   verifySameOrigin,
 } from "@/lib/server/http/guard";
 import {
+  assertNoActiveMfaRecovery,
   insertCreatorSecurityAudit,
   verifyCreatorReauthentication,
 } from "@/lib/server/instadm/mfa";
@@ -30,6 +31,8 @@ export async function POST(request: NextRequest) {
       sessionId: creator.sessionId,
       sessionAmr: creator.sessionAmr,
     });
+
+    await assertNoActiveMfaRecovery(creator.user.id);
 
     const supabase = await createClient();
     const listed = await supabase.auth.mfa.listFactors();

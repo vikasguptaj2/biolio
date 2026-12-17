@@ -19,6 +19,8 @@ import type {
 const LIMITS: {
   maxEntries: typeof WEBHOOK_MAX_ENTRIES;
   maxItemsPerEntry: typeof WEBHOOK_MAX_ITEMS_PER_ENTRY;
+  maxTotalEntries: number;
+  maxTotalItems: number;
   idMaxLength: typeof WEBHOOK_ID_MAX_LENGTH;
   usernameMaxLength: typeof WEBHOOK_USERNAME_MAX_LENGTH;
   textMaxLength: typeof WEBHOOK_TEXT_MAX_LENGTH;
@@ -27,6 +29,8 @@ const LIMITS: {
 } = {
   maxEntries: 50,
   maxItemsPerEntry: 200,
+  maxTotalEntries: 1000,
+  maxTotalItems: 2500,
   idMaxLength: 256,
   usernameMaxLength: 64,
   textMaxLength: 2200,
@@ -374,6 +378,260 @@ function buildMessagingEvent(
   };
 }
 
+export interface WebhookChunkSlice {
+  chunkIndex: number;
+  events: NormalizedWebhookEvent[];
+  ignored: IgnoredWebhookItem[];
+  rawEntryCount: number;
+  rawItemCount: number;
+}
+
+export type WebhookChunkedNormalizationResult =
+  | {
+      ok: true;
+      object: "instagram";
+      totalEntries: number;
+      totalRawItems: number;
+      chunks: WebhookChunkSlice[];
+      batchTruncated: false;
+    }
+  | {
+      ok: false;
+      tooLarge: true;
+      object: "instagram";
+      totalEntries: number;
+      totalItems: number;
+      maxTotalEntries: number;
+      maxTotalItems: number;
+    }
+  | {
+      ok: false;
+      tooLarge: false;
+      normalized: WebhookNormalizationResult;
+    };
+
+function normalizeEntryItemsWindow(params: {
+  accountId: string;
+  entryTimeIso: string | null;
+  changesSlice: unknown[];
+  messagingSlice: unknown[];
+  options: WebhookNormalizationOptions | undefined;
+  seenBatchKeys: Set<string>;
+  events: NormalizedWebhookEvent[];
+  ignored: IgnoredWebhookItem[];
+}): number {
+  const {
+    accountId,
+    entryTimeIso,
+    changesSlice,
+    messagingSlice,
+    options,
+    seenBatchKeys,
+    events,
+    ignored,
+  } = params;
+  let rawItemCount = 0;
+
+  const pushIfAccepted = (
+    candidate: NormalizedWebhookEvent | null,
+    channelField: string
+  ) => {
+    if (!candidate) return;
+    if (isStaleEvent(candidate.eventOccurredAt, options)) {
+      ignored.push({
+        reason: "stale_event",
+        channelField,
+        externalAccountId: candidate.externalAccountId,
+        externalEventId: candidate.externalEventId,
+        eventKindHint: candidate.kind,
+        summary: { eventOccurredAt: candidate.eventOccurredAt },
+      });
+      return;
+    }
+    if (candidate.externalEventId) {
+      const batchKey = `${candidate.externalAccountId}:${candidate.kind}:${candidate.externalEventId}`;
+      if (seenBatchKeys.has(batchKey)) {
+        ignored.push({
+          reason: "in_batch_duplicate",
+          channelField,
+          externalAccountId: candidate.externalAccountId,
+          externalEventId: candidate.externalEventId,
+          eventKindHint: candidate.kind,
+          summary: { batchKey },
+        });
+        return;
+      }
+      seenBatchKeys.add(batchKey);
+    }
+    events.push(candidate);
+  };
+
+  for (const rawChange of changesSlice) {
+    rawItemCount += 1;
+    const change = asPlainObject(rawChange);
+    if (!change) {
+      ignored.push({
+        reason: "malformed_item",
+        channelField: "changes",
+        externalAccountId: accountId,
+        externalEventId: null,
+        eventKindHint: null,
+        summary: { nonObjectChange: true },
+      });
+      continue;
+    }
+    const field = asBoundedString(change.field, 64);
+    if (field === "comments" || field === "live_comments") {
+      const val = asPlainObject(change.value);
+      if (!val) {
+        ignored.push({
+          reason: "malformed_item",
+          channelField: field,
+          externalAccountId: accountId,
+          externalEventId: null,
+          eventKindHint: "comment",
+          summary: { missingValue: true },
+        });
+        continue;
+      }
+      pushIfAccepted(buildCommentEvent(accountId, entryTimeIso, val, ignored), field);
+    } else {
+      ignored.push({
+        reason: "unsupported_field",
+        channelField: field,
+        externalAccountId: accountId,
+        externalEventId: null,
+        eventKindHint: null,
+        summary: { field },
+      });
+    }
+  }
+
+  for (const rawMsg of messagingSlice) {
+    rawItemCount += 1;
+    const msgItem = asPlainObject(rawMsg);
+    if (!msgItem) {
+      ignored.push({
+        reason: "malformed_item",
+        channelField: "messages",
+        externalAccountId: accountId,
+        externalEventId: null,
+        eventKindHint: null,
+        summary: { nonObjectMessaging: true },
+      });
+      continue;
+    }
+    pushIfAccepted(
+      buildMessagingEvent(accountId, entryTimeIso, msgItem, ignored),
+      "messages"
+    );
+  }
+
+  return rawItemCount;
+}
+
+function validateInstagramWebhookRoot(rawPayload: unknown):
+  | { ok: true; rawEntries: unknown[] }
+  | { ok: false; result: WebhookNormalizationResult } {
+  const root = asPlainObject(rawPayload);
+  if (!root) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        object: null,
+        events: [],
+        ignored: [
+          {
+            reason: "malformed_entry",
+            channelField: null,
+            externalAccountId: null,
+            externalEventId: null,
+            eventKindHint: null,
+            summary: { invalidRoot: true },
+          },
+        ],
+        rawEntryCount: 0,
+        rawItemCount: 0,
+        batchTruncated: false,
+      },
+    };
+  }
+
+  const objectName = asBoundedString(root.object, 64)?.toLowerCase() ?? null;
+  if (objectName !== "instagram") {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        object: objectName,
+        events: [],
+        ignored: [
+          {
+            reason: "unknown_object",
+            channelField: null,
+            externalAccountId: null,
+            externalEventId: null,
+            eventKindHint: null,
+            summary: { object: objectName },
+          },
+        ],
+        rawEntryCount: 0,
+        rawItemCount: 0,
+        batchTruncated: false,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    rawEntries: Array.isArray(root.entry) ? root.entry : [],
+  };
+}
+
+function validateEntryHeader(
+  rawEntry: unknown,
+  ignored: IgnoredWebhookItem[]
+): {
+  accountId: string;
+  entryTimeIso: string | null;
+  changes: unknown[];
+  messaging: unknown[];
+} | null {
+  const entry = asPlainObject(rawEntry);
+  if (!entry) {
+    ignored.push({
+      reason: "malformed_entry",
+      channelField: null,
+      externalAccountId: null,
+      externalEventId: null,
+      eventKindHint: null,
+      summary: { nonObjectEntry: true },
+    });
+    return null;
+  }
+
+  const accountId = asBoundedString(entry.id, LIMITS.idMaxLength);
+  if (!accountId) {
+    ignored.push({
+      reason: "missing_account_id",
+      channelField: null,
+      externalAccountId: null,
+      externalEventId: null,
+      eventKindHint: null,
+      summary: { missingEntryId: true },
+    });
+    return null;
+  }
+
+  return {
+    accountId,
+    entryTimeIso: parseMetaTimestampIso(entry.time),
+    changes: Array.isArray(entry.changes) ? entry.changes : [],
+    messaging: Array.isArray(entry.messaging) ? entry.messaging : [],
+  };
+}
+
 /**
  * Canonical Phase 5 Instagram webhook normalizer shared by Meta live webhook
  * ingress and Postgres-backed Sandbox simulation. Handles comments (incl. reels
@@ -384,51 +642,12 @@ export function normalizeInstagramWebhookPayload(
   rawPayload: unknown,
   options?: WebhookNormalizationOptions
 ): WebhookNormalizationResult {
-  const root = asPlainObject(rawPayload);
-  if (!root) {
-    return {
-      ok: false,
-      object: null,
-      events: [],
-      ignored: [
-        {
-          reason: "malformed_entry",
-          channelField: null,
-          externalAccountId: null,
-          externalEventId: null,
-          eventKindHint: null,
-          summary: { invalidRoot: true },
-        },
-      ],
-      rawEntryCount: 0,
-      rawItemCount: 0,
-      batchTruncated: false,
-    };
+  const rootCheck = validateInstagramWebhookRoot(rawPayload);
+  if (!rootCheck.ok) {
+    return rootCheck.result;
   }
 
-  const objectName = asBoundedString(root.object, 64)?.toLowerCase() ?? null;
-  if (objectName !== "instagram") {
-    return {
-      ok: false,
-      object: objectName,
-      events: [],
-      ignored: [
-        {
-          reason: "unknown_object",
-          channelField: null,
-          externalAccountId: null,
-          externalEventId: null,
-          eventKindHint: null,
-          summary: { object: objectName },
-        },
-      ],
-      rawEntryCount: 0,
-      rawItemCount: 0,
-      batchTruncated: false,
-    };
-  }
-
-  const rawEntries = Array.isArray(root.entry) ? root.entry : [];
+  const rawEntries = rootCheck.rawEntries;
   const maxEntries = Math.min(
     Math.max(options?.maxEntries ?? LIMITS.maxEntries, 1),
     200
@@ -458,69 +677,10 @@ export function normalizeInstagramWebhookPayload(
   }
 
   for (const rawEntry of entrySlice) {
-    const entry = asPlainObject(rawEntry);
-    if (!entry) {
-      ignored.push({
-        reason: "malformed_entry",
-        channelField: null,
-        externalAccountId: null,
-        externalEventId: null,
-        eventKindHint: null,
-        summary: { nonObjectEntry: true },
-      });
-      continue;
-    }
+    const parsedEntry = validateEntryHeader(rawEntry, ignored);
+    if (!parsedEntry) continue;
 
-    const accountId = asBoundedString(entry.id, LIMITS.idMaxLength);
-    if (!accountId) {
-      ignored.push({
-        reason: "missing_account_id",
-        channelField: null,
-        externalAccountId: null,
-        externalEventId: null,
-        eventKindHint: null,
-        summary: { missingEntryId: true },
-      });
-      continue;
-    }
-
-    const entryTimeIso = parseMetaTimestampIso(entry.time);
-
-    const pushIfAccepted = (
-      candidate: NormalizedWebhookEvent | null,
-      channelField: string
-    ) => {
-      if (!candidate) return;
-      if (isStaleEvent(candidate.eventOccurredAt, options)) {
-        ignored.push({
-          reason: "stale_event",
-          channelField,
-          externalAccountId: candidate.externalAccountId,
-          externalEventId: candidate.externalEventId,
-          eventKindHint: candidate.kind,
-          summary: { eventOccurredAt: candidate.eventOccurredAt },
-        });
-        return;
-      }
-      if (candidate.externalEventId) {
-        const batchKey = `${candidate.externalAccountId}:${candidate.kind}:${candidate.externalEventId}`;
-        if (seenBatchKeys.has(batchKey)) {
-          ignored.push({
-            reason: "in_batch_duplicate",
-            channelField,
-            externalAccountId: candidate.externalAccountId,
-            externalEventId: candidate.externalEventId,
-            eventKindHint: candidate.kind,
-            summary: { batchKey },
-          });
-          return;
-        }
-        seenBatchKeys.add(batchKey);
-      }
-      events.push(candidate);
-    };
-
-    const changes = Array.isArray(entry.changes) ? entry.changes : [];
+    const { accountId, entryTimeIso, changes, messaging } = parsedEntry;
     const changesSlice = changes.slice(0, maxItemsPerEntry);
     if (changes.length > maxItemsPerEntry) {
       batchTruncated = true;
@@ -534,48 +694,6 @@ export function normalizeInstagramWebhookPayload(
       });
     }
 
-    for (const rawChange of changesSlice) {
-      rawItemCount += 1;
-      const change = asPlainObject(rawChange);
-      if (!change) {
-        ignored.push({
-          reason: "malformed_item",
-          channelField: "changes",
-          externalAccountId: accountId,
-          externalEventId: null,
-          eventKindHint: null,
-          summary: { nonObjectChange: true },
-        });
-        continue;
-      }
-      const field = asBoundedString(change.field, 64);
-      if (field === "comments" || field === "live_comments") {
-        const val = asPlainObject(change.value);
-        if (!val) {
-          ignored.push({
-            reason: "malformed_item",
-            channelField: field,
-            externalAccountId: accountId,
-            externalEventId: null,
-            eventKindHint: "comment",
-            summary: { missingValue: true },
-          });
-          continue;
-        }
-        pushIfAccepted(buildCommentEvent(accountId, entryTimeIso, val, ignored), field);
-      } else {
-        ignored.push({
-          reason: "unsupported_field",
-          channelField: field,
-          externalAccountId: accountId,
-          externalEventId: null,
-          eventKindHint: null,
-          summary: { field },
-        });
-      }
-    }
-
-    const messaging = Array.isArray(entry.messaging) ? entry.messaging : [];
     const messagingSlice = messaging.slice(0, maxItemsPerEntry);
     if (messaging.length > maxItemsPerEntry) {
       batchTruncated = true;
@@ -589,34 +707,200 @@ export function normalizeInstagramWebhookPayload(
       });
     }
 
-    for (const rawMsg of messagingSlice) {
-      rawItemCount += 1;
-      const msgItem = asPlainObject(rawMsg);
-      if (!msgItem) {
-        ignored.push({
-          reason: "malformed_item",
-          channelField: "messages",
-          externalAccountId: accountId,
-          externalEventId: null,
-          eventKindHint: null,
-          summary: { nonObjectMessaging: true },
-        });
-        continue;
-      }
-      pushIfAccepted(
-        buildMessagingEvent(accountId, entryTimeIso, msgItem, ignored),
-        "messages"
-      );
-    }
+    rawItemCount += normalizeEntryItemsWindow({
+      accountId,
+      entryTimeIso,
+      changesSlice,
+      messagingSlice,
+      options,
+      seenBatchKeys,
+      events,
+      ignored,
+    });
   }
 
   return {
     ok: true,
-    object: objectName,
+    object: "instagram",
     events,
     ignored,
     rawEntryCount: rawEntries.length,
     rawItemCount,
     batchTruncated,
+  };
+}
+
+/**
+ * Bounded chunked webhook normalizer for live webhook ingestion.
+ * Never truncates valid entries or items within configured safety ceilings
+ * (`maxTotalEntries`, `maxTotalItems`): instead splits large multi-entry or
+ * high-volume `changes`/`messaging` payloads into bounded chunks while sharing
+ * a single `seenBatchKeys` dedup set across chunk boundaries, and rejects
+ * payloads exceeding the hard ceiling (`tooLarge: true`, HTTP 413).
+ */
+export function normalizeInstagramWebhookChunks(
+  rawPayload: unknown,
+  options?: WebhookNormalizationOptions
+): WebhookChunkedNormalizationResult {
+  const rootCheck = validateInstagramWebhookRoot(rawPayload);
+  if (!rootCheck.ok) {
+    return { ok: false, tooLarge: false, normalized: rootCheck.result };
+  }
+
+  const rawEntries = rootCheck.rawEntries;
+  const maxTotalEntries = Math.max(
+    options?.maxTotalEntries ?? LIMITS.maxTotalEntries,
+    1
+  );
+  const maxTotalItems = Math.max(
+    options?.maxTotalItems ?? LIMITS.maxTotalItems,
+    1
+  );
+
+  if (rawEntries.length > maxTotalEntries) {
+    return {
+      ok: false,
+      tooLarge: true,
+      object: "instagram",
+      totalEntries: rawEntries.length,
+      totalItems: 0,
+      maxTotalEntries,
+      maxTotalItems,
+    };
+  }
+
+  let totalItems = 0;
+  for (const rawEntry of rawEntries) {
+    const entry = asPlainObject(rawEntry);
+    if (!entry) continue;
+    if (Array.isArray(entry.changes)) totalItems += entry.changes.length;
+    if (Array.isArray(entry.messaging)) totalItems += entry.messaging.length;
+    if (totalItems > maxTotalItems) {
+      return {
+        ok: false,
+        tooLarge: true,
+        object: "instagram",
+        totalEntries: rawEntries.length,
+        totalItems,
+        maxTotalEntries,
+        maxTotalItems,
+      };
+    }
+  }
+
+  const chunkEntries = Math.min(
+    Math.max(options?.maxEntries ?? LIMITS.maxEntries, 1),
+    200
+  );
+  const chunkItems = Math.min(
+    Math.max(options?.maxItemsPerEntry ?? LIMITS.maxItemsPerEntry, 1),
+    500
+  );
+
+  const seenBatchKeys = new Set<string>();
+  const chunks: WebhookChunkSlice[] = [];
+  let totalRawItems = 0;
+
+  if (rawEntries.length === 0) {
+    chunks.push({
+      chunkIndex: 0,
+      events: [],
+      ignored: [],
+      rawEntryCount: 0,
+      rawItemCount: 0,
+    });
+    return {
+      ok: true,
+      object: "instagram",
+      totalEntries: 0,
+      totalRawItems: 0,
+      chunks,
+      batchTruncated: false,
+    };
+  }
+
+  let curEvents: NormalizedWebhookEvent[] = [];
+  let curIgnored: IgnoredWebhookItem[] = [];
+  let curRawEntries = 0;
+  let curRawItems = 0;
+
+  const flushChunk = () => {
+    if (
+      curEvents.length === 0 &&
+      curIgnored.length === 0 &&
+      curRawEntries === 0 &&
+      curRawItems === 0
+    ) {
+      return;
+    }
+    chunks.push({
+      chunkIndex: chunks.length,
+      events: curEvents,
+      ignored: curIgnored,
+      rawEntryCount: curRawEntries,
+      rawItemCount: curRawItems,
+    });
+    curEvents = [];
+    curIgnored = [];
+    curRawEntries = 0;
+    curRawItems = 0;
+  };
+
+  for (let eIdx = 0; eIdx < rawEntries.length; eIdx += chunkEntries) {
+    const entryGroup = rawEntries.slice(eIdx, eIdx + chunkEntries);
+    for (const rawEntry of entryGroup) {
+      curRawEntries += 1;
+      const parsedEntry = validateEntryHeader(rawEntry, curIgnored);
+      if (!parsedEntry) {
+        if (curEvents.length + curIgnored.length >= chunkItems) flushChunk();
+        continue;
+      }
+
+      const { accountId, entryTimeIso, changes, messaging } = parsedEntry;
+
+      for (let cOff = 0; cOff < changes.length; cOff += chunkItems) {
+        const changesSlice = changes.slice(cOff, cOff + chunkItems);
+        const count = normalizeEntryItemsWindow({
+          accountId,
+          entryTimeIso,
+          changesSlice,
+          messagingSlice: [],
+          options,
+          seenBatchKeys,
+          events: curEvents,
+          ignored: curIgnored,
+        });
+        curRawItems += count;
+        totalRawItems += count;
+        if (curEvents.length + curIgnored.length >= chunkItems) flushChunk();
+      }
+
+      for (let mOff = 0; mOff < messaging.length; mOff += chunkItems) {
+        const messagingSlice = messaging.slice(mOff, mOff + chunkItems);
+        const count = normalizeEntryItemsWindow({
+          accountId,
+          entryTimeIso,
+          changesSlice: [],
+          messagingSlice,
+          options,
+          seenBatchKeys,
+          events: curEvents,
+          ignored: curIgnored,
+        });
+        curRawItems += count;
+        totalRawItems += count;
+        if (curEvents.length + curIgnored.length >= chunkItems) flushChunk();
+      }
+    }
+    flushChunk();
+  }
+
+  return {
+    ok: true,
+    object: "instagram",
+    totalEntries: rawEntries.length,
+    totalRawItems,
+    chunks,
+    batchTruncated: false,
   };
 }
