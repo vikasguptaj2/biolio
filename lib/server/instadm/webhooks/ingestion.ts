@@ -1,7 +1,10 @@
 import "server-only";
 import crypto from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { resolveWebhookConnection, type ResolvedWebhookConnection } from "./account-resolver";
+import {
+  resolveWebhookConnection,
+  type ResolvedWebhookConnection,
+} from "./account-resolver";
 import { buildInboundDedupKey, buildSanitizedEventSummary } from "./event-identity";
 import { normalizeInstagramWebhookPayload } from "./normalizer";
 import type { WebhookIngestionFlagsSnapshot } from "./policy";
@@ -184,6 +187,21 @@ export async function ingestMetaWebhookPayload(
     resolvedCache.set(extAccId, resolved);
     return resolved;
   };
+
+  // Pre-resolve every distinct destination account before writing batch events so
+  // transient DB lookup failures abort fail-closed cleanly with retryable 503.
+  const distinctAccountIds = new Set<string>();
+  for (const event of normalized.events) {
+    if (event.externalAccountId) distinctAccountIds.add(event.externalAccountId);
+  }
+  for (const item of normalized.ignored) {
+    if (item.externalAccountId && item.eventKindHint) {
+      distinctAccountIds.add(item.externalAccountId);
+    }
+  }
+  for (const accountId of distinctAccountIds) {
+    await resolveCached(accountId);
+  }
 
   let enqueued = 0;
   let duplicates = 0;

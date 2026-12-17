@@ -363,7 +363,22 @@ async function run() {
       { timeout: 45000 }
     );
 
-    // Sandbox OAuth /api/instagram/connect -> /api/instagram/callback single-use nonce + replay check
+    // Reject unsafe OAuth redirectTo paths fail-closed (no open redirect)
+    const badRedirectRes = await pageA.evaluate(async (workspaceId) => {
+      const res = await fetch("/api/instagram/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          redirectTo: "//evil.com/phish",
+        }),
+      });
+      return { status: res.status, body: await res.json() };
+    }, teamWsIdA);
+    assert.equal(badRedirectRes.status, 400);
+    assert.equal(badRedirectRes.body?.error?.code, "INVALID_REDIRECT_PATH");
+
+    // Sandbox OAuth /api/instagram/connect -> cross-session mismatch check + rightful initiator completion + replay check
     const oauthStart = await pageA.evaluate(async (workspaceId) => {
       const res = await fetch("/api/instagram/connect", {
         method: "POST",
@@ -378,6 +393,23 @@ async function run() {
     assert.equal(oauthStart.status, 200);
     assert.ok(oauthStart.body?.url, "OAuth connect must return authorization URL");
     const oauthCallbackUrl = oauthStart.body.url;
+
+    // A second authenticated session for the EXACT SAME creator user must fail closed with OAUTH_SESSION_MISMATCH
+    // without consuming the single-use nonce reserved for pageA's initiating session.
+    const ctxA2 = await browser.newContext({ viewport: { width: 1280, height: 840 } });
+    try {
+      const pageA2 = await ctxA2.newPage();
+      await signInCreatorPage(pageA2, appUrl, emailA, passwordAll);
+      await pageA2.goto(oauthCallbackUrl, { waitUntil: "networkidle" });
+      await pageA2.waitForURL(
+        (u) =>
+          u.pathname === "/dashboard/automation/accounts" &&
+          u.searchParams.get("oauth_error") === "OAUTH_SESSION_MISMATCH",
+        { timeout: 45000 }
+      );
+    } finally {
+      await ctxA2.close();
+    }
 
     await pageA.goto(oauthCallbackUrl, { waitUntil: "networkidle" });
     await pageA.waitForURL(

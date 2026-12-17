@@ -471,6 +471,8 @@ foreach ($safeKey in @(
   "VISITOR_HASH_SALT",
   "TOKEN_ENCRYPTION_SECRET",
   "OAUTH_STATE_SECRET",
+  "CREATOR_MFA_RECOVERY_SECRET",
+  "CREATOR_MFA_RECOVERY_KEYS_PREVIOUS",
   "COUPON_HASH_PEPPER",
   "INSTAGRAM_TOKEN_ENCRYPTION_KEY",
   "INSTAGRAM_OAUTH_STATE_SECRET",
@@ -495,6 +497,9 @@ if (-not $overrides.ContainsKey("INSTAGRAM_OAUTH_STATE_SECRET")) {
   } else {
     "e2e-local-instagram-oauth-state-secret-min32"
   }
+}
+if (-not $overrides.ContainsKey("CREATOR_MFA_RECOVERY_SECRET")) {
+  $overrides["CREATOR_MFA_RECOVERY_SECRET"] = "e2e-local-creator-mfa-recovery-secret-min32"
 }
 if (-not $overrides.ContainsKey("INSTAGRAM_WEBHOOK_VERIFY_TOKEN")) {
   $overrides["INSTAGRAM_WEBHOOK_VERIFY_TOKEN"] = "e2e-local-ig-webhook-verify-token-32"
@@ -538,6 +543,8 @@ try {
         Remove-Item -Recurse -Force $dotNextDir -ErrorAction SilentlyContinue
       }
       [Environment]::SetEnvironmentVariable("NODE_ENV", "production", "Process")
+      [Environment]::SetEnvironmentVariable("INSTAGRAM_SANDBOX", "false", "Process")
+      [Environment]::SetEnvironmentVariable("INSTADM_MODE", "disabled", "Process")
       $buildRes = Invoke-Cmd "pnpm build"
       $buildOk = ($buildRes.ExitCode -eq 0)
       if ($buildOk -and (Test-Path $dotNextDir)) {
@@ -608,6 +615,8 @@ try {
       Remove-Item -Recurse -Force $dotNextDir -ErrorAction SilentlyContinue
     }
     [Environment]::SetEnvironmentVariable("NODE_ENV", "development", "Process")
+    [Environment]::SetEnvironmentVariable("INSTAGRAM_SANDBOX", "true", "Process")
+    [Environment]::SetEnvironmentVariable("INSTADM_MODE", "sandbox", "Process")
     $devOut = Join-Path $logDir "next-dev.out.log"
     $devErr = Join-Path $logDir "next-dev.err.log"
     $devProc = Start-Process -FilePath "node" `

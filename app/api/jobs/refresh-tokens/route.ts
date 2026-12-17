@@ -31,10 +31,17 @@ async function handleRefreshCron(request: NextRequest) {
   if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
 
   const adminDb = createAdminClient();
-  const { data: flags } = await adminDb
+  const { data: flags, error: flagsErr } = await adminDb
     .from("feature_flags")
     .select("key, is_enabled")
     .in("key", ["killswitch.instadm_global", "killswitch.automation_dispatch"]);
+
+  if (flagsErr) {
+    return NextResponse.json(
+      { ok: false, code: "FLAGS_UNAVAILABLE", message: "Feature flags could not be loaded." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   const killswitchActive = (flags || []).some((f) => Boolean(f.is_enabled));
   if (killswitchActive) {

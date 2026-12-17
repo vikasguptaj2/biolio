@@ -4557,6 +4557,13 @@ export type Database = {
         }
         Returns: boolean
       }
+      instadm_abort_mfa_recovery: {
+        Args: {
+          p_lease_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
       instadm_accept_workspace_invitation: {
         Args: {
           p_token_hash: string
@@ -4576,6 +4583,15 @@ export type Database = {
       instadm_activate_mfa: {
         Args: {
           p_recovery_code_hashes: (string)[]
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      instadm_begin_mfa_recovery: {
+        Args: {
+          p_code_hashes: (string)[]
+          p_lease_id: string
+          p_ttl_seconds?: number
           p_user_id: string
         }
         Returns: Json
@@ -4647,6 +4663,45 @@ export type Database = {
           workspace_id: string
         }[]
       }
+      instadm_claim_inbound_jobs_v3: {
+        Args: {
+          p_batch_size?: number
+          p_hostname?: string
+          p_lease_seconds?: number
+          p_provider_mode: string
+          p_worker_id: string
+        }
+        Returns: {
+          attempt_count: number
+          available_at: string
+          channel_type: string
+          connection_id: string
+          correlation_id: string
+          created_at: string
+          dedup_key: string
+          event_kind: string
+          event_occurred_at: string
+          external_account_id: string
+          external_event_id: string
+          fence_token: number
+          id: string
+          idempotency_key: string
+          inbound_event_id: string
+          last_error_code: string
+          lease_expires_at: string
+          lease_owner: string
+          lease_token: string
+          max_attempts: number
+          payload: Json
+          payload_summary: Json
+          priority: number
+          provider_mode: string
+          received_at: string
+          signature_verified: boolean
+          status: string
+          workspace_id: string
+        }[]
+      }
       instadm_claim_outbound_jobs: {
         Args: {
           p_batch_size?: number
@@ -4665,6 +4720,29 @@ export type Database = {
           lease_expires_at: string
           lease_token: string
           max_attempts: number
+          workspace_id: string
+        }[]
+      }
+      instadm_claim_outbound_jobs_v2: {
+        Args: {
+          p_batch_size?: number
+          p_hostname?: string
+          p_lease_seconds?: number
+          p_provider_mode: string
+          p_worker_id: string
+        }
+        Returns: {
+          attempt_count: number
+          available_at: string
+          connection_id: string
+          delivery_id: string
+          fence_token: number
+          id: string
+          idempotency_key: string
+          lease_expires_at: string
+          lease_token: string
+          max_attempts: number
+          provider_mode: string
           workspace_id: string
         }[]
       }
@@ -4713,6 +4791,19 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_consume_oauth_nonce_v2: {
+        Args: {
+          p_channel_type: string
+          p_login_product: string
+          p_nonce_hash: string
+          p_operation: string
+          p_session_id_hash: string
+          p_target_connection_id?: string
+          p_user_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_consume_recovery_code: {
         Args: {
           p_code_hash: string
@@ -4744,6 +4835,18 @@ export type Database = {
           p_role: string
           p_token_hash: string
           p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_defer_inbound_job: {
+        Args: {
+          p_delay_seconds?: number
+          p_fence_token: number
+          p_job_id: string
+          p_lease_token: string
+          p_reason_code?: string
+          p_reason_message?: string
+          p_worker_id: string
         }
         Returns: Json
       }
@@ -4846,6 +4949,14 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_finalize_mfa_recovery: {
+        Args: {
+          p_code_hash: string
+          p_lease_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
       instadm_finish_outbound_job: {
         Args: {
           p_delivery_stage?: string
@@ -4906,6 +5017,21 @@ export type Database = {
           p_login_product?: string
           p_nonce_hash: string
           p_redirect_to?: string
+          p_target_connection_id?: string
+          p_ttl_seconds?: number
+          p_user_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_issue_oauth_nonce_v3: {
+        Args: {
+          p_channel_type: string
+          p_login_product: string
+          p_nonce_hash: string
+          p_operation: string
+          p_redirect_to?: string
+          p_session_id_hash: string
           p_target_connection_id?: string
           p_ttl_seconds?: number
           p_user_id: string

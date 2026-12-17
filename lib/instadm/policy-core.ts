@@ -178,6 +178,7 @@ export interface EvaluateInstadmAccessInput {
   nodeEnv?: string;
   configuredEnvMode?: string;
   automationPaused: boolean;
+  liveAutomationEnabled?: boolean;
   emailConfirmed: boolean;
   userActive: boolean;
   isAdminIdentity: boolean;
@@ -203,23 +204,44 @@ export interface EvaluatedInstadmAccess {
   permissions: InstadmPermission[];
 }
 
-function parseConfiguredEnvMode(
+export type InstadmProviderModeStrict = "sandbox" | "live";
+
+export function parseStrictProviderMode(
+  rawMode: unknown
+): InstadmProviderModeStrict | null {
+  if (rawMode === "sandbox") return "sandbox";
+  if (rawMode === "live") return "live";
+  return null;
+}
+
+export function operatingModeToProviderModeStrict(
+  mode: InstadmOperatingMode
+): InstadmProviderModeStrict {
+  if (mode === "SANDBOX") return "sandbox";
+  if (mode === "LIVE") return "live";
+  throw new Error(
+    `InstaDM operating mode "${String(mode)}" does not map to an active provider mode.`
+  );
+}
+
+export function parseConfiguredEnvMode(
   rawMode: string | undefined,
   nodeEnv: string | undefined
-): { valid: boolean; mode: InstadmOperatingMode } {
+): { valid: boolean; configured: boolean; mode: InstadmOperatingMode } {
   const normalized = (rawMode || "").trim().toLowerCase();
   if (!normalized) {
     // Production fails closed to DISABLED unless explicitly configured;
     // local dev/test permits sandbox candidate when DB flags allow it.
     return {
       valid: true,
+      configured: false,
       mode: nodeEnv === "production" ? "DISABLED" : "SANDBOX",
     };
   }
-  if (normalized === "disabled") return { valid: true, mode: "DISABLED" };
-  if (normalized === "sandbox") return { valid: true, mode: "SANDBOX" };
-  if (normalized === "live") return { valid: true, mode: "LIVE" };
-  return { valid: false, mode: "DISABLED" };
+  if (normalized === "disabled") return { valid: true, configured: true, mode: "DISABLED" };
+  if (normalized === "sandbox") return { valid: true, configured: true, mode: "SANDBOX" };
+  if (normalized === "live") return { valid: true, configured: true, mode: "LIVE" };
+  return { valid: false, configured: true, mode: "DISABLED" };
 }
 
 export function evaluateInstadmAccess(
@@ -304,6 +326,7 @@ export function evaluateInstadmAccess(
   if (effectiveMode === "LIVE") {
     if (
       input.automationPaused ||
+      input.liveAutomationEnabled !== true ||
       !input.flags.instagramAutomationEnabled ||
       input.flags.instagramWebhooksKillswitch
     ) {
@@ -315,12 +338,21 @@ export function evaluateInstadmAccess(
     }
   }
 
-  if (effectiveMode === "SANDBOX" && !input.flags.instadmSandboxEnabled) {
-    return deny(
-      "SANDBOX_DISABLED",
-      403,
-      "InstaDM sandbox mode is currently disabled by platform configuration."
-    );
+  if (effectiveMode === "SANDBOX") {
+    if (input.nodeEnv === "production") {
+      return deny(
+        "SANDBOX_FORBIDDEN_IN_PRODUCTION",
+        403,
+        "Sandbox Instagram provider mode cannot run in production."
+      );
+    }
+    if (!input.flags.instadmSandboxEnabled) {
+      return deny(
+        "SANDBOX_DISABLED",
+        403,
+        "InstaDM sandbox mode is currently disabled by platform configuration."
+      );
+    }
   }
 
   if (input.invalidWorkspaceSelection) {
@@ -394,4 +426,243 @@ export function evaluateInstadmAccess(
     denialReason: null,
     permissions: allPermissions,
   };
+}
+
+export interface WebhookIngestionFlagsSnapshot extends InstadmFlagsSnapshot {
+  instagramWebhookIngestionEnabled: boolean;
+}
+
+export interface WebhookIngressPolicyInput {
+  flagsLoaded: boolean;
+  flags: WebhookIngestionFlagsSnapshot;
+  nodeEnv: string;
+  automationPaused: boolean;
+  instadmModeRaw: string;
+  liveAutomationEnabled: boolean;
+}
+
+export type WebhookIngressPolicyDecision =
+  | {
+      allowed: true;
+      mode: "live";
+      status: "enabled";
+      reason: null;
+    }
+  | {
+      allowed: false;
+      status: "paused_by_killswitch" | "paused_live_ingestion" | "flags_unavailable";
+      reason: string;
+    };
+
+export type OutboundDispatchPolicyDecision =
+  | {
+      allowed: true;
+      mode: "sandbox" | "live";
+      reason: null;
+    }
+  | {
+      allowed: false;
+      code:
+        | "FEATURE_PAUSED"
+        | "KILLSWITCH_ACTIVE"
+        | "AUTOMATION_DISABLED"
+        | "LIVE_MODE_LOCKED";
+      reason: string;
+    };
+
+/**
+ * Evaluates Control 2 (Live Meta Webhook Ingestion via POST /api/webhooks/instagram)
+ * cleanly apart from Control 1 (Meta GET verification) and Control 5 (live outbound
+ * reply dispatch). Returns fail-closed pause statuses while keeping webhook HTTP
+ * responses fast (HTTP 200 acknowledgement when verified and intentionally paused).
+ */
+export function evaluateLiveWebhookIngestionPolicy(
+  input: WebhookIngressPolicyInput
+): WebhookIngressPolicyDecision {
+  if (!input.flagsLoaded) {
+    return {
+      allowed: false,
+      status: "flags_unavailable",
+      reason: "Feature flags could not be loaded safely; webhook ingestion paused fail-closed.",
+    };
+  }
+
+  if (
+    input.flags.instadmGlobalKillswitch ||
+    input.flags.instagramWebhooksKillswitch
+  ) {
+    return {
+      allowed: false,
+      status: "paused_by_killswitch",
+      reason: "Instagram webhook ingestion is paused by platform killswitch.",
+    };
+  }
+
+  const parsedMode = parseConfiguredEnvMode(input.instadmModeRaw, input.nodeEnv);
+  if (!parsedMode.valid) {
+    return {
+      allowed: false,
+      status: "paused_live_ingestion",
+      reason: "Invalid InstaDM operating mode configuration; live ingestion blocked fail-closed.",
+    };
+  }
+
+  if (parsedMode.mode !== "LIVE") {
+    return {
+      allowed: false,
+      status: "paused_live_ingestion",
+      reason:
+        parsedMode.mode === "SANDBOX"
+          ? "Sandbox operating mode blocks live webhook ingestion."
+          : "Biolio InstaDM operating mode is disabled.",
+    };
+  }
+
+  if (input.automationPaused || !input.flags.instagramWebhookIngestionEnabled) {
+    return {
+      allowed: false,
+      status: "paused_live_ingestion",
+      reason:
+        "Live webhook ingestion is currently paused while Biolio Bio V1.0 pilot guardrails remain active.",
+    };
+  }
+
+  return {
+    allowed: true,
+    mode: "live",
+    status: "enabled",
+    reason: null,
+  };
+}
+
+/**
+ * Evaluates Control 3 (Sandbox Simulated Ingestion via creator workspace API).
+ */
+export function evaluateSandboxWebhookIngestionPolicy(input: {
+  flagsLoaded: boolean;
+  flags: InstadmFlagsSnapshot;
+  nodeEnv?: string;
+  instadmModeRaw?: string;
+}): { allowed: boolean; code: string | null; reason: string | null } {
+  if (!input.flagsLoaded) {
+    return {
+      allowed: false,
+      code: "AUTHORIZATION_UNAVAILABLE",
+      reason: "Feature flags could not be loaded safely.",
+    };
+  }
+  if (input.flags.instadmGlobalKillswitch) {
+    return {
+      allowed: false,
+      code: "KILLSWITCH_ACTIVE",
+      reason: "Biolio InstaDM is paused globally by administrator killswitch.",
+    };
+  }
+  if (input.nodeEnv === "production") {
+    return {
+      allowed: false,
+      code: "SANDBOX_FORBIDDEN_IN_PRODUCTION",
+      reason: "Sandbox ingestion cannot run in production.",
+    };
+  }
+  if (input.instadmModeRaw !== undefined) {
+    const parsedMode = parseConfiguredEnvMode(input.instadmModeRaw, input.nodeEnv);
+    if (!parsedMode.valid || parsedMode.mode !== "SANDBOX") {
+      return {
+        allowed: false,
+        code: "MODE_MISMATCH",
+        reason: "Sandbox ingestion requires explicit sandbox operating mode.",
+      };
+    }
+  }
+  if (!input.flags.instadmSandboxEnabled) {
+    return {
+      allowed: false,
+      code: "SANDBOX_DISABLED",
+      reason: "Sandbox mode is currently disabled by platform configuration.",
+    };
+  }
+  return { allowed: true, code: null, reason: null };
+}
+
+/**
+ * Evaluates Control 5 (Live/Sandbox Outbound Automation Dispatch).
+ * Live dispatch stays unconditionally locked while `automationPaused`,
+ * `!liveAutomationEnabled`, `!feature.instagram_automation_enabled`, invalid mode,
+ * or killswitch holds.
+ */
+export function evaluateOutboundDispatchPolicy(
+  input: Omit<WebhookIngressPolicyInput, "flags"> & {
+    flags: InstadmFlagsSnapshot;
+    targetMode: "live" | "sandbox";
+  }
+): OutboundDispatchPolicyDecision {
+  if (
+    !input.flagsLoaded ||
+    input.flags.instadmGlobalKillswitch ||
+    input.flags.automationDispatchKillswitch
+  ) {
+    return {
+      allowed: false,
+      code: "KILLSWITCH_ACTIVE",
+      reason: "Outbound automation dispatch is paused by platform killswitch.",
+    };
+  }
+
+  const parsedMode = parseConfiguredEnvMode(input.instadmModeRaw, input.nodeEnv);
+  if (!parsedMode.valid) {
+    return {
+      allowed: false,
+      code: input.targetMode === "live" ? "LIVE_MODE_LOCKED" : "AUTOMATION_DISABLED",
+      reason: "Invalid InstaDM operating mode configuration; outbound dispatch blocked fail-closed.",
+    };
+  }
+
+  if (input.targetMode === "live") {
+    if (input.automationPaused) {
+      return {
+        allowed: false,
+        code: "FEATURE_PAUSED",
+        reason: "Live Instagram automation remains paused in Biolio Bio V1.0.",
+      };
+    }
+    if (
+      parsedMode.mode !== "LIVE" ||
+      !input.liveAutomationEnabled ||
+      !input.flags.instagramAutomationEnabled ||
+      input.flags.instagramWebhooksKillswitch
+    ) {
+      return {
+        allowed: false,
+        code: "LIVE_MODE_LOCKED",
+        reason: "Live outbound Instagram automation is disabled until launch authorization.",
+      };
+    }
+    return { allowed: true, mode: "live", reason: null };
+  }
+
+  if (input.nodeEnv === "production") {
+    return {
+      allowed: false,
+      code: "AUTOMATION_DISABLED",
+      reason: "Sandbox outbound dispatch cannot run in production.",
+    };
+  }
+
+  if (parsedMode.mode !== "SANDBOX") {
+    return {
+      allowed: false,
+      code: "AUTOMATION_DISABLED",
+      reason: "Sandbox outbound dispatch requires sandbox operating mode.",
+    };
+  }
+
+  if (!input.flags.instadmSandboxEnabled) {
+    return {
+      allowed: false,
+      code: "AUTOMATION_DISABLED",
+      reason: "Sandbox automation is disabled by platform configuration.",
+    };
+  }
+  return { allowed: true, mode: "sandbox", reason: null };
 }

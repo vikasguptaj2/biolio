@@ -1,4 +1,5 @@
 import "server-only";
+import { parseStrictProviderMode } from "@/lib/instadm/access-policy";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type {
   InboundQueueJob,
@@ -47,14 +48,23 @@ function normalizeEventKind(raw: string): WebhookEventKind {
 export async function claimInboundJobsBatch(
   params: {
     workerId: string;
+    providerMode: WebhookProviderMode;
     batchSize?: number;
     leaseSeconds?: number;
     hostname?: string;
   },
   adminDb: AdminDbClient = createAdminClient()
 ): Promise<InboundQueueJob[]> {
-  const { data, error } = await adminDb.rpc("instadm_claim_inbound_jobs_v2", {
+  const validatedMode = parseStrictProviderMode(params.providerMode);
+  if (!validatedMode) {
+    throw new Error(
+      `INVALID_PROVIDER_MODE: Cannot claim inbound jobs for mode "${String(params.providerMode)}".`
+    );
+  }
+
+  const { data, error } = await adminDb.rpc("instadm_claim_inbound_jobs_v3", {
     p_worker_id: params.workerId,
+    p_provider_mode: validatedMode,
     p_batch_size: params.batchSize ?? 10,
     p_lease_seconds: params.leaseSeconds ?? 60,
     p_hostname: params.hostname ?? undefined,
@@ -64,41 +74,93 @@ export async function claimInboundJobsBatch(
     throw new Error(`CLAIM_INBOUND_FAILED: ${error.message}`);
   }
 
-  return (data || []).map((row) => ({
-    id: row.id,
-    inboundEventId: row.inbound_event_id,
-    workspaceId: row.workspace_id,
-    connectionId: row.connection_id,
-    idempotencyKey: row.idempotency_key,
-    status: normalizeQueueStatus(row.status),
-    priority: row.priority,
-    attemptCount: row.attempt_count,
-    maxAttempts: row.max_attempts,
-    leaseOwner: row.lease_owner,
-    leaseToken: row.lease_token,
-    fenceToken: row.fence_token,
-    leaseExpiresAt: row.lease_expires_at,
-    lastErrorCode: row.last_error_code ?? null,
-    createdAt: row.created_at,
-    channelType:
-      row.channel_type === "instagram"
-        ? ("instagram" satisfies WebhookChannelType)
-        : "instagram",
-    providerMode:
-      row.provider_mode === "live"
-        ? ("live" satisfies WebhookProviderMode)
-        : ("sandbox" satisfies WebhookProviderMode),
-    eventKind: normalizeEventKind(row.event_kind),
-    externalAccountId: row.external_account_id ?? null,
-    externalEventId: row.external_event_id ?? null,
-    dedupKey: row.dedup_key,
-    correlationId: row.correlation_id,
-    signatureVerified: Boolean(row.signature_verified),
-    payload: asPlainObject(row.payload),
-    payloadSummary: asPlainObject(row.payload_summary),
-    eventOccurredAt: row.event_occurred_at ?? null,
-    receivedAt: row.received_at,
-  }));
+  return (data || []).map((row) => {
+    const rowMode = parseStrictProviderMode(row.provider_mode);
+    if (!rowMode || rowMode !== validatedMode) {
+      throw new Error(
+        `CLAIM_INBOUND_MODE_MISMATCH: Expected "${validatedMode}", received "${String(row.provider_mode)}".`
+      );
+    }
+    if (row.channel_type !== "instagram") {
+      throw new Error(
+        `CLAIM_INBOUND_UNSUPPORTED_CHANNEL: "${String(row.channel_type)}".`
+      );
+    }
+    return {
+      id: row.id,
+      inboundEventId: row.inbound_event_id,
+      workspaceId: row.workspace_id,
+      connectionId: row.connection_id,
+      idempotencyKey: row.idempotency_key,
+      status: normalizeQueueStatus(row.status),
+      priority: row.priority,
+      attemptCount: row.attempt_count,
+      maxAttempts: row.max_attempts,
+      leaseOwner: row.lease_owner,
+      leaseToken: row.lease_token,
+      fenceToken: row.fence_token,
+      leaseExpiresAt: row.lease_expires_at,
+      lastErrorCode: row.last_error_code ?? null,
+      createdAt: row.created_at,
+      channelType: "instagram" satisfies WebhookChannelType,
+      providerMode: rowMode satisfies WebhookProviderMode,
+      eventKind: normalizeEventKind(row.event_kind),
+      externalAccountId: row.external_account_id ?? null,
+      externalEventId: row.external_event_id ?? null,
+      dedupKey: row.dedup_key,
+      correlationId: row.correlation_id,
+      signatureVerified: Boolean(row.signature_verified),
+      payload: asPlainObject(row.payload),
+      payloadSummary: asPlainObject(row.payload_summary),
+      eventOccurredAt: row.event_occurred_at ?? null,
+      receivedAt: row.received_at,
+    };
+  });
+}
+
+export async function deferInboundJob(
+  params: {
+    jobId: string;
+    workerId: string;
+    leaseToken: string;
+    fenceToken: number;
+    reasonCode?: string;
+    reasonMessage?: string;
+    delaySeconds?: number;
+  },
+  adminDb: AdminDbClient = createAdminClient()
+): Promise<{
+  ok: boolean;
+  code: string | null;
+  deferred: boolean;
+  attemptCount: number | null;
+  deadLettered: boolean;
+}> {
+  const { data, error } = await adminDb.rpc("instadm_defer_inbound_job", {
+    p_job_id: params.jobId,
+    p_worker_id: params.workerId,
+    p_lease_token: params.leaseToken,
+    p_fence_token: params.fenceToken,
+    p_reason_code: params.reasonCode ?? "LIVE_AUTOMATION_PAUSED",
+    p_reason_message:
+      params.reasonMessage ??
+      "Live automation paused; deferred without consuming retry attempt.",
+    p_delay_seconds: params.delaySeconds ?? 300,
+  });
+
+  if (error) {
+    throw new Error(`DEFER_INBOUND_FAILED: ${error.message}`);
+  }
+
+  const parsed = asPlainObject(data);
+  return {
+    ok: parsed.ok === true,
+    code: typeof parsed.code === "string" ? parsed.code : null,
+    deferred: parsed.deferred === true,
+    attemptCount:
+      typeof parsed.attempt_count === "number" ? parsed.attempt_count : null,
+    deadLettered: parsed.dead_lettered === true,
+  };
 }
 
 export async function renewInboundJobLease(

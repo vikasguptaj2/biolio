@@ -4,6 +4,10 @@ import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
 import { handleRouteError, RouteAccessError } from "@/lib/server/http/guard";
 import { requireInstadmWorkspaceAccess } from "@/lib/server/instadm/access";
 import { completeInstagramOAuthCallback } from "@/lib/server/instadm/accounts/service";
+import {
+  DEFAULT_INSTADM_OAUTH_REDIRECT,
+  validateInstadmOAuthRedirectPath,
+} from "@/lib/server/instadm/security/credentials";
 
 function wantsJsonResponse(request: NextRequest): boolean {
   const accept = (request.headers.get("accept") || "").toLowerCase();
@@ -99,7 +103,10 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const successUrl = new URL(outcome.redirectTo, origin);
+    const safeRedirectPath =
+      validateInstadmOAuthRedirectPath(outcome.redirectTo) ??
+      DEFAULT_INSTADM_OAUTH_REDIRECT;
+    const successUrl = new URL(safeRedirectPath, origin);
     successUrl.searchParams.set("connected", outcome.account.id);
     successUrl.searchParams.set("username", outcome.account.username);
     return NextResponse.redirect(successUrl.toString(), {

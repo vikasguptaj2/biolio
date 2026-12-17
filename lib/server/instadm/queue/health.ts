@@ -1,4 +1,5 @@
 import "server-only";
+import { operatingModeToProviderModeStrict } from "@/lib/instadm/access-policy";
 import type { InstadmAuthorizedContext } from "@/lib/server/instadm/access";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getChannelWebhookTelemetry } from "../webhooks/repository";
@@ -13,7 +14,7 @@ export async function getWorkspaceQueueStatus(
 ): Promise<WorkspaceQueueSummaryDto> {
   return fetchWorkspaceQueueSummaryRpc({
     workspaceId: ctx.workspaceId,
-    providerMode: ctx.mode === "SANDBOX" ? "sandbox" : "live",
+    providerMode: operatingModeToProviderModeStrict(ctx.mode),
   });
 }
 

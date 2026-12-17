@@ -27,6 +27,8 @@ export async function POST(request: NextRequest) {
       user: creator.user,
       currentPassword:
         typeof body.currentPassword === "string" ? body.currentPassword : undefined,
+      sessionId: creator.sessionId,
+      sessionAmr: creator.sessionAmr,
     });
 
     const supabase = await createClient();

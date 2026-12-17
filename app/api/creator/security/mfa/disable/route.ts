@@ -28,6 +28,8 @@ export async function POST(request: NextRequest) {
       user: creator.user,
       currentPassword:
         typeof body.currentPassword === "string" ? body.currentPassword : undefined,
+      sessionId: creator.sessionId,
+      sessionAmr: creator.sessionAmr,
     });
 
     const supabase = await createClient();
@@ -52,14 +54,15 @@ export async function POST(request: NextRequest) {
     }
 
     const adminDb = createAdminClient();
-    const { error: rpcErr } = await adminDb.rpc("instadm_disable_mfa", {
-      p_user_id: creator.user.id,
-    });
-    if (rpcErr) {
+    const { data: disabledOk, error: rpcErr } = await adminDb.rpc(
+      "instadm_disable_mfa",
+      { p_user_id: creator.user.id }
+    );
+    if (rpcErr || disabledOk !== true) {
       throw new RouteAccessError(
-        500,
+        503,
         "MFA_DISABLE_FAILED",
-        "Could not clear two-factor recovery state."
+        "Authenticator factors were removed, but two-factor recovery state could not be cleared."
       );
     }
 

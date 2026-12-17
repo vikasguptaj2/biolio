@@ -22,7 +22,7 @@ Reference [`.env.example`](../.env.example) and [`lib/server/config/env.ts`](../
 | `ADMIN_SESSION_SECRET`, `ADMIN_SESSION_EPOCH`, `ADMIN_IP_ALLOWLIST` | Admin Session **Secrets** | **Yes** (`>=32` chars secret) | Increment `ADMIN_SESSION_EPOCH` to invalidate all active admin sessions globally |
 | `CRON_SECRET` | Bearer **Secret** | **Yes** | Constant-time auth (`x-cron-secret` or `Authorization: Bearer`) for `/api/jobs/reconcile` (`0 2 * * *`) and `/api/jobs/purge` (`0 3 * * *`) in `vercel.json` |
 | `VISITOR_HASH_SALT` | Privacy Salt (**Secret**) | **Yes** (`>=32` chars) | Daily HMAC for analytics visitor deduplication and inquiry IP rate-limiting |
-| `COUPON_HASH_PEPPER`, `TOKEN_ENCRYPTION_SECRET`, `OAUTH_STATE_SECRET` | Crypto **Secrets** | Conditional / Required for MFA & Credentials | `INSTAGRAM_TOKEN_ENCRYPTION_KEY` (with optional rotation list `INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS`) & `INSTAGRAM_OAUTH_STATE_SECRET` encrypt IG tokens (`v1.<keyId8>.<payload>`) and sign OAuth states (never falls back to `ADMIN_SESSION_SECRET` / `SUPABASE_SERVICE_ROLE_KEY`). `TOKEN_ENCRYPTION_SECRET` signs creator MFA backup recovery codes cleanly. |
+| `COUPON_HASH_PEPPER`, `CREATOR_MFA_RECOVERY_SECRET`, `TOKEN_ENCRYPTION_SECRET`, `OAUTH_STATE_SECRET` | Crypto **Secrets** | Conditional / Required for MFA & Credentials | `CREATOR_MFA_RECOVERY_SECRET` (`>=32` chars, plus optional `CREATOR_MFA_RECOVERY_KEYS_PREVIOUS`) signs creator MFA backup recovery codes (legacy `TOKEN_ENCRYPTION_SECRET` is verification-only; zero fallback to `ADMIN_SESSION_SECRET` / `SUPABASE_SERVICE_ROLE_KEY`). `INSTAGRAM_TOKEN_ENCRYPTION_KEY` (with optional `INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS`) & `INSTAGRAM_OAUTH_STATE_SECRET` encrypt IG tokens (`v1.<keyId8>.<payload>`) and sign OAuth states. |
 | `INSTADM_MODE`, `INSTAGRAM_SANDBOX`, `RESEND_API_KEY`, `EMAIL_FROM` | Mode & Mail (**Config/Secret**) | Optional (Fail-Closed) | `INSTADM_MODE` defaults fail-closed to `disabled` in production and `sandbox` locally (`live` blocked while `CREATOR_PILOT.automationPaused = true`; `INSTAGRAM_SANDBOX=true` rejected if `NODE_ENV=production`). Transactional invite mail reports `delivered: false` unless `RESEND_API_KEY` + `EMAIL_FROM` confirm HTTP 2xx |
 | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `INSTAGRAM_REDIRECT_URI`, `INSTAGRAM_WEBHOOK_VERIFY_TOKEN`, `META_GRAPH_API_VERSION` | Instagram Login (**Config/Secret**) | Optional until Live OAuth | Official *Instagram API with Instagram Login* credentials prioritized ahead of legacy `META_APP_*` fallback; Graph API defaults to `v24.0`. `RAZORPAY_*` stays paused until billing launch. |
 
@@ -101,21 +101,25 @@ Follow this sequence before enabling Live Instagram OAuth on `https://biolio.sit
    - **Deauthorize Callback URL:** `https://biolio.site/api/webhooks/instagram/deauthorize`
    - **Data Deletion Request URL:** `https://biolio.site/api/webhooks/instagram/data-deletion`
    - **Privacy / Deletion Confirmation Status URL:** `https://biolio.site/privacy/data-deletion`
-6. **Configure Encryption & State Secrets:** Generate distinct 32+ character secrets for `INSTAGRAM_TOKEN_ENCRYPTION_KEY` (zero fallback to admin/service-role keys) and `INSTAGRAM_OAUTH_STATE_SECRET`, plus `INSTAGRAM_WEBHOOK_VERIFY_TOKEN`. For zero-downtime key rotation, prepend the new key to `INSTAGRAM_TOKEN_ENCRYPTION_KEY` and list retired keys comma-separated in `INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS`.
+6. **Configure Encryption, Recovery & State Secrets:** Generate distinct 32+ character secrets for `INSTAGRAM_TOKEN_ENCRYPTION_KEY`, `INSTAGRAM_OAUTH_STATE_SECRET`, `CREATOR_MFA_RECOVERY_SECRET`, and `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` (zero fallback to admin/service-role keys). For zero-downtime rotation, set new primary keys in `INSTAGRAM_TOKEN_ENCRYPTION_KEY` / `CREATOR_MFA_RECOVERY_SECRET` and list retired keys comma-separated in `INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS` / `CREATOR_MFA_RECOVERY_KEYS_PREVIOUS`.
 7. **Configure Webhooks & Ingestion Gate:** Point Meta Webhook callback to `https://biolio.site/api/webhooks/instagram` with `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` and subscribe to `comments`, `messages`, `messaging_postbacks`, `live_comments`. `GET /api/webhooks/instagram` verifies the Meta handshake cleanly even before live dispatch opens; `POST /api/webhooks/instagram` validates `X-Hub-Signature-256` on bounded raw bytes (`<= 256 KB`) and safely returns `200 { status: "paused_live_ingestion" }` while `CREATOR_PILOT.automationPaused = true` or `feature.instagram_webhook_ingestion_enabled = false`. Keep `feature.instagram_automation_enabled = false` until Phases 6–7 launch unlock.
 8. **Tester Roles Before App Review:** While the Meta app is in Development mode, add target Professional (`Business` / `Creator`) Instagram accounts under *App Roles → Roles → Instagram Testers* and accept the tester invite from the Instagram account's *Apps and Websites → Tester Invites* settings.
 9. **App Review & Live Publish:** Record screencasts for `instagram_business_basic`, `instagram_business_manage_comments`, and `instagram_business_manage_messages`, complete Data Use Checkup, and switch the Meta app to Live mode only after end-to-end sandbox/staging approval and founder sign-off to unpause automation.
 
-### Phase 5 Local Verification Commands
+### Phase 5 & Phase 5.1 Local Verification Commands
 
 ```powershell
-# Static, typecheck, lint & production build
-pnpm test; pnpm typecheck; pnpm lint; pnpm build
-
-# Transactional SQL suites (Phases 1-5) + DB concurrency verification
+# 1. Apply pending forward-only local Supabase migrations & run SQL/concurrency checks
+npx --yes supabase migration up
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-sql-tests.ps1
 
-# Focused concurrency & Playwright browser suites
+# 2. Regenerate database.types.ts cleanly after migrations pass, then run static & build checks
+$typesOut = npx --yes supabase gen types typescript --local
+[System.IO.File]::WriteAllText("$PWD\src\types\database.types.ts", ($typesOut -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+node scripts/format-db-types.mjs src/types/database.types.ts
+pnpm test; pnpm typecheck; pnpm lint; pnpm build
+
+# 3. Focused concurrency & Playwright browser suites
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode focused -Suites instadm_phase5_db,instadm_phase5_e2e,instadm_phase4_e2e,instadm_phase3_e2e,auth_e2e,batch02_product_e2e -SkipStatic
 ```
 

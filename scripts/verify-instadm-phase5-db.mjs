@@ -269,18 +269,21 @@ async function run() {
     }
 
     const [c1, c2, c3] = await Promise.all([
-      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_claim_inbound_jobs_v2", {
+      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_claim_inbound_jobs_v3", {
         p_worker_id: `wkr1-${stamp}`,
+        p_provider_mode: "sandbox",
         p_batch_size: 2,
         p_lease_seconds: 60,
       }),
-      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_claim_inbound_jobs_v2", {
+      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_claim_inbound_jobs_v3", {
         p_worker_id: `wkr2-${stamp}`,
+        p_provider_mode: "sandbox",
         p_batch_size: 2,
         p_lease_seconds: 60,
       }),
-      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_claim_inbound_jobs_v2", {
+      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_claim_inbound_jobs_v3", {
         p_worker_id: `wkr3-${stamp}`,
+        p_provider_mode: "sandbox",
         p_batch_size: 2,
         p_lease_seconds: 60,
       }),
@@ -393,6 +396,265 @@ async function run() {
     });
     assert.ifError(summaryRes.error);
     assert.ok(summaryRes.data?.inbound_queue?.completed >= 1);
+
+    console.log("5. Verify Phase 5.1 mode-filtered claiming, non-attempt-burning deferral, OAuth session-binding race & two-phase MFA recovery...");
+    // Sandbox v3 claimer MUST NEVER touch pending 'live' job (evRow from Section 1)
+    const { data: evBeforeLiveClaim, error: evBeforeErr } = await adminDb
+      .from("instadm_inbound_events")
+      .select("status")
+      .eq("id", evRow.id)
+      .single();
+    assert.ifError(evBeforeErr);
+    assert.equal(evBeforeLiveClaim.status, "queued", "Live event must remain queued after sandbox claiming");
+
+    const sbxIdleClaim = await adminDb.rpc("instadm_claim_inbound_jobs_v3", {
+      p_worker_id: `wkr-sbx-idle-${stamp}`,
+      p_provider_mode: "sandbox",
+      p_batch_size: 10,
+      p_lease_seconds: 60,
+    });
+    assert.ifError(sbxIdleClaim.error);
+    const wsSbxClaims = (sbxIdleClaim.data || []).filter(
+      (j) => j.workspace_id === ownerA.workspaceId
+    );
+    assert.equal(
+      wsSbxClaims.filter((j) => j.provider_mode === "live").length,
+      0,
+      "Sandbox worker must NEVER claim live jobs"
+    );
+    assert.equal(
+      wsSbxClaims.length,
+      1,
+      "Expected only the 1 replayed sandbox job jSecond to be claimable"
+    );
+    assert.equal(wsSbxClaims[0].id, jSecond.id);
+    assert.equal(wsSbxClaims[0].provider_mode, "sandbox");
+
+    // Complete the replayed sandbox job, then verify a sandbox worker claims 0 while live job stays ready
+    const completeReplayed = await adminDb.rpc("instadm_complete_inbound_job_v2", {
+      p_job_id: wsSbxClaims[0].id,
+      p_worker_id: wsSbxClaims[0].lease_owner,
+      p_lease_token: wsSbxClaims[0].lease_token,
+      p_fence_token: wsSbxClaims[0].fence_token,
+      p_event_status: "processed",
+    });
+    assert.equal(completeReplayed.data?.ok, true);
+
+    const sbxIdleClaim2 = await adminDb.rpc("instadm_claim_inbound_jobs_v3", {
+      p_worker_id: `wkr-sbx-idle2-${stamp}`,
+      p_provider_mode: "sandbox",
+      p_batch_size: 10,
+      p_lease_seconds: 60,
+    });
+    assert.ifError(sbxIdleClaim2.error);
+    assert.equal(
+      (sbxIdleClaim2.data || []).filter((j) => j.workspace_id === ownerA.workspaceId).length,
+      0,
+      "Sandbox worker must claim 0 jobs when only live jobs remain ready"
+    );
+
+    // Enqueue a live event with max_attempts = 1 so deferral refunds attempt_count cleanly instead of dead-lettering
+    const liveOneAttempt = await adminDb.rpc("instadm_enqueue_inbound_event_v2", {
+      p_workspace_id: ownerA.workspaceId,
+      p_connection_id: connLiveA.id,
+      p_channel_type: "instagram",
+      p_provider_mode: "live",
+      p_event_kind: "comment",
+      p_external_account_id: extLiveA,
+      p_external_event_id: `live_defer_${stamp}`,
+      p_dedup_key: `instagram:live:${connLiveA.id}:comment:live_defer_${stamp}`,
+      p_payload: { text: "paused live webhook" },
+      p_payload_summary: { kind: "comment" },
+      p_signature_verified: true,
+      p_enqueue_job: true,
+      p_max_attempts: 1,
+      p_priority: 10,
+    });
+    assert.ifError(liveOneAttempt.error);
+
+    const liveClaim = await adminDb.rpc("instadm_claim_inbound_jobs_v3", {
+      p_worker_id: `wkr-live-${stamp}`,
+      p_provider_mode: "live",
+      p_batch_size: 10,
+      p_lease_seconds: 60,
+    });
+    assert.ifError(liveClaim.error);
+    const liveClaimed = (liveClaim.data || []).filter((j) => j.workspace_id === ownerA.workspaceId);
+    assert.ok(liveClaimed.length >= 2, "Live v3 claim must claim pending live jobs for workspace A");
+    for (const lj of liveClaimed) {
+      assert.equal(lj.provider_mode, "live");
+      assert.equal(lj.attempt_count, 1);
+      const deferred = await adminDb.rpc("instadm_defer_inbound_job", {
+        p_job_id: lj.id,
+        p_worker_id: lj.lease_owner,
+        p_lease_token: lj.lease_token,
+        p_fence_token: lj.fence_token,
+        p_reason_code: "LIVE_AUTOMATION_PAUSED",
+        p_reason_message: "Paused during Phase 5.1 DB verification",
+        p_delay_seconds: 10,
+      });
+      assert.ifError(deferred.error);
+      assert.equal(deferred.data?.ok, true);
+      assert.equal(deferred.data?.deferred, true);
+      assert.equal(deferred.data?.attempt_count, 0, "Deferral must refund claim attempt_count");
+      assert.equal(deferred.data?.dead_lettered, false, "Deferral must never dead-letter max_attempts=1 job");
+    }
+
+    const liveSummary = await adminDb.rpc("instadm_get_workspace_queue_summary", {
+      p_workspace_id: ownerA.workspaceId,
+      p_provider_mode: "live",
+    });
+    assert.ifError(liveSummary.error);
+    assert.equal(liveSummary.data?.inbound_queue?.dead_letter, 0);
+    assert.ok(liveSummary.data?.inbound_queue?.delayed >= 2);
+
+    const invalidOutClaim = await adminDb.rpc("instadm_claim_outbound_jobs_v2", {
+      p_worker_id: `out-bad-${stamp}`,
+      p_provider_mode: "invalid_mode",
+      p_batch_size: 5,
+      p_lease_seconds: 60,
+    });
+    assert.ok(invalidOutClaim.error, "Invalid provider mode on outbound v2 claim must fail closed");
+
+    const okOutClaim = await adminDb.rpc("instadm_claim_outbound_jobs_v2", {
+      p_worker_id: `out-sbx-${stamp}`,
+      p_provider_mode: "sandbox",
+      p_batch_size: 5,
+      p_lease_seconds: 60,
+    });
+    assert.ifError(okOutClaim.error);
+
+    // 12-session OAuth nonce session-binding race: wrong-session same-user rejected without consuming nonce
+    const nonceHashRace = crypto.createHash("sha256").update(`nonce_${stamp}`).digest("hex");
+    const sessGoodHash = crypto.createHash("sha256").update(`sess_good_${stamp}`).digest("hex");
+    const sessWrongHash = crypto.createHash("sha256").update(`sess_wrong_${stamp}`).digest("hex");
+
+    const badRedirectNonce = await adminDb.rpc("instadm_issue_oauth_nonce_v3", {
+      p_nonce_hash: crypto.createHash("sha256").update(`bad_redir_${stamp}`).digest("hex"),
+      p_workspace_id: ownerA.workspaceId,
+      p_user_id: ownerA.userId,
+      p_session_id_hash: sessGoodHash,
+      p_channel_type: "instagram",
+      p_login_product: "sandbox",
+      p_operation: "connect",
+      p_redirect_to: "//evil.com",
+      p_ttl_seconds: 300,
+    });
+    assert.ok(badRedirectNonce.error, "Unsafe OAuth redirect_to must fail in instadm_issue_oauth_nonce_v3");
+
+    const issuedNonce = await adminDb.rpc("instadm_issue_oauth_nonce_v3", {
+      p_nonce_hash: nonceHashRace,
+      p_workspace_id: ownerA.workspaceId,
+      p_user_id: ownerA.userId,
+      p_session_id_hash: sessGoodHash,
+      p_channel_type: "instagram",
+      p_login_product: "sandbox",
+      p_operation: "connect",
+      p_redirect_to: "/dashboard/automation/accounts",
+      p_ttl_seconds: 300,
+    });
+    assert.ifError(issuedNonce.error);
+    assert.equal(issuedNonce.data?.ok, true);
+
+    const wrongSessionRes = await makeDbClient(supabaseUrl, serviceKey).rpc(
+      "instadm_consume_oauth_nonce_v2",
+      {
+        p_nonce_hash: nonceHashRace,
+        p_workspace_id: ownerA.workspaceId,
+        p_user_id: ownerA.userId,
+        p_session_id_hash: sessWrongHash,
+        p_channel_type: "instagram",
+        p_login_product: "sandbox",
+        p_operation: "connect",
+      }
+    );
+    assert.ifError(wrongSessionRes.error);
+    assert.equal(wrongSessionRes.data?.ok, false);
+    assert.equal(wrongSessionRes.data?.code, "OAUTH_SESSION_MISMATCH");
+
+    const nonceRaceResults = await Promise.all(
+      Array.from({ length: 12 }, (_, idx) =>
+        makeDbClient(supabaseUrl, serviceKey).rpc("instadm_consume_oauth_nonce_v2", {
+          p_nonce_hash: nonceHashRace,
+          p_workspace_id: ownerA.workspaceId,
+          p_user_id: ownerA.userId,
+          p_session_id_hash: idx % 2 === 0 ? sessGoodHash : sessWrongHash,
+          p_channel_type: "instagram",
+          p_login_product: "sandbox",
+          p_operation: "connect",
+        })
+      )
+    );
+    for (const r of nonceRaceResults) assert.ifError(r.error);
+    const nonceWinners = nonceRaceResults.filter((r) => r.data?.ok === true);
+    const nonceWrongRej = nonceRaceResults.filter((r) => r.data?.code === "OAUTH_SESSION_MISMATCH");
+    const nonceReplays = nonceRaceResults.filter((r) => r.data?.code === "NONCE_ALREADY_CONSUMED");
+    assert.equal(nonceWinners.length, 1, "Exactly one initiating-session caller must win nonce race");
+    assert.equal(nonceWrongRej.length, 6, "All wrong-session callers must fail with OAUTH_SESSION_MISMATCH");
+    assert.equal(nonceReplays.length, 5, "Remaining same-session racers must fail with NONCE_ALREADY_CONSUMED");
+
+    // Two-phase MFA recovery lock race + abort code preservation
+    const mfaHash1 = crypto.createHash("sha256").update(`mfa1_${stamp}`).digest("hex");
+    const mfaHash2 = crypto.createHash("sha256").update(`mfa2_${stamp}`).digest("hex");
+    const activateRes = await adminDb.rpc("instadm_activate_mfa", {
+      p_user_id: ownerA.userId,
+      p_recovery_code_hashes: [mfaHash1, mfaHash2],
+    });
+    assert.ifError(activateRes.error);
+    assert.equal(activateRes.data?.ok, true);
+
+    const lease1 = crypto.randomUUID();
+    const lease2 = crypto.randomUUID();
+    const [mfaBegin1, mfaBegin2] = await Promise.all([
+      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_begin_mfa_recovery", {
+        p_user_id: ownerA.userId,
+        p_code_hashes: [mfaHash1],
+        p_lease_id: lease1,
+        p_ttl_seconds: 30,
+      }),
+      makeDbClient(supabaseUrl, serviceKey).rpc("instadm_begin_mfa_recovery", {
+        p_user_id: ownerA.userId,
+        p_code_hashes: [mfaHash2],
+        p_lease_id: lease2,
+        p_ttl_seconds: 30,
+      }),
+    ]);
+    assert.ifError(mfaBegin1.error);
+    assert.ifError(mfaBegin2.error);
+    const mfaBegins = [
+      { lease: lease1, hash: mfaHash1, data: mfaBegin1.data },
+      { lease: lease2, hash: mfaHash2, data: mfaBegin2.data },
+    ];
+    const beginWinner = mfaBegins.find((x) => x.data?.ok === true);
+    const beginLoser = mfaBegins.find((x) => x.data?.code === "MFA_RECOVERY_IN_PROGRESS");
+    assert.ok(beginWinner, "One MFA recovery lease must succeed");
+    assert.ok(beginLoser, "Competing concurrent MFA recovery lease must fail with MFA_RECOVERY_IN_PROGRESS");
+
+    const abortRes = await adminDb.rpc("instadm_abort_mfa_recovery", {
+      p_user_id: ownerA.userId,
+      p_lease_id: beginWinner.lease,
+    });
+    assert.ifError(abortRes.error);
+    assert.equal(abortRes.data?.ok, true);
+
+    const retryLease = crypto.randomUUID();
+    const retryBegin = await adminDb.rpc("instadm_begin_mfa_recovery", {
+      p_user_id: ownerA.userId,
+      p_code_hashes: [beginWinner.hash],
+      p_lease_id: retryLease,
+      p_ttl_seconds: 30,
+    });
+    assert.ifError(retryBegin.error);
+    assert.equal(retryBegin.data?.ok, true, "Aborted recovery must preserve recovery code for retry");
+
+    const finalizeRes = await adminDb.rpc("instadm_finalize_mfa_recovery", {
+      p_user_id: ownerA.userId,
+      p_lease_id: retryLease,
+      p_code_hash: beginWinner.hash,
+    });
+    assert.ifError(finalizeRes.error);
+    assert.equal(finalizeRes.data?.ok, true);
+    assert.equal(finalizeRes.data?.mfa_enabled, false);
 
     console.log("ALL_INSTADM_PHASE5_DB_CONCURRENCY_CHECKS_PASSED");
   } finally {

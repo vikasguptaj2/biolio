@@ -78,6 +78,8 @@ export interface InstadmAccessSnapshot {
   workspaces: InstadmWorkspaceSummary[];
   invalidWorkspaceSelection: boolean;
   workspaceSelectionRequired: boolean;
+  sessionId: string | null;
+  sessionBindingHash: string | null;
 }
 
 export interface InstadmAuthorizedContext {
@@ -93,6 +95,8 @@ export interface InstadmAuthorizedContext {
   mode: InstadmOperatingMode;
   permissions: InstadmPermission[];
   mfaState: CreatorMfaState;
+  sessionId?: string | null;
+  sessionBindingHash?: string | null;
 }
 
 export function throwInstadmRpcError(
@@ -276,6 +280,8 @@ export async function resolveInstadmAccessSnapshot(options?: {
         nodeEnv: process.env.NODE_ENV,
         configuredEnvMode: process.env.INSTADM_MODE,
         automationPaused: CREATOR_PILOT.automationPaused,
+        liveAutomationEnabled:
+          (process.env.LIVE_AUTOMATION_ENABLED || "").trim().toLowerCase() === "true",
         emailConfirmed: Boolean(ctx.user.email_confirmed_at),
         userActive,
         isAdminIdentity,
@@ -328,6 +334,8 @@ export async function resolveInstadmAccessSnapshot(options?: {
     workspaces,
     invalidWorkspaceSelection: invalidSelection,
     workspaceSelectionRequired: selectionRequired,
+    sessionId: ctx.sessionId,
+    sessionBindingHash: ctx.sessionBindingHash,
   };
 }
 
@@ -347,11 +355,12 @@ export async function requireInstadmWorkspaceAccess(options?: {
   });
 
   if (!snapshot.allowed) {
+    // Global/platform killswitch and invalid configuration must NEVER be bypassed.
     const canBypassDisabledMode =
       Boolean(options?.allowInDisabledMode) &&
+      !snapshot.killswitchActive &&
       (snapshot.denialCode === "INSTADM_DISABLED" ||
         snapshot.denialCode === "SANDBOX_DISABLED" ||
-        snapshot.denialCode === "KILLSWITCH_ACTIVE" ||
         snapshot.denialCode === "LIVE_MODE_LOCKED") &&
       Boolean(snapshot.activeWorkspace) &&
       snapshot.emailConfirmed &&
@@ -388,5 +397,7 @@ export async function requireInstadmWorkspaceAccess(options?: {
     mode: snapshot.mode,
     permissions: snapshot.activeWorkspace.permissions,
     mfaState: snapshot.mfaState,
+    sessionId: snapshot.sessionId,
+    sessionBindingHash: snapshot.sessionBindingHash,
   };
 }
