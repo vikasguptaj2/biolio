@@ -5,6 +5,7 @@ import Link from "next/link";
 import { validatePasswordPolicy } from "@/lib/password-policy";
 import { PasswordField } from "@/components/auth/password-field";
 import { PasswordRequirements } from "@/components/auth/password-requirements";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
 import {
   CheckCircle2,
   AlertCircle,
@@ -28,6 +29,7 @@ export function ResetPasswordForm({
   mode: ResetPasswordMode;
   email?: string | null;
 }) {
+  const hydrated = useIsHydrated();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -224,7 +226,7 @@ export function ResetPasswordForm({
               </Link>
             </div>
           ) : (
-            <form onSubmit={handlePasswordUpdate} className="space-y-4">
+            <form method="post" onSubmit={handlePasswordUpdate} className="space-y-4">
               <div>
                 <PasswordField
                   id="reset-new-password"
@@ -253,7 +255,7 @@ export function ResetPasswordForm({
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={!hydrated || loading}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#f36b3f] py-3 px-5 text-sm font-bold text-white shadow-sm hover:bg-[#e25c30] disabled:opacity-50 transition-all cursor-pointer"
               >
                 {loading ? (

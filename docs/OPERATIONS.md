@@ -48,8 +48,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -
 # Local SQL verification fixtures & concurrent DB queue verification (loopback Docker Postgres only)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-sql-tests.ps1
 
-# Full clean release gate (Docker, clean supabase db reset, 4 SQL tests, prod audit, clean build + smoke, all 5 runtime suites)
+# Full release gate (non-destructive forward-only local migrations, exact supabase_db_biolio container + label validation, all discovered SQL fixtures + Phase 2/5 DB concurrency, prod audit, clean build + smoke, all 9 runtime suites)
 pnpm verify:full
+
+# Explicit clean-install disposable DB reset (ONLY when resetting an intentionally disposable local stack)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -Mode full -CleanInstallReset -AuthorizeDisposableLocalDb biolio-disposable-local
 ```
 
 ---

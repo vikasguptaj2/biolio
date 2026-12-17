@@ -3,10 +3,20 @@ import crypto from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   resolveWebhookConnection,
-  type ResolvedWebhookConnection,
 } from "./account-resolver";
-import { buildInboundDedupKey, buildSanitizedEventSummary } from "./event-identity";
-import { normalizeInstagramWebhookPayload } from "./normalizer";
+import {
+  buildDiagnosticIgnoredDedupKey,
+  buildInboundDedupKey,
+  buildSanitizedEventSummary,
+} from "./event-identity";
+import {
+  ingestMetaWebhookPayloadCore,
+  type LiveWebhookIngestionSummary,
+} from "./ingestion-core";
+import {
+  normalizeInstagramWebhookChunks,
+  normalizeInstagramWebhookPayload,
+} from "./normalizer";
 import type { WebhookIngestionFlagsSnapshot } from "./policy";
 import {
   persistInboundWebhookEvent,
@@ -16,8 +26,9 @@ import {
 import type {
   NormalizedWebhookEvent,
   WebhookEventKind,
-  WebhookIgnoreReason,
 } from "./types";
+
+export type { LiveWebhookIngestionSummary };
 
 type AdminDbClient = ReturnType<typeof createAdminClient>;
 
@@ -85,16 +96,6 @@ export async function loadWebhookIngressFlags(
   }
 }
 
-export interface LiveWebhookIngestionSummary {
-  ok: true;
-  correlationId: string;
-  object: string | null;
-  receivedEvents: number;
-  enqueued: number;
-  duplicates: number;
-  ignored: number;
-}
-
 export interface SandboxSimulationIngestionResult {
   inboundEventId: string;
   jobId: string | null;
@@ -117,42 +118,11 @@ function toStoredNormalizedEnvelope(event: NormalizedWebhookEvent): Record<strin
   };
 }
 
-function buildDiagnosticIgnoredDedupKey(params: {
-  providerMode: "live" | "sandbox";
-  connectionId: string | null;
-  reason: WebhookIgnoreReason;
-  externalAccountId: string | null;
-  externalEventId: string | null;
-  eventKind: WebhookEventKind;
-  summary: Record<string, unknown>;
-}): string {
-  const scope = `instagram:${params.providerMode}:${
-    params.connectionId || "unknown"
-  }:${params.eventKind}:ignored:${params.reason}`;
-  if (params.externalEventId) {
-    const clean = params.externalEventId.replace(/[\s\r\n]+/g, "_").slice(0, 140);
-    return `${scope}:id:${clean}`;
-  }
-  const digest = crypto
-    .createHash("sha256")
-    .update(
-      JSON.stringify({
-        extAcc: params.externalAccountId,
-        reason: params.reason,
-        summary: params.summary,
-      }),
-      "utf8"
-    )
-    .digest("hex")
-    .slice(0, 24);
-  return `${scope}:hash:${digest}`;
-}
-
 /**
  * Canonical Phase 5 Instagram webhook ingestion entrypoint for live verified Meta
  * requests (`POST /api/webhooks/instagram`). Enforces mode-isolated connection
- * lookup, atomic event + queue persistence, and transient-failure propagation so
- * Meta never receives a false HTTP 200 acknowledgement when persistence fails.
+ * lookup, atomic chunked event + queue persistence without truncating batches,
+ * and transient-failure propagation so Meta never receives false HTTP 200.
  */
 export async function ingestMetaWebhookPayload(
   params: {
@@ -163,213 +133,19 @@ export async function ingestMetaWebhookPayload(
   },
   adminDb: AdminDbClient = createAdminClient()
 ): Promise<LiveWebhookIngestionSummary> {
-  if (!params.signatureVerified) {
-    throw new WebhookPersistenceError(
-      "LIVE_SIGNATURE_REQUIRED",
-      "Cannot ingest live webhook event without verified signature.",
-      false
-    );
-  }
-
-  const correlationId = params.correlationId || newWebhookCorrelationId();
-  const normalized = normalizeInstagramWebhookPayload(params.body, {
-    maxAgeMs: params.maxAgeMs,
+  return ingestMetaWebhookPayloadCore(params, {
+    normalizeChunks: normalizeInstagramWebhookChunks,
+    resolveConnection: (lookup) => resolveWebhookConnection(lookup, adminDb),
+    buildInboundDedupKey,
+    buildDiagnosticIgnoredDedupKey,
+    buildSanitizedEventSummary,
+    persistEvent: (input) => persistInboundWebhookEvent(input, adminDb),
+    recordWebhookStatus: (opts) => recordChannelWebhookStatus(opts, adminDb),
+    createError: (code, message, retryable) =>
+      new WebhookPersistenceError(code, message, retryable),
+    logInfo: (event, data) => console.info(event, data),
+    logDiagWarn: (data) => console.warn("[instadm/webhooks] diagnostic ignore insert skipped", data),
   });
-
-  const resolvedCache = new Map<string, ResolvedWebhookConnection>();
-  const resolveCached = async (extAccId: string) => {
-    const cached = resolvedCache.get(extAccId);
-    if (cached) return cached;
-    const resolved = await resolveWebhookConnection(
-      { externalAccountId: extAccId, providerMode: "live" },
-      adminDb
-    );
-    resolvedCache.set(extAccId, resolved);
-    return resolved;
-  };
-
-  // Pre-resolve every distinct destination account before writing batch events so
-  // transient DB lookup failures abort fail-closed cleanly with retryable 503.
-  const distinctAccountIds = new Set<string>();
-  for (const event of normalized.events) {
-    if (event.externalAccountId) distinctAccountIds.add(event.externalAccountId);
-  }
-  for (const item of normalized.ignored) {
-    if (item.externalAccountId && item.eventKindHint) {
-      distinctAccountIds.add(item.externalAccountId);
-    }
-  }
-  for (const accountId of distinctAccountIds) {
-    await resolveCached(accountId);
-  }
-
-  let enqueued = 0;
-  let duplicates = 0;
-  let ignored = 0;
-
-  for (const event of normalized.events) {
-    const resolved = await resolveCached(event.externalAccountId);
-    const identity = buildInboundDedupKey({
-      providerMode: "live",
-      connectionId: resolved.connectionId,
-      event,
-    });
-    const summary = buildSanitizedEventSummary(event);
-
-    if (resolved.eligible) {
-      try {
-        const res = await persistInboundWebhookEvent(
-          {
-            workspaceId: resolved.workspaceId,
-            connectionId: resolved.connectionId,
-            channelType: "instagram",
-            providerMode: "live",
-            eventKind: event.kind,
-            externalAccountId: event.externalAccountId,
-            externalEventId: event.externalEventId,
-            dedupKey: identity.dedupKey,
-            payload: toStoredNormalizedEnvelope(event),
-            payloadSummary: summary,
-            signatureVerified: true,
-            eventOccurredAt: event.eventOccurredAt,
-            correlationId,
-            enqueueJob: true,
-          },
-          adminDb
-        );
-        if (res.duplicate) duplicates += 1;
-        else enqueued += 1;
-      } catch (err) {
-        if (
-          err instanceof WebhookPersistenceError &&
-          (err.code === "CONNECTION_INACTIVE" || err.code === "WORKSPACE_INACTIVE")
-        ) {
-          const ignoreReason =
-            err.code === "WORKSPACE_INACTIVE"
-              ? "workspace_inactive"
-              : "connection_inactive";
-          const res = await persistInboundWebhookEvent(
-            {
-              workspaceId: resolved.workspaceId,
-              connectionId: resolved.connectionId,
-              channelType: "instagram",
-              providerMode: "live",
-              eventKind: event.kind,
-              externalAccountId: event.externalAccountId,
-              externalEventId: event.externalEventId,
-              dedupKey: identity.dedupKey,
-              payload: {},
-              payloadSummary: { ...summary, ignoreReason },
-              signatureVerified: true,
-              eventOccurredAt: event.eventOccurredAt,
-              correlationId,
-              enqueueJob: false,
-              ignoreReason,
-            },
-            adminDb
-          );
-          if (res.duplicate) duplicates += 1;
-          else ignored += 1;
-          continue;
-        }
-        throw err;
-      }
-    } else {
-      const res = await persistInboundWebhookEvent(
-        {
-          workspaceId: resolved.workspaceId,
-          connectionId: resolved.connectionId,
-          channelType: "instagram",
-          providerMode: "live",
-          eventKind: event.kind,
-          externalAccountId: event.externalAccountId,
-          externalEventId: event.externalEventId,
-          dedupKey: identity.dedupKey,
-          payload: {},
-          payloadSummary: {
-            kind: event.kind,
-            ignoreReason: resolved.reason,
-          },
-          signatureVerified: true,
-          eventOccurredAt: event.eventOccurredAt,
-          correlationId,
-          enqueueJob: false,
-          ignoreReason: resolved.reason,
-        },
-        adminDb
-      );
-      if (res.duplicate) duplicates += 1;
-      else ignored += 1;
-    }
-  }
-
-  for (const item of normalized.ignored) {
-    ignored += 1;
-    if (!item.externalAccountId || !item.eventKindHint) continue;
-    const resolved = await resolveCached(item.externalAccountId);
-    if (!resolved.found) continue;
-
-    const dedupKey = buildDiagnosticIgnoredDedupKey({
-      providerMode: "live",
-      connectionId: resolved.connectionId,
-      reason: item.reason,
-      externalAccountId: item.externalAccountId,
-      externalEventId: item.externalEventId,
-      eventKind: item.eventKindHint,
-      summary: item.summary,
-    });
-
-    await persistInboundWebhookEvent(
-      {
-        workspaceId: resolved.workspaceId,
-        connectionId: resolved.connectionId,
-        channelType: "instagram",
-        providerMode: "live",
-        eventKind: item.eventKindHint,
-        externalAccountId: item.externalAccountId,
-        externalEventId: item.externalEventId,
-        dedupKey,
-        payload: {},
-        payloadSummary: { ...item.summary, ignoreReason: item.reason },
-        signatureVerified: true,
-        eventOccurredAt: null,
-        correlationId,
-        enqueueJob: false,
-        ignoreReason: item.reason,
-      },
-      adminDb
-    ).catch((diagErr) => {
-      console.warn("[instadm/webhooks] diagnostic ignore insert skipped", {
-        correlationId,
-        reason: item.reason,
-        code: diagErr instanceof Error ? diagErr.message : "unknown",
-      });
-    });
-  }
-
-  if (normalized.events.length === 0 && normalized.ignored.length > 0) {
-    await recordChannelWebhookStatus({ markEvent: true }, adminDb);
-  }
-
-  console.info("[instadm/webhooks] live batch processed", {
-    correlationId,
-    object: normalized.object,
-    rawEntryCount: normalized.rawEntryCount,
-    rawItemCount: normalized.rawItemCount,
-    enqueued,
-    duplicates,
-    ignored,
-  });
-
-  return {
-    ok: true,
-    correlationId,
-    object: normalized.object,
-    receivedEvents: normalized.events.length,
-    enqueued,
-    duplicates,
-    ignored,
-  };
 }
 
 /**
@@ -389,6 +165,13 @@ export async function ingestSandboxSimulatedWebhook(
 ): Promise<SandboxSimulationIngestionResult> {
   const correlationId = params.correlationId || newWebhookCorrelationId();
   const normalized = normalizeInstagramWebhookPayload(params.rawPayload);
+  if (normalized.batchTruncated) {
+    throw new WebhookPersistenceError(
+      "WEBHOOK_BATCH_TOO_LARGE",
+      "Simulated webhook payload exceeded single-request batch limits.",
+      false
+    );
+  }
 
   const resolved = await resolveWebhookConnection(
     {

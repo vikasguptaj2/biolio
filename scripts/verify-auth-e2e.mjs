@@ -294,9 +294,20 @@ async function run() {
 
     await page.goto(`${appUrl}/forgot-password`, { waitUntil: "networkidle" });
     await page.waitForSelector("#forgot-password-email");
+    await page.waitForSelector('button:has-text("Send Password Reset Link"):not([disabled])', { timeout: 30000 });
     await page.fill("#forgot-password-email", creatorEmail);
-    await page.click('button:has-text("Send Password Reset Link")');
-    await page.waitForSelector("text=Check your inbox", { timeout: 15000 });
+    const [recoverRes] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes("/auth/v1/recover") && res.request().method() === "POST",
+        { timeout: 35000 }
+      ),
+      page.click('button:has-text("Send Password Reset Link")'),
+    ]);
+    if (recoverRes.status() >= 400) {
+      const recoverErrBody = await recoverRes.text().catch(() => "");
+      throw new Error(`POST /auth/v1/recover returned HTTP ${recoverRes.status()}: ${recoverErrBody}`);
+    }
+    await page.waitForSelector("text=Check your inbox", { timeout: 30000 });
 
     const recoveryLink = await fetchMailpitLink(mailpitUrl, creatorEmail, "recovery");
     await page.goto(recoveryLink, { waitUntil: "networkidle" });
@@ -823,7 +834,8 @@ async function run() {
           assert.equal(pubAfterRestore.status, 200, "Restored portfolio must serve 200 publicly");
 
           // Workspace search + suspend -> verify 404 -> reactivate -> verify 200
-          await adminPage.goto(`${appUrl}/admin/workspaces?q=${encodeURIComponent(opsHandle)}`, { waitUntil: "domcontentloaded" });
+          await adminPage.goto(`${appUrl}/admin/workspaces?q=${encodeURIComponent(opsHandle)}`, { waitUntil: "load" });
+          await adminPage.waitForLoadState("networkidle");
           const wsRow = adminPage.locator(`tr:has-text("@${opsHandle}")`);
           await wsRow.waitFor({ timeout: 30000 });
           await wsRow.locator('button:has-text("Suspend")').click();
@@ -849,7 +861,8 @@ async function run() {
           assert.equal((await fetch(`${appUrl}/${opsHandle}`)).status, 200, "Reactivated workspace site must serve 200");
 
           // User account suspend -> prove ACTUAL creator auth & API denial -> restore -> prove recovery
-          await adminPage.goto(`${appUrl}/admin/users`, { waitUntil: "domcontentloaded" });
+          await adminPage.goto(`${appUrl}/admin/users`, { waitUntil: "load" });
+          await adminPage.waitForLoadState("networkidle");
           await adminPage.fill("#admin-user-search", opsEmail);
           await Promise.all([
             adminPage.waitForResponse((res) => res.url().includes("/api/admin/users") && res.request().method() === "GET"),

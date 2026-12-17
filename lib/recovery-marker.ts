@@ -33,9 +33,19 @@ export interface JwtAmrEntry {
   timestamp: number;
 }
 
-export function extractJwtAmrEntries(accessToken: string | undefined): JwtAmrEntry[] {
-  const payload = extractJwtPayload(accessToken);
-  const amr = payload?.amr;
+export interface VerifiedSessionClaimsResult {
+  valid: boolean;
+  sessionId: string | null;
+  sessionAmr: JwtAmrEntry[];
+  reason:
+    | "ok"
+    | "missing_claims"
+    | "subject_mismatch"
+    | "expired"
+    | "missing_session_id";
+}
+
+function parseJwtAmrList(amr: unknown): JwtAmrEntry[] {
   if (!Array.isArray(amr)) return [];
   const entries: JwtAmrEntry[] = [];
   for (const entry of amr) {
@@ -59,6 +69,69 @@ export function extractJwtAmrEntries(accessToken: string | undefined): JwtAmrEnt
     }
   }
   return entries;
+}
+
+export function extractVerifiedSessionFromClaims(
+  claims: Record<string, unknown> | null | undefined,
+  expectedUserId: string,
+  nowSec = Math.floor(Date.now() / 1000)
+): VerifiedSessionClaimsResult {
+  if (!claims || typeof claims !== "object" || Array.isArray(claims)) {
+    return {
+      valid: false,
+      sessionId: null,
+      sessionAmr: [],
+      reason: "missing_claims",
+    };
+  }
+
+  const sub =
+    typeof claims.sub === "string" && claims.sub.trim()
+      ? claims.sub.trim()
+      : null;
+  if (!sub || sub !== expectedUserId) {
+    return {
+      valid: false,
+      sessionId: null,
+      sessionAmr: [],
+      reason: "subject_mismatch",
+    };
+  }
+
+  const exp = claims.exp;
+  if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= nowSec) {
+    return {
+      valid: false,
+      sessionId: null,
+      sessionAmr: [],
+      reason: "expired",
+    };
+  }
+
+  const sessionId =
+    typeof claims.session_id === "string" && claims.session_id.trim()
+      ? claims.session_id.trim()
+      : null;
+  if (!sessionId) {
+    return {
+      valid: false,
+      sessionId: null,
+      sessionAmr: [],
+      reason: "missing_session_id",
+    };
+  }
+
+  return {
+    valid: true,
+    sessionId,
+    sessionAmr: parseJwtAmrList(claims.amr),
+    reason: "ok",
+  };
+}
+
+export function extractJwtAmrEntries(accessToken: string | undefined): JwtAmrEntry[] {
+  const payload = extractJwtPayload(accessToken);
+  return parseJwtAmrList(payload?.amr);
 }
 
 export function extractJwtAmrMethods(accessToken: string | undefined): string[] {

@@ -480,7 +480,14 @@ export function InstadmTeamClient({
                       </span>
                     </p>
                     <p className="text-[11px] text-[#6b606e]">
-                      Expires {new Date(inv.expiresAt).toLocaleString()}
+                      Expires{" "}
+                      {new Date(inv.expiresAt).toLocaleString("en-US", {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        timeZone: "UTC",
+                      }) + " UTC"}
                       {inv.invitedByName ? ` · Invited by ${inv.invitedByName}` : ""}
                     </p>
                   </div>

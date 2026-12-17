@@ -128,7 +128,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(
       { ok: false, code: jsonCheck.code, message: jsonCheck.message },
-      { status: 400, headers: { "Cache-Control": "no-store" } }
+      { status: jsonCheck.status, headers: { "Cache-Control": "no-store" } }
     );
   }
 
@@ -203,6 +203,21 @@ export async function POST(request: NextRequest) {
       code,
       retryable,
     });
+
+    if (code === "WEBHOOK_BATCH_TOO_LARGE") {
+      return NextResponse.json(
+        {
+          ok: false,
+          correlationId,
+          code,
+          message: "Webhook batch exceeds maximum supported entries or items.",
+        },
+        {
+          status: 413,
+          headers: { "Cache-Control": "no-store" },
+        }
+      );
+    }
 
     return NextResponse.json(
       {

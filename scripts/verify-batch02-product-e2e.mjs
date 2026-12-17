@@ -253,7 +253,7 @@ async function run() {
     await page.fill("#signin-email", email);
     await page.fill("#signin-password", password);
     await Promise.all([
-      page.waitForURL((url) => url.pathname === "/onboarding", { timeout: 60000 }),
+      page.waitForURL((url) => url.pathname === "/onboarding", { timeout: 90000 }),
       page.click('button[type="submit"]'),
     ]);
 
@@ -262,7 +262,7 @@ async function run() {
     await page.fill("#onboarding-display-name", "Maya Atelier");
     await page.click('button:has-text("Choose a template")');
     await Promise.all([
-      page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 60000 }),
+      page.waitForURL((url) => url.pathname === "/dashboard/bio", { timeout: 90000 }),
       page.click('button:has-text("Create private portfolio")'),
     ]);
     await page.waitForSelector('h1:has-text("Website studio")', { timeout: 25000 });

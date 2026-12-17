@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { reconcileStalledAccountDeletions } from "@/lib/server/account/reconcile";
 import { getServerEnv } from "@/lib/server/config/env";
+import { reconcileInterruptedMfaRecoveries } from "@/lib/server/instadm/mfa-reconcile";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 interface RazorpayPayment {
@@ -81,13 +82,24 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let mfaReconciliation;
+  try {
+    mfaReconciliation = await reconcileInterruptedMfaRecoveries(db);
+  } catch {
+    return NextResponse.json(
+      { error: { code: "MFA_RECONCILIATION_FAILED", message: "Interrupted MFA recoveries could not be reconciled." } },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
     return NextResponse.json({
       ok: true,
-      message: "Subscription expiry and account closure reconciliation were processed. Razorpay payment reconciliation was skipped because provider keys are not configured.",
+      message: "Subscription expiry, account closure, and MFA recovery reconciliation were processed. Razorpay payment reconciliation was skipped because provider keys are not configured.",
       payment_reconciliation: "not_configured",
       subscription_expiry: expiry.data,
       deletion_reconciliation: deletionReconciliation,
+      mfa_reconciliation: mfaReconciliation,
     }, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -189,6 +201,7 @@ export async function GET(request: NextRequest) {
     provider_errors: providerErrors,
     subscription_expiry: expiry.data,
     deletion_reconciliation: deletionReconciliation,
+    mfa_reconciliation: mfaReconciliation,
     timestamp: new Date().toISOString(),
   }, { headers: { "Cache-Control": "no-store" } });
 }

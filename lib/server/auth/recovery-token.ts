@@ -2,11 +2,13 @@ import "server-only";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
+import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
 import {
   RECOVERY_TTL_SECONDS,
   extractJwtAmrMethods,
   extractJwtSessionId,
   extractJwtSubject,
+  extractVerifiedSessionFromClaims,
   isVerifiedRecoveryCallbackGrant,
   recoveryReplayBucketKey,
   signRecoveryMarker,
@@ -79,20 +81,29 @@ export async function resolveVerifiedRecoverySession(
   adminDb: SupabaseClient<Database>,
   user: User
 ): Promise<VerifiedRecoveryResolution> {
-  const {
-    data: { session },
-    error: sessionError,
-  } = await supabase.auth.getSession();
-  if (sessionError) {
+  let claimsResult: Awaited<
+    ReturnType<SupabaseClient<Database>["auth"]["getClaims"]>
+  >;
+  try {
+    claimsResult = await supabase.auth.getClaims();
+  } catch {
     return { status: "unavailable" };
   }
 
-  const accessToken = session?.access_token;
-  const sub = extractJwtSubject(accessToken);
-  const sessionId = extractJwtSessionId(accessToken);
-  if (!sessionId || (sub && sub !== user.id)) {
+  if (claimsResult.error) {
+    return authTemporarilyUnavailable(claimsResult.error)
+      ? { status: "unavailable" }
+      : { status: "missing_or_invalid" };
+  }
+
+  const verifiedClaims = extractVerifiedSessionFromClaims(
+    claimsResult.data?.claims as Record<string, unknown> | undefined,
+    user.id
+  );
+  if (!verifiedClaims.valid || !verifiedClaims.sessionId) {
     return { status: "missing_or_invalid" };
   }
+  const sessionId = verifiedClaims.sessionId;
 
   const cookieStore = await cookies();
   const raw =

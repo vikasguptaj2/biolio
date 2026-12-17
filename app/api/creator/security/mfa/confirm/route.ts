@@ -9,6 +9,7 @@ import {
   verifySameOrigin,
 } from "@/lib/server/http/guard";
 import {
+  assertNoActiveMfaRecovery,
   consumeCreatorMfaReplayGuard,
   generateCreatorRecoveryCodes,
   insertCreatorSecurityAudit,
@@ -41,6 +42,7 @@ export async function POST(request: NextRequest) {
     }
 
     const adminDb = createAdminClient();
+    await assertNoActiveMfaRecovery(creator.user.id);
     const rateRes = await adminDb.rpc("consume_rate_limit", {
       p_bucket_key: `mfa_confirm:${creator.user.id}:${sha256Hex(ip)}`,
       p_window_seconds: 300,
@@ -104,6 +106,13 @@ export async function POST(request: NextRequest) {
       await adminDb.auth.admin.mfa
         .deleteFactor({ userId: creator.user.id, id: factorId })
         .catch(() => undefined);
+      if (activatedObj?.code === "MFA_RECOVERY_IN_PROGRESS") {
+        throw new RouteAccessError(
+          409,
+          "MFA_RECOVERY_IN_PROGRESS",
+          "Two-factor recovery is currently in progress. Wait a few seconds and retry."
+        );
+      }
       throw new RouteAccessError(
         503,
         "MFA_RECOVERY_STORE_FAILED",

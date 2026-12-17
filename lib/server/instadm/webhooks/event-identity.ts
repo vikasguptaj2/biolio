@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type {
   NormalizedWebhookEvent,
+  WebhookEventKind,
+  WebhookIgnoreReason,
   WebhookProviderMode,
 } from "./types";
 
@@ -35,6 +37,25 @@ function stableEventContentDigest(event: NormalizedWebhookEvent): string {
 }
 
 /**
+ * Generates a deterministic, collision-resistant dedup-key suffix from an external
+ * event identifier without lossy truncation:
+ * - Single-line identifiers <= 180 chars retain `id:<trimmed>` for backward compatibility
+ *   with existing persisted `instadm_inbound_events` rows.
+ * - Longer identifiers (> 180 chars) or values containing whitespace use
+ *   `idh:<safePrefix48>:<sha256(trimmed)>` so full identifier entropy is preserved.
+ */
+export function buildLosslessExternalIdKeySegment(rawExtId: string): string {
+  const trimmed = rawExtId.trim();
+  const hasWhitespace = /[\s\r\n]/.test(trimmed);
+  if (!hasWhitespace && trimmed.length <= 180) {
+    return `id:${trimmed}`;
+  }
+  const safePrefix = trimmed.replace(/[\s\r\n]+/g, "_").slice(0, 48);
+  const fullDigest = crypto.createHash("sha256").update(trimmed, "utf8").digest("hex");
+  return `idh:${safePrefix}:${fullDigest}`;
+}
+
+/**
  * Generates an immutable deduplication key scoped by channel, provider mode
  * (`live` vs `sandbox`), resolved connection ID, event kind, and stable external
  * event identifier (falling back cleanly to a canonical SHA-256 content hash
@@ -52,9 +73,8 @@ export function buildInboundDedupKey(params: {
 
   const rawExtId = params.event.externalEventId?.trim() || "";
   if (rawExtId) {
-    const normalizedId = rawExtId.replace(/[\s\r\n]+/g, "_").slice(0, 180);
     return {
-      dedupKey: `${scope}:id:${normalizedId}`,
+      dedupKey: `${scope}:${buildLosslessExternalIdKeySegment(rawExtId)}`,
       idSource: "external_id",
       contentHash,
     };
@@ -65,6 +85,41 @@ export function buildInboundDedupKey(params: {
     idSource: "content_hash",
     contentHash,
   };
+}
+
+/**
+ * Builds a collision-resistant deduplication key for ignored/diagnostic webhook
+ * records, reusing the exact same lossless external-ID key builder.
+ */
+export function buildDiagnosticIgnoredDedupKey(params: {
+  providerMode: WebhookProviderMode;
+  connectionId: string | null;
+  reason: WebhookIgnoreReason;
+  externalAccountId: string | null;
+  externalEventId: string | null;
+  eventKind: WebhookEventKind;
+  summary: Record<string, unknown>;
+}): string {
+  const scope = `instagram:${params.providerMode}:${
+    params.connectionId || "unknown"
+  }:${params.eventKind}:ignored:${params.reason}`;
+  const rawExtId = params.externalEventId?.trim() || "";
+  if (rawExtId) {
+    return `${scope}:${buildLosslessExternalIdKeySegment(rawExtId)}`;
+  }
+  const digest = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        extAcc: params.externalAccountId,
+        reason: params.reason,
+        summary: params.summary,
+      }),
+      "utf8"
+    )
+    .digest("hex")
+    .slice(0, 24);
+  return `${scope}:hash:${digest}`;
 }
 
 function sanitizeBriefText(value: string | null | undefined, maxLen = 80): string | null {

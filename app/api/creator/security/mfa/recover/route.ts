@@ -116,6 +116,40 @@ export async function POST(request: NextRequest) {
           }
           return { ok: true, matchedHash: parsed.matched_hash };
         },
+        async renewLease(input) {
+          const { data, error } = await adminDb.rpc("instadm_renew_mfa_recovery_lease", {
+            p_user_id: input.userId,
+            p_lease_id: input.leaseId,
+            p_ttl_seconds: input.ttlSeconds,
+          });
+          if (error) {
+            return { ok: false, code: "RENEW_FAILED" };
+          }
+          const parsed = data as Record<string, unknown> | null;
+          return {
+            ok: Boolean(parsed && parsed.ok === true),
+            code: parsed && typeof parsed.code === "string" ? parsed.code : null,
+          };
+        },
+        async markPendingFinalize(input) {
+          const { data, error } = await adminDb.rpc(
+            "instadm_mark_mfa_recovery_pending_finalize",
+            {
+              p_user_id: input.userId,
+              p_lease_id: input.leaseId,
+              p_code_hash: input.codeHash,
+              p_ttl_seconds: input.ttlSeconds,
+            }
+          );
+          if (error) {
+            return { ok: false, code: "MARK_PENDING_FAILED" };
+          }
+          const parsed = data as Record<string, unknown> | null;
+          return {
+            ok: Boolean(parsed && parsed.ok === true),
+            code: parsed && typeof parsed.code === "string" ? parsed.code : null,
+          };
+        },
         async abortRecovery(input) {
           await adminDb.rpc("instadm_abort_mfa_recovery", {
             p_user_id: input.userId,

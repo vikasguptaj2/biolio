@@ -1,6 +1,8 @@
 export const WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 export const WEBHOOK_MAX_ENTRIES = 50;
 export const WEBHOOK_MAX_ITEMS_PER_ENTRY = 200;
+export const WEBHOOK_MAX_TOTAL_ENTRIES = 1000;
+export const WEBHOOK_MAX_TOTAL_ITEMS = 2500;
 export const WEBHOOK_ID_MAX_LENGTH = 256;
 export const WEBHOOK_USERNAME_MAX_LENGTH = 64;
 export const WEBHOOK_TEXT_MAX_LENGTH = 2200;
@@ -115,6 +117,8 @@ export interface WebhookNormalizationResult {
 export interface WebhookNormalizationOptions {
   maxEntries?: number;
   maxItemsPerEntry?: number;
+  maxTotalEntries?: number;
+  maxTotalItems?: number;
   maxAgeMs?: number;
   nowMs?: number;
 }

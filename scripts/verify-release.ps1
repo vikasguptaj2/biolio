@@ -16,6 +16,10 @@ param(
 
   [switch]$CleanNext,
 
+  [switch]$CleanInstallReset,
+
+  [string]$AuthorizeDisposableLocalDb = "",
+
   [int]$DevPort = 3000,
 
   [int]$SmokePort = 3100
@@ -131,6 +135,28 @@ function Test-MailpitReady([string]$preferredUrl) {
   return $null
 }
 
+function Assert-ExternalHostsReachable([string[]]$hosts, [string]$reason) {
+  $unreachable = @()
+  foreach ($h in $hosts) {
+    $ok = $false
+    $tcp = [System.Net.Sockets.TcpClient]::new()
+    try {
+      $addrs = [System.Net.Dns]::GetHostAddresses($h)
+      if ($addrs -and $addrs.Count -gt 0) {
+        $ok = $tcp.ConnectAsync($h, 443).Wait(3000) -and $tcp.Connected
+      }
+    } catch {
+      $ok = $false
+    } finally {
+      $tcp.Dispose()
+    }
+    if (-not $ok) { $unreachable += $h }
+  }
+  if ($unreachable.Count -gt 0) {
+    throw "OFFLINE_PREFLIGHT: Cannot reach $($unreachable -join ', ') on port 443 ($reason). Restore internet/DNS before running, or run offline local suites via -Mode focused -Suites data_api,auth_e2e,instadm_phase3_e2e,instadm_phase4_e2e,instadm_phase5_db,instadm_phase5_e2e."
+  }
+}
+
 $allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e")
 $suiteScriptMap = @{
   data_api = "scripts\verify-data-api.mjs"
@@ -161,8 +187,19 @@ if ($StaticOnly) {
   } elseif ($expandedSuites -contains "all") {
     $selectedSuites = $allSuites
   } else {
-    $selectedSuites = @($expandedSuites | Where-Object { $suiteScriptMap.ContainsKey($_) } | Select-Object -Unique)
+    $invalidSuites = @($expandedSuites | Where-Object { -not $suiteScriptMap.ContainsKey($_) })
+    if ($invalidSuites.Count -gt 0) {
+      throw "INVALID_SUITES: Unknown suite(s): $($invalidSuites -join ', '). Valid suites: $($allSuites -join ', ')"
+    }
+    $selectedSuites = @($expandedSuites | Select-Object -Unique)
   }
+}
+
+if ($Mode -eq "full" -and ($SkipStatic -or $StaticOnly -or $ChangedOnly)) {
+  throw "INVALID_FLAGS: -Mode full must execute all mandatory checks; -SkipStatic, -StaticOnly, and -ChangedOnly are forbidden."
+}
+if ($CleanInstallReset -and $AuthorizeDisposableLocalDb -ne "biolio-disposable-local") {
+  throw "SAFETY_ABORT: -CleanInstallReset requires explicit -AuthorizeDisposableLocalDb 'biolio-disposable-local'."
 }
 
 $needsDatabase = (-not $StaticOnly) -and (($Mode -eq "full") -or ($selectedSuites.Count -gt 0))
@@ -176,6 +213,14 @@ if ($needsDatabase) {
   if ($preStatusEnvRes.ExitCode -ne 0 -and $Mode -ne "full") {
     throw "Local Supabase must be running for $Mode verification. Run 'npx supabase start' first (or pass -StaticOnly)."
   }
+}
+
+$cloudinarySuites = @("bio_media_e2e", "media_concurrency", "batch02_product_e2e")
+$needsCloudinary = (-not $StaticOnly) -and (@($selectedSuites | Where-Object { $_ -in $cloudinarySuites }).Count -gt 0)
+if ($Mode -eq "full") {
+  Assert-ExternalHostsReachable @("registry.npmjs.org", "fonts.googleapis.com", "api.cloudinary.com") "required for pnpm audit, next/font/google production build, and Cloudinary E2E suites"
+} elseif ($needsCloudinary) {
+  Assert-ExternalHostsReachable @("api.cloudinary.com") "required for selected Cloudinary media suite(s): $($selectedSuites -join ', ')"
 }
 
 $changedFiles = @()
@@ -245,8 +290,12 @@ if ($runStatic) {
   if ($Mode -eq "full") {
     $auditRes = Invoke-Cmd "pnpm audit --prod --audit-level high" -Stream
     $auditOk = ($auditRes.ExitCode -eq 0)
-    $staticLines += "audit exit=$($auditRes.ExitCode) duration=$($auditRes.DurationSec)s"
+    $staticLines += "audit_high exit=$($auditRes.ExitCode) duration=$($auditRes.DurationSec)s"
     $staticLines += ($auditRes.Lines -join "`n")
+
+    $auditModRes = Invoke-Cmd "pnpm audit --prod --json"
+    $staticLines += "audit_prod_json_exit=$($auditModRes.ExitCode)"
+    $staticLines += ($auditModRes.Lines -join "`n")
   }
 } else {
   $staticLines += "Static checks skipped ($Mode mode)."
@@ -254,10 +303,10 @@ if ($runStatic) {
 
 Add-Section "1. CODE QUALITY, TYPECHECK & UNIT TESTS" $staticLines
 
-# 2. LOCAL SUPABASE ENVIRONMENT (REUSED IN FOCUSED MODE, CLEAN RESET + 4 SQL SUITES IN FULL MODE)
+# 2. LOCAL SUPABASE ENVIRONMENT (NON-DESTRUCTIVE BY DEFAULT; RESET ONLY ON EXPLICIT AUTHORIZED CLEAN INSTALL)
 $dbLines = @()
 $allSqlPassed = $true
-$resetOk = $true
+$dbPrepOk = $true
 $dbContainer = $null
 $localEnv = @{}
 $localSupaUrl = "http://127.0.0.1:54321"
@@ -265,21 +314,45 @@ $localMailpit = "http://127.0.0.1:54324"
 
 if ($needsDatabase) {
   Write-Host "[Database] Preparing isolated local Supabase instance..." -ForegroundColor Cyan
+  $configTomlPath = Join-Path $webRoot "supabase\config.toml"
+  if (-not (Test-Path $configTomlPath)) {
+    throw "SAFETY_ABORT: Missing supabase/config.toml at $configTomlPath."
+  }
+  $configRaw = Get-Content -LiteralPath $configTomlPath -Raw
+  $expectedProjectId = if ($configRaw -match '(?m)^\s*project_id\s*=\s*"([^"]+)"') { $Matches[1].Trim() } else { "" }
+  if ($expectedProjectId -ne "biolio") {
+    throw "SAFETY_ABORT: Expected project_id = 'biolio' in supabase/config.toml, found '$expectedProjectId'."
+  }
+  $expectedDbContainer = "supabase_db_$expectedProjectId"
+
   $statusEnvRes = $preStatusEnvRes
   if ($statusEnvRes.ExitCode -ne 0) {
     $startRes = Invoke-Cmd "npx --yes supabase start"
     $dbLines += "supabase_start exit=$($startRes.ExitCode)"
     if ($startRes.ExitCode -ne 0) {
       $dbLines += ($startRes.Lines -join "`n")
-      $null = Invoke-Cmd "npx --yes supabase stop"
+      $null = Invoke-Cmd "npx --yes supabase stop --project-id $expectedProjectId"
       $startRes = Invoke-Cmd "npx --yes supabase start"
       $dbLines += "supabase_start_retry exit=$($startRes.ExitCode)"
     }
     $statusEnvRes = Invoke-Cmd "npx --yes supabase status -o env"
   }
 
-  $dbContainer = ((Invoke-Cmd "docker ps --filter ""name=supabase_db_"" --format ""{{.Names}}""").Lines | Select-Object -First 1)
-  $dbLines += "db_container=$dbContainer"
+  $matchingContainers = @(& docker ps --filter "label=com.supabase.cli.project=$expectedProjectId" --format "{{.Names}}" 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if ($matchingContainers -notcontains $expectedDbContainer) {
+    throw "SAFETY_ABORT: Exact local Supabase DB container '$expectedDbContainer' (project label '$expectedProjectId') is not running."
+  }
+  $dbContainer = $expectedDbContainer
+  $labelsRaw = (& docker inspect --format "{{json .Config.Labels}}" $dbContainer 2>$null | Out-String).Trim()
+  if (-not $labelsRaw) {
+    throw "SAFETY_ABORT: Could not inspect Docker labels for '$dbContainer'."
+  }
+  $labelsObj = $labelsRaw | ConvertFrom-Json
+  $containerLabel = $labelsObj."com.supabase.cli.project"
+  if ($containerLabel -ne $expectedProjectId) {
+    throw "SAFETY_ABORT: Container '$dbContainer' label '$containerLabel' does not match project_id '$expectedProjectId'."
+  }
+  $dbLines += "db_container=$dbContainer (project_label=$containerLabel)"
 
   # Fail-closed guard: parse `supabase status -o env` and ensure every URL/DB target is strictly local loopback.
   $tempLinkedRefPath = Join-Path $webRoot "supabase\.temp\project-ref"
@@ -318,46 +391,97 @@ if ($needsDatabase) {
 
   if ($Mode -eq "full") {
     $allSqlPassed = $false
-    $resetRes = Invoke-Cmd "npx --yes supabase db reset" -Stream
-    $dbLines += "supabase_db_reset exit=$($resetRes.ExitCode)"
-    if ($resetRes.ExitCode -ne 0) {
-      Write-Host "    [Database] First supabase db reset exited $($resetRes.ExitCode); waiting 3s and retrying once..." -ForegroundColor Yellow
-      $dbLines += ($resetRes.Lines -join "`n")
-      Start-Sleep -Seconds 3
+    if ($CleanInstallReset -and $AuthorizeDisposableLocalDb -eq "biolio-disposable-local") {
+      Write-Host "    [Database] Authorized clean-install local reset running (biolio-disposable-local)..." -ForegroundColor Yellow
       $resetRes = Invoke-Cmd "npx --yes supabase db reset" -Stream
-      $dbLines += "supabase_db_reset_retry exit=$($resetRes.ExitCode)"
-    }
-    $resetOk = ($resetRes.ExitCode -eq 0)
-    if (-not $resetOk) {
-      $dbLines += ($resetRes.Lines -join "`n")
+      $dbLines += "supabase_db_reset exit=$($resetRes.ExitCode)"
+      $dbPrepOk = ($resetRes.ExitCode -eq 0)
+      if (-not $dbPrepOk) {
+        $dbLines += ($resetRes.Lines -join "`n")
+      }
+    } else {
+      Write-Host "    [Database] Applying forward-only local migrations (no destructive reset)..." -ForegroundColor Cyan
+      $migUpRes = Invoke-Cmd "npx --yes supabase migration up --local" -Stream
+      $dbLines += "supabase_migration_up_local exit=$($migUpRes.ExitCode)"
+      $dbPrepOk = ($migUpRes.ExitCode -eq 0)
+      if (-not $dbPrepOk) {
+        $dbLines += ($migUpRes.Lines -join "`n")
+      }
     }
 
-    $dbContainer = ((Invoke-Cmd "docker ps --filter ""name=supabase_db_"" --format ""{{.Names}}""").Lines | Select-Object -First 1)
-    if ($dbContainer -and $resetOk) {
-      $sqlFiles = @(
+    if ($dbContainer -and $dbPrepOk) {
+      $requiredSqlFiles = @(
         "supabase/tests/phase01_reconcile_checks.sql",
         "supabase/tests/phase02_auth_lifecycle.sql",
         "supabase/tests/phase4_rls_isolation.sql",
         "supabase/tests/portfolio_publication.sql",
-        "supabase/tests/instadm_phase2_rls_and_queues.sql"
+        "supabase/tests/instadm_phase2_rls_and_queues.sql",
+        "supabase/tests/instadm_phase3_workspaces_invites_mfa.sql",
+        "supabase/tests/instadm_phase4_accounts.sql",
+        "supabase/tests/instadm_phase5_webhooks_and_queues.sql",
+        "supabase/tests/instadm_phase5_1_remediation.sql"
       )
-      $sqlPassCount = 0
-      foreach ($sqlFile in $sqlFiles) {
-        $rawSql = Get-Content -LiteralPath (Join-Path $webRoot $sqlFile) -Raw
-        $res = $rawSql | & docker exec -i $dbContainer psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 2>&1
-        $code = $LASTEXITCODE
-        $dbLines += "SQL [$sqlFile] exit=$code"
-        $dbLines += ($res | ForEach-Object { $_.ToString() }) -join "`n"
-        if ($code -eq 0) { $sqlPassCount++ }
+      $sqlFiles = @(
+        Get-ChildItem -LiteralPath (Join-Path $webRoot "supabase\tests") -Filter "*.sql" -File |
+          ForEach-Object { "supabase/tests/$($_.Name)" } |
+          Sort-Object {
+            $name = Split-Path $_ -Leaf
+            if ($name -match '^phase0?(\d+)') { "0_" + $Matches[1].PadLeft(4, '0') + "_" + $name }
+            elseif ($name -match '^portfolio') { "1_0000_" + $name }
+            elseif ($name -match '^instadm_phase(\d+(?:_\d+)?)') { "2_" + $Matches[1] + "_" + $name }
+            else { "9_" + $name }
+          }
+      )
+      $missingRequired = @($requiredSqlFiles | Where-Object { $sqlFiles -notcontains $_ })
+      if ($sqlFiles.Count -lt 9 -or $missingRequired.Count -gt 0) {
+        $dbLines += "SQL discovery safety failure: count=$($sqlFiles.Count), missing=$($missingRequired -join ', ')"
+        $allSqlPassed = $false
+      } else {
+        $sqlPassCount = 0
+        foreach ($sqlFile in $sqlFiles) {
+          $rawSql = Get-Content -LiteralPath (Join-Path $webRoot $sqlFile) -Raw
+          $res = $rawSql | & docker exec -i $dbContainer psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 2>&1
+          $code = $LASTEXITCODE
+          $dbLines += "SQL [$sqlFile] exit=$code"
+          $dbLines += ($res | ForEach-Object { $_.ToString() }) -join "`n"
+          if ($code -eq 0) { $sqlPassCount++ }
+        }
+        $p2Anon = if ($localEnv["ANON_KEY"]) { $localEnv["ANON_KEY"] } elseif ($localEnv["PUBLISHABLE_KEY"]) { $localEnv["PUBLISHABLE_KEY"] } else { "" }
+        $p2Service = if ($localEnv["SERVICE_ROLE_KEY"]) { $localEnv["SERVICE_ROLE_KEY"] } elseif ($localEnv["SECRET_KEY"]) { $localEnv["SECRET_KEY"] } else { "" }
+        $p2Overrides = @{
+          NEXT_PUBLIC_SUPABASE_URL = $localSupaUrl
+          NEXT_PUBLIC_SUPABASE_ANON_KEY = $p2Anon
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = $p2Anon
+          SUPABASE_SERVICE_ROLE_KEY = $p2Service
+          SUPABASE_DB_URL = ""
+          DATABASE_URL = ""
+          SUPABASE_PROJECT_ID = ""
+          SUPABASE_PROJECT_REF = ""
+          SUPABASE_ACCESS_TOKEN = ""
+        }
+        $p2Saved = @{}
+        foreach ($pk in $p2Overrides.Keys) {
+          $p2Saved[$pk] = [Environment]::GetEnvironmentVariable($pk, "Process")
+          [Environment]::SetEnvironmentVariable($pk, $p2Overrides[$pk], "Process")
+        }
+        try {
+          $p2DbRes = Invoke-Cmd "node scripts/verify-instadm-phase2-db.mjs" -Stream
+        } finally {
+          foreach ($pk in $p2Overrides.Keys) {
+            [Environment]::SetEnvironmentVariable($pk, $p2Saved[$pk], "Process")
+          }
+        }
+        $dbLines += "DB_CONCURRENCY [verify-instadm-phase2-db.mjs] exit=$($p2DbRes.ExitCode)"
+        $dbLines += ($p2DbRes.Lines -join "`n")
+        $allSqlPassed = ($sqlPassCount -eq $sqlFiles.Count) -and ($p2DbRes.ExitCode -eq 0)
       }
-      $allSqlPassed = ($sqlPassCount -eq $sqlFiles.Count)
     }
   } else {
     $migUpRes = Invoke-Cmd "npx --yes supabase migration up --local"
     $dbLines += "supabase_migration_up_local exit=$($migUpRes.ExitCode)"
     if ($migUpRes.ExitCode -ne 0) {
       $dbLines += ($migUpRes.Lines -join "`n")
-      $resetOk = $false
+      $dbPrepOk = $false
     }
     $dbLines += "Reusing existing local Supabase database (no reset in $Mode mode)."
   }
@@ -378,7 +502,7 @@ $localMailpit = if ($localEnv["MAILPIT_URL"]) { $localEnv["MAILPIT_URL"] } elsei
 
 $foundMp = Test-MailpitReady $localMailpit
 if (-not $foundMp) {
-  $mpContainers = (Invoke-Cmd "docker ps -a --filter ""name=supabase"" --format ""{{.Names}} | {{.Status}}""").Lines
+  $mpContainers = (Invoke-Cmd "docker ps -a --filter ""name=biolio"" --format ""{{.Names}} | {{.Status}}""").Lines
   foreach ($cLine in $mpContainers) {
     if ($cLine -match '^([^\s|]*(?:mailpit|inbucket|smtp)[^\s|]*)') {
       $null = Invoke-Cmd "docker restart $($Matches[1])"
@@ -410,10 +534,11 @@ if (-not $hasLocalPw -and -not $hasTempPw) {
   }
 }
 
+$isFreshDbReset = ($Mode -eq "full") -and $CleanInstallReset -and ($AuthorizeDisposableLocalDb -eq "biolio-disposable-local")
 $existingE2eAdmin = ""
-if ($Mode -ne "full" -and $dbContainer) {
+if (-not $isFreshDbReset -and $dbContainer) {
   $lookupSql = "SELECT lower(u.email) FROM auth.users u JOIN public.admin_user_roles r ON r.user_id = u.id WHERE r.is_active = true AND r.revoked_at IS NULL AND u.email LIKE 'e2e-admin-%@biolio.invalid' LIMIT 1;"
-  $existingE2eAdmin = ($lookupSql | & docker exec -i $dbContainer psql -U postgres -d postgres -t -A 2>$null | Select-Object -First 1)
+  $existingE2eAdmin = ($lookupSql | & docker exec -i $dbContainer psql -X -U postgres -d postgres -t -A 2>$null | Select-Object -First 1)
   if ($existingE2eAdmin) { $existingE2eAdmin = $existingE2eAdmin.Trim() }
 }
 
@@ -537,7 +662,7 @@ try {
   if ($Mode -eq "full") {
     $buildOk = $false
     $smokeOk = $false
-    if ($dbContainer -and $resetOk) {
+    if ($dbContainer -and $dbPrepOk) {
       Write-Host "[Build & Smoke] Running clean production build and port $SmokePort smoke checks..." -ForegroundColor Cyan
       if (Test-Path $dotNextDir) {
         Remove-Item -Recurse -Force $dotNextDir -ErrorAction SilentlyContinue
@@ -553,6 +678,11 @@ try {
       Add-Section "3. PRODUCTION BUILD" (@("pnpm build exit=$($buildRes.ExitCode) duration=$($buildRes.DurationSec)s") + ($buildRes.Lines | Select-Object -Last 30))
 
       if ($buildOk) {
+        $existingSmokePort = Get-NetTCPConnection -LocalPort $SmokePort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($existingSmokePort) {
+          Stop-Process -Id $existingSmokePort.OwningProcess -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+        }
         $prodOut = Join-Path $logDir "next-start.out.log"
         $prodErr = Join-Path $logDir "next-start.err.log"
         $prodProc = Start-Process -FilePath "node" `
@@ -573,18 +703,37 @@ try {
         }
         $smokeLines += "prod_server_ready: $prodReady"
         if ($prodReady) {
-          $prodClient = [System.Net.Http.HttpClient]::new()
+          $smokeHandler = [System.Net.Http.HttpClientHandler]::new()
+          $smokeHandler.UseProxy = $false
+          $prodClient = [System.Net.Http.HttpClient]::new($smokeHandler)
+          $prodClient.Timeout = [TimeSpan]::FromSeconds(30)
           $allSmokeOk = $true
-          foreach ($route in @("/", "/bio", "/templates", "/pricing", "/faq", "/privacy", "/terms", "/contact", "/signin", "/signup", "/admin/login", "/robots.txt", "/sitemap.xml", "/api/health", "/api/ready")) {
-            $resp = $prodClient.GetAsync("http://127.0.0.1:$SmokePort$route").GetAwaiter().GetResult()
-            $sc = [int]$resp.StatusCode
-            $bodyStr = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-            if ($sc -ge 400) { $allSmokeOk = $false }
-            if ($route -eq "/api/ready" -and $bodyStr -notmatch '"isLocalTarget":true') { $allSmokeOk = $false }
-            $smokeLines += "GET $route -> $sc"
-            $resp.Dispose()
+          try {
+            foreach ($route in @("/", "/bio", "/templates", "/pricing", "/faq", "/privacy", "/terms", "/contact", "/signin", "/signup", "/admin/login", "/robots.txt", "/sitemap.xml", "/api/health", "/api/ready")) {
+              $routeSw = [System.Diagnostics.Stopwatch]::StartNew()
+              try {
+                $resp = $prodClient.GetAsync("http://127.0.0.1:$SmokePort$route").GetAwaiter().GetResult()
+                try {
+                  $sc = [int]$resp.StatusCode
+                  $bodyStr = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                  if ($sc -ge 400) { $allSmokeOk = $false }
+                  if ($route -eq "/api/ready" -and $bodyStr -notmatch '"isLocalTarget":true') { $allSmokeOk = $false }
+                  $smokeLines += "GET $route -> $sc ($([Math]::Round($routeSw.Elapsed.TotalSeconds, 2))s)"
+                } finally {
+                  $resp.Dispose()
+                }
+              } catch {
+                $allSmokeOk = $false
+                $errDetail = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+                $smokeLines += "GET $route -> ERROR after $([Math]::Round($routeSw.Elapsed.TotalSeconds, 2))s: $errDetail"
+              } finally {
+                $routeSw.Stop()
+              }
+            }
+          } finally {
+            $prodClient.Dispose()
+            $smokeHandler.Dispose()
           }
-          $prodClient.Dispose()
           $smokeOk = $allSmokeOk
           if (-not $smokeOk -and (Test-Path $prodErr)) {
             $smokeLines += "prod_stderr_tail:"
@@ -600,132 +749,188 @@ try {
     Add-Section "4. PRODUCTION SMOKE CHECKS" $smokeLines
   }
 
-  # 5. SINGLE NEXT DEV SERVER & SEQUENTIAL E2E SUITES
-  if (-not $StaticOnly -and $selectedSuites.Count -gt 0 -and $dbContainer -and $resetOk) {
-    Write-Host "[Runtime] Starting single Next dev server on port $DevPort and running suites: $($selectedSuites -join ', ')..." -ForegroundColor Cyan
-    $existingPort = Get-NetTCPConnection -LocalPort $DevPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($existingPort) {
-      Stop-Process -Id $existingPort.OwningProcess -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Seconds 1
-    }
+  # 5. ISOLATED PER-SUITE NEXT DEV SERVER & SEQUENTIAL E2E SUITES
+  if (-not $StaticOnly -and $selectedSuites.Count -gt 0 -and $dbContainer -and $dbPrepOk) {
+    Write-Host "[Runtime] Running suites on port $DevPort with clean per-suite Next dev servers: $($selectedSuites -join ', ')..." -ForegroundColor Cyan
 
-    $cachedMode = if (Test-Path $dotNextModeFile) { (Get-Content -LiteralPath $dotNextModeFile -Raw).Trim() } else { "" }
-    $shouldCleanDotNext = $CleanNext -or ($Mode -eq "full") -or ((Test-Path $dotNextDir) -and $cachedMode -ne "development")
-    if ($shouldCleanDotNext -and (Test-Path $dotNextDir)) {
-      Remove-Item -Recurse -Force $dotNextDir -ErrorAction SilentlyContinue
-    }
-    [Environment]::SetEnvironmentVariable("NODE_ENV", "development", "Process")
-    [Environment]::SetEnvironmentVariable("INSTAGRAM_SANDBOX", "true", "Process")
-    [Environment]::SetEnvironmentVariable("INSTADM_MODE", "sandbox", "Process")
+    $shouldCleanDotNext = $true
+
     $devOut = Join-Path $logDir "next-dev.out.log"
     $devErr = Join-Path $logDir "next-dev.err.log"
-    $devProc = Start-Process -FilePath "node" `
-      -ArgumentList @("node_modules\next\dist\bin\next", "dev", "-p", "$DevPort") `
-      -WorkingDirectory $webRoot `
-      -RedirectStandardOutput $devOut `
-      -RedirectStandardError $devErr `
-      -PassThru -WindowStyle Hidden
+    [System.IO.File]::WriteAllText($devOut, "", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($devErr, "", [System.Text.UTF8Encoding]::new($false))
 
-    $ready = $false
-    for ($i = 0; $i -lt 45; $i++) {
-      Start-Sleep -Seconds 1
-      if ($devProc.HasExited) { break }
-      try {
-        $probe = Invoke-WebRequest -UseBasicParsing -Uri "$appOrigin/api/ready" -TimeoutSec 5
-        if ([int]$probe.StatusCode -eq 200) { $ready = $true; break }
-      } catch {}
-    }
-    if ($ready -and (Test-Path $dotNextDir)) {
-      [System.IO.File]::WriteAllText($dotNextModeFile, "development", [System.Text.UTF8Encoding]::new($false))
-    }
-    $authHealthStatus = "unknown"
+    $savedNodeOptions = [Environment]::GetEnvironmentVariable("NODE_OPTIONS", "Process")
+    $savedNextTelemetry = [Environment]::GetEnvironmentVariable("NEXT_TELEMETRY_DISABLED", "Process")
+    $savedTurbopackFsCache = [Environment]::GetEnvironmentVariable("NEXT_TURBOPACK_DEV_FS_CACHE", "Process")
     try {
-      $ahResp = Invoke-WebRequest -UseBasicParsing -Uri "$localSupaUrl/auth/v1/health" -TimeoutSec 5
-      $authHealthStatus = "$($ahResp.StatusCode)"
-    } catch {
-      $authHealthStatus = "error:$($_.Exception.Message)"
-    }
-    $e2eLines += "local_next_dev_ready: $ready (next_cache_cleaned=$shouldCleanDotNext)"
-    $e2eLines += "mailpit_url=$localMailpit auth_health=$authHealthStatus"
-
-    if ($ready) {
-      $warmPaths = [System.Collections.Generic.List[string]]::new()
-      $warmPaths.Add("/api/ready")
-      if ($selectedSuites -contains "auth_e2e") {
-        foreach ($p in @(
-          "/signin", "/signup", "/forgot-password", "/auth/reset-password",
-          "/onboarding", "/dashboard", "/dashboard/settings",
-          "/admin/login", "/admin", "/admin/moderation", "/admin/workspaces",
-          "/admin/users", "/admin/flags", "/admin/settings", "/admin/health",
-          "/admin/audit", "/admin/billing", "/admin/coupons"
-        )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
-      }
-      if ($selectedSuites -contains "instadm_phase3_e2e") {
-        foreach ($p in @(
-          "/signin", "/signup", "/onboarding", "/dashboard", "/dashboard/bio",
-          "/dashboard/settings", "/dashboard/automation", "/dashboard/automation/workspaces",
-          "/dashboard/automation/team", "/auth/mfa", "/admin/login", "/admin/workspaces"
-        )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
-      }
-      if ($selectedSuites -contains "instadm_phase5_e2e") {
-        foreach ($p in @(
-          "/signin", "/dashboard", "/dashboard/automation/accounts",
-          "/admin/login", "/api/webhooks/instagram"
-        )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
-      }
-      if ($selectedSuites -contains "bio_media_e2e") {
-        foreach ($p in @("/signin", "/onboarding", "/dashboard/bio", "/dashboard/media")) {
-          if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) }
-        }
-      }
-      if ($selectedSuites -contains "batch02_product_e2e") {
-        foreach ($p in @(
-          "/signin", "/onboarding", "/dashboard/bio", "/dashboard/content",
-          "/dashboard/media", "/dashboard/inquiries", "/dashboard/analytics",
-          "/templates", "/templates/sunday-studio", "/privacy", "/terms", "/contact", "/bio", "/pricing",
-          "/warm0route", "/warm0route/work/warm", "/warm0route/blog/warm"
-        )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
-      }
-      if ($selectedSuites -contains "media_concurrency") {
-        foreach ($p in @("/api/jobs/purge")) {
-          if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) }
-        }
+      [Environment]::SetEnvironmentVariable("NODE_ENV", "development", "Process")
+      [Environment]::SetEnvironmentVariable("INSTAGRAM_SANDBOX", "true", "Process")
+      [Environment]::SetEnvironmentVariable("INSTADM_MODE", "sandbox", "Process")
+      [Environment]::SetEnvironmentVariable("NEXT_TELEMETRY_DISABLED", "1", "Process")
+      [Environment]::SetEnvironmentVariable("NEXT_TURBOPACK_DEV_FS_CACHE", "false", "Process")
+      if ([string]::IsNullOrWhiteSpace($savedNodeOptions)) {
+        [Environment]::SetEnvironmentVariable("NODE_OPTIONS", "--max-old-space-size=3072", "Process")
+      } elseif ($savedNodeOptions -notmatch '--max-old-space-size=') {
+        [Environment]::SetEnvironmentVariable("NODE_OPTIONS", "$savedNodeOptions --max-old-space-size=3072", "Process")
       }
 
-      $warmClient = [System.Net.Http.HttpClient]::new()
-      $warmClient.Timeout = [TimeSpan]::FromSeconds(90)
-      foreach ($warmPath in $warmPaths) {
-        try {
-          $wResp = $warmClient.GetAsync("$appOrigin$warmPath").GetAwaiter().GetResult()
-          $wResp.Dispose()
-        } catch {}
+      $authHealthStatus = "unknown"
+      try {
+        $ahResp = Invoke-WebRequest -UseBasicParsing -Uri "$localSupaUrl/auth/v1/health" -TimeoutSec 5
+        $authHealthStatus = "$($ahResp.StatusCode)"
+      } catch {
+        $authHealthStatus = "error:$($_.Exception.Message)"
       }
-      if (($selectedSuites -contains "auth_e2e") -or ($selectedSuites -contains "bio_media_e2e") -or ($selectedSuites -contains "batch02_product_e2e")) {
-        try {
-          $hcContent = [System.Net.Http.StringContent]::new('{"handle":"signin"}', [System.Text.Encoding]::UTF8, "application/json")
-          $hcResp = $warmClient.PostAsync("$appOrigin/api/bio/handle/check", $hcContent).GetAwaiter().GetResult()
-          $hcResp.Dispose()
-          $hcContent.Dispose()
-        } catch {}
-      }
-      $warmClient.Dispose()
+      $e2eLines += "local_next_dev_mode: per_suite_clean (next_cache_cleaned=$shouldCleanDotNext)"
+      $e2eLines += "mailpit_url=$localMailpit auth_health=$authHealthStatus"
 
       foreach ($suiteName in $selectedSuites) {
-        $scriptPath = $suiteScriptMap[$suiteName]
-        Write-Host "  -> Running $suiteName ($scriptPath)..." -ForegroundColor Cyan
-        $res = Invoke-Cmd "node $scriptPath" -Stream
-        $suiteResults[$suiteName] = ($res.ExitCode -eq 0)
-        $e2eLines += "[$suiteName] exit=$($res.ExitCode) duration=$($res.DurationSec)s"
-        $e2eLines += ($res.Lines -join "`n")
-        if ($res.ExitCode -ne 0) {
-          Write-Host "  !! Suite [$suiteName] FAILED (exit=$($res.ExitCode), $($res.DurationSec)s):" -ForegroundColor Red
-          $res.Lines | Select-Object -Last 20 | ForEach-Object { Write-Host "     $_" -ForegroundColor Red }
-          if (Test-Path $devErr) {
+        $existingPort = Get-NetTCPConnection -LocalPort $DevPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($existingPort) {
+          Stop-Process -Id $existingPort.OwningProcess -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+        }
+        if (Test-Path $dotNextDir) {
+          Remove-Item -Recurse -Force $dotNextDir -ErrorAction SilentlyContinue
+        }
+
+        $suiteDevOut = Join-Path $logDir "next-dev-$suiteName.out.log"
+        $suiteDevErr = Join-Path $logDir "next-dev-$suiteName.err.log"
+        $devProc = Start-Process -FilePath "node" `
+          -ArgumentList @("node_modules\next\dist\bin\next", "dev", "-p", "$DevPort") `
+          -WorkingDirectory $webRoot `
+          -RedirectStandardOutput $suiteDevOut `
+          -RedirectStandardError $suiteDevErr `
+          -PassThru -WindowStyle Hidden
+
+        $ready = $false
+        for ($i = 0; $i -lt 45; $i++) {
+          Start-Sleep -Seconds 1
+          if ($devProc.HasExited) { break }
+          try {
+            $probe = Invoke-WebRequest -UseBasicParsing -Uri "$appOrigin/api/ready" -TimeoutSec 5
+            if ([int]$probe.StatusCode -eq 200) { $ready = $true; break }
+          } catch {}
+        }
+        if ($ready -and (Test-Path $dotNextDir)) {
+          [System.IO.File]::WriteAllText($dotNextModeFile, "development", [System.Text.UTF8Encoding]::new($false))
+        }
+        $e2eLines += "[$suiteName] local_next_dev_ready: $ready"
+
+        if ($ready) {
+          $warmPaths = [System.Collections.Generic.List[string]]::new()
+          $warmPaths.Add("/api/ready")
+          switch ($suiteName) {
+            "auth_e2e" {
+              foreach ($p in @(
+                "/signin", "/signup", "/forgot-password", "/auth/reset-password", "/auth/continue",
+                "/onboarding", "/dashboard", "/dashboard/settings",
+                "/admin/login", "/admin", "/admin/moderation", "/admin/workspaces",
+                "/admin/users", "/admin/flags", "/admin/settings", "/admin/health",
+                "/admin/audit", "/admin/billing", "/admin/coupons"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "instadm_phase3_e2e" {
+              foreach ($p in @(
+                "/signin", "/signup", "/auth/continue", "/onboarding", "/dashboard", "/dashboard/bio",
+                "/dashboard/settings", "/dashboard/automation", "/dashboard/automation/workspaces",
+                "/dashboard/automation/team", "/auth/mfa", "/admin/login", "/admin/workspaces"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "instadm_phase4_e2e" {
+              foreach ($p in @(
+                "/signin", "/auth/continue", "/dashboard", "/dashboard/automation", "/dashboard/automation/accounts",
+                "/dashboard/automation/workspaces", "/privacy/data-deletion", "/api/webhooks/instagram"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "instadm_phase5_e2e" {
+              foreach ($p in @(
+                "/signin", "/auth/continue", "/dashboard", "/dashboard/automation/accounts",
+                "/admin/login", "/api/webhooks/instagram"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "bio_media_e2e" {
+              foreach ($p in @("/signin", "/auth/continue", "/onboarding", "/dashboard/bio", "/dashboard/media")) {
+                if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) }
+              }
+            }
+            "batch02_product_e2e" {
+              foreach ($p in @(
+                "/signin", "/auth/continue", "/onboarding", "/dashboard/bio", "/dashboard/content",
+                "/dashboard/media", "/dashboard/inquiries", "/dashboard/analytics",
+                "/templates", "/templates/sunday-studio", "/privacy", "/terms", "/contact", "/bio", "/pricing",
+                "/warm0route", "/warm0route/work/warm", "/warm0route/blog/warm"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "media_concurrency" {
+              foreach ($p in @("/api/jobs/purge")) {
+                if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) }
+              }
+            }
+          }
+
+          $warmHandler = [System.Net.Http.HttpClientHandler]::new()
+          $warmHandler.UseProxy = $false
+          $warmClient = [System.Net.Http.HttpClient]::new($warmHandler)
+          $warmClient.Timeout = [TimeSpan]::FromSeconds(90)
+          foreach ($warmPath in $warmPaths) {
+            try {
+              $wResp = $warmClient.GetAsync("$appOrigin$warmPath").GetAwaiter().GetResult()
+              $wResp.Dispose()
+            } catch {}
+          }
+          if ($suiteName -in @("auth_e2e", "bio_media_e2e", "batch02_product_e2e")) {
+            try {
+              $hcContent = [System.Net.Http.StringContent]::new('{"handle":"signin"}', [System.Text.Encoding]::UTF8, "application/json")
+              $hcResp = $warmClient.PostAsync("$appOrigin/api/bio/handle/check", $hcContent).GetAwaiter().GetResult()
+              $hcResp.Dispose()
+              $hcContent.Dispose()
+            } catch {}
+          }
+          $warmClient.Dispose()
+          $warmHandler.Dispose()
+
+          $scriptPath = $suiteScriptMap[$suiteName]
+          Write-Host "  -> Running $suiteName ($scriptPath)..." -ForegroundColor Cyan
+          $res = Invoke-Cmd "node $scriptPath" -Stream
+          $suiteResults[$suiteName] = ($res.ExitCode -eq 0)
+          $e2eLines += "[$suiteName] exit=$($res.ExitCode) duration=$($res.DurationSec)s"
+          $e2eLines += ($res.Lines -join "`n")
+          if ($res.ExitCode -ne 0) {
+            Write-Host "  !! Suite [$suiteName] FAILED (exit=$($res.ExitCode), $($res.DurationSec)s):" -ForegroundColor Red
+            $res.Lines | Select-Object -Last 20 | ForEach-Object { Write-Host "     $_" -ForegroundColor Red }
+            if (Test-Path $suiteDevErr) {
+              $e2eLines += "[$suiteName] next_dev_stderr_tail:"
+              $e2eLines += (Get-Content -LiteralPath $suiteDevErr -Tail 20 -ErrorAction SilentlyContinue)
+            }
+          }
+        } else {
+          $suiteResults[$suiteName] = $false
+          $e2eLines += "[$suiteName] exit=1 duration=0s (Next dev server failed to become ready)"
+          if (Test-Path $suiteDevErr) {
             $e2eLines += "[$suiteName] next_dev_stderr_tail:"
-            $e2eLines += (Get-Content -LiteralPath $devErr -Tail 20 -ErrorAction SilentlyContinue)
+            $e2eLines += (Get-Content -LiteralPath $suiteDevErr -Tail 20 -ErrorAction SilentlyContinue)
           }
         }
+
+        if ($devProc -and -not $devProc.HasExited) {
+          & cmd /c "taskkill /PID $($devProc.Id) /T /F >nul 2>&1"
+        }
+        $devProc = $null
+        if (Test-Path $suiteDevOut) {
+          $outChunk = Get-Content -LiteralPath $suiteDevOut -Raw -ErrorAction SilentlyContinue
+          [System.IO.File]::AppendAllText($devOut, "`r`n=== [$suiteName] ===`r`n$outChunk", [System.Text.UTF8Encoding]::new($false))
+        }
+        if (Test-Path $suiteDevErr) {
+          $errChunk = Get-Content -LiteralPath $suiteDevErr -Raw -ErrorAction SilentlyContinue
+          [System.IO.File]::AppendAllText($devErr, "`r`n=== [$suiteName] ===`r`n$errChunk", [System.Text.UTF8Encoding]::new($false))
+        }
       }
+    } finally {
+      [Environment]::SetEnvironmentVariable("NODE_OPTIONS", $savedNodeOptions, "Process")
+      [Environment]::SetEnvironmentVariable("NEXT_TELEMETRY_DISABLED", $savedNextTelemetry, "Process")
+      [Environment]::SetEnvironmentVariable("NEXT_TURBOPACK_DEV_FS_CACHE", $savedTurbopackFsCache, "Process")
     }
   }
 } finally {
@@ -752,21 +957,27 @@ $gates = @(
 )
 if ($Mode -eq "full") {
   $gates += @(
-    @{ Name = "audit"; Ok = $auditOk; Ran = $true },
-    @{ Name = "sql_suites"; Ok = ($resetOk -and $allSqlPassed); Ran = $true },
-    @{ Name = "build"; Ok = $buildOk; Ran = $true },
-    @{ Name = "prod_smoke"; Ok = $smokeOk; Ran = $true }
+    @{ Name = "audit"; Ok = $auditOk; Ran = $runStatic },
+    @{ Name = "sql_suites"; Ok = ($dbPrepOk -and $allSqlPassed); Ran = $needsDatabase },
+    @{ Name = "build"; Ok = $buildOk; Ran = $needsDatabase },
+    @{ Name = "prod_smoke"; Ok = $smokeOk; Ran = $needsDatabase }
   )
 }
 foreach ($suiteName in $allSuites) {
   if ($null -ne $suiteResults[$suiteName]) {
     $gates += @{ Name = $suiteName; Ok = [bool]$suiteResults[$suiteName]; Ran = $true }
+  } else {
+    $gates += @{ Name = $suiteName; Ok = $false; Ran = $false }
   }
 }
 
 $runWatch.Stop()
 $totalRunSec = [Math]::Round($runWatch.Elapsed.TotalSeconds, 2)
-$summaryLines = ($gates | Where-Object { $_.Ran } | ForEach-Object { "$($_.Name)=$($_.Ok)" })
+$summaryLines = @(
+  $gates | ForEach-Object {
+    if ($_.Ran) { "$($_.Name)=$($_.Ok)" } else { "$($_.Name)=SKIPPED" }
+  }
+)
 $summaryLines += "duration_s=$totalRunSec"
 Add-Section "6. VERIFICATION SUMMARY" $summaryLines
 
@@ -778,7 +989,8 @@ Write-Output "WROTE $reportFile"
 $summaryLines | ForEach-Object { Write-Output $_ }
 
 $failedCount = ($gates | Where-Object { $_.Ran -and -not $_.Ok }).Count
-if ($failedCount -gt 0) {
+$unmetFullCount = if ($Mode -eq "full") { ($gates | Where-Object { -not $_.Ran }).Count } else { 0 }
+if ($failedCount -gt 0 -or $unmetFullCount -gt 0) {
   exit 1
 }
 exit 0

@@ -45,6 +45,7 @@ function buildInboundExecutionDeps(adminDb: AdminDbClient) {
       (process.env.LIVE_AUTOMATION_ENABLED || "").trim().toLowerCase() === "true",
     parseConfiguredEnvMode,
     parseStrictProviderMode,
+    operatingModeToProviderModeStrict,
     classifyQueueFailure,
     computeRetryBackoffSeconds,
     shouldDeadLetterOnFailure,
@@ -139,7 +140,6 @@ export async function processInboundQueueBatch(
     consumer,
     {
       ...buildInboundExecutionDeps(adminDb),
-      operatingModeToProviderModeStrict,
       claimJobs: (p) => claimInboundJobsBatch(p, adminDb),
     },
     {

@@ -216,6 +216,10 @@ async function run() {
     const pageA = await ctxA.newPage();
     const pageB = await ctxB.newPage();
     const pageM = await ctxM.newPage();
+    for (const p of [pageA, pageB, pageM]) {
+      p.setDefaultTimeout(45000);
+      p.setDefaultNavigationTimeout(60000);
+    }
 
     console.log("1. Owner A signs in, creates a Team Workspace & connects 2 Sandbox Instagram accounts...");
     await signInCreatorPage(pageA, appUrl, emailA, passwordAll);

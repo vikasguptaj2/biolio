@@ -455,7 +455,15 @@ export function CreatorMfaPanel({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#eee6dc] bg-[#f4efe7] p-4 text-xs">
             <div>
               <p className="font-bold text-[#211b29]">
-                Authenticator app verified {enabledAt ? `· since ${new Date(enabledAt).toLocaleDateString()}` : ""}
+                Authenticator app verified{" "}
+                {enabledAt
+                  ? `· since ${new Date(enabledAt).toLocaleDateString("en-US", {
+                      year: "numeric",
+                      month: "short",
+                      day: "numeric",
+                      timeZone: "UTC",
+                    })}`
+                  : ""}
               </p>
               <p className="text-[11px] text-[#6b606e] mt-0.5">
                 Unused backup recovery codes remaining: <strong data-testid="mfa-remaining-codes">{remainingCodes}</strong>
