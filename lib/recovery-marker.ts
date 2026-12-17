@@ -28,6 +28,39 @@ export function extractJwtPayload(accessToken: string | undefined): Record<strin
   }
 }
 
+export interface JwtAmrEntry {
+  method: string;
+  timestamp: number;
+}
+
+export function extractJwtAmrEntries(accessToken: string | undefined): JwtAmrEntry[] {
+  const payload = extractJwtPayload(accessToken);
+  const amr = payload?.amr;
+  if (!Array.isArray(amr)) return [];
+  const entries: JwtAmrEntry[] = [];
+  for (const entry of amr) {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      "method" in entry &&
+      "timestamp" in entry &&
+      typeof (entry as { method?: unknown }).method === "string" &&
+      typeof (entry as { timestamp?: unknown }).timestamp === "number" &&
+      Number.isFinite((entry as { timestamp: number }).timestamp) &&
+      (entry as { timestamp: number }).timestamp > 0
+    ) {
+      const method = (entry as { method: string }).method.trim().toLowerCase();
+      if (method) {
+        entries.push({
+          method,
+          timestamp: (entry as { timestamp: number }).timestamp,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
 export function extractJwtAmrMethods(accessToken: string | undefined): string[] {
   const payload = extractJwtPayload(accessToken);
   const amr = payload?.amr;

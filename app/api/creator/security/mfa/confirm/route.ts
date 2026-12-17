@@ -61,6 +61,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Pre-generate recovery codes BEFORE activating factor in Supabase Auth so missing
+    // recovery secret configuration fails cleanly without leaving TOTP half-enabled.
+    const { codes, hashes } = generateCreatorRecoveryCodes(creator.user.id);
+
     const supabase = await createClient();
     const verified = await supabase.auth.mfa.challengeAndVerify({
       factorId,
@@ -85,7 +89,6 @@ export async function POST(request: NextRequest) {
     // Record code in replay window so it cannot also be reused on subsequent verify endpoint calls
     await consumeCreatorMfaReplayGuard(creator.user.id, code).catch(() => false);
 
-    const { codes, hashes } = generateCreatorRecoveryCodes(creator.user.id);
     const { data: activated, error: actErr } = await adminDb.rpc(
       "instadm_activate_mfa",
       {
@@ -96,10 +99,15 @@ export async function POST(request: NextRequest) {
 
     const activatedObj = activated as Record<string, unknown> | null;
     if (actErr || !activatedObj || activatedObj.ok !== true) {
+      // Compensate by removing the just-verified TOTP factor so user is never trapped
+      // in AAL2 without stored backup recovery codes.
+      await adminDb.auth.admin.mfa
+        .deleteFactor({ userId: creator.user.id, id: factorId })
+        .catch(() => undefined);
       throw new RouteAccessError(
-        500,
+        503,
         "MFA_RECOVERY_STORE_FAILED",
-        "Authenticator verified, but backup recovery codes could not be initialized. Please regenerate backup codes in Security settings."
+        "Backup recovery codes could not be saved safely. Authenticator activation was rolled back; please retry setup."
       );
     }
 

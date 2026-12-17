@@ -105,9 +105,10 @@ export async function runControlledInboundQueueSmokeTest(
 
   const workerId = `smoke-worker-${runTag}`;
   const { data: claimedRows, error: claimErr } = await adminDb.rpc(
-    "instadm_claim_inbound_jobs_v2",
+    "instadm_claim_inbound_jobs_v3",
     {
       p_worker_id: workerId,
+      p_provider_mode: "sandbox",
       p_batch_size: 10,
       p_lease_seconds: 60,
       p_hostname: "smoke-runner",
@@ -172,16 +173,15 @@ export async function runControlledInboundQueueSmokeTest(
       deadLetteredPermanent =
         (failRes as Record<string, unknown> | null)?.status === "dead_letter";
     } else {
-      // Never swallow unrelated jobs: return immediately with short retry delay.
-      await adminDb.rpc("instadm_fail_inbound_job_v2", {
+      // Never swallow or burn attempts on unrelated jobs: defer cleanly back to queue.
+      await adminDb.rpc("instadm_defer_inbound_job", {
         p_job_id: job.id,
         p_worker_id: workerId,
         p_lease_token: job.lease_token,
         p_fence_token: job.fence_token,
-        p_error_code: "SMOKE_WORKER_SKIP",
-        p_error_message: "Non-fixture job released immediately by smoke worker.",
-        p_retryable: true,
-        p_backoff_seconds: 1,
+        p_reason_code: "SMOKE_WORKER_SKIP",
+        p_reason_message: "Non-fixture job released immediately by smoke worker.",
+        p_delay_seconds: 10,
       });
     }
   }

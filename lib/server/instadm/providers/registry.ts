@@ -1,6 +1,9 @@
 import "server-only";
 import { getInstadmProviderEnv, type InstadmProviderEnvConfig } from "@/lib/server/config/env";
-import type { InstadmOperatingMode } from "@/lib/instadm/access-policy";
+import {
+  parseStrictProviderMode,
+  type InstadmOperatingMode,
+} from "@/lib/instadm/access-policy";
 import { RouteAccessError } from "@/lib/server/http/guard";
 import { createLiveInstagramProvider } from "@/lib/server/instadm/providers/instagram/instagram.provider";
 import { SandboxInstagramProvider } from "@/lib/server/instadm/providers/sandbox/sandbox-instagram.provider";
@@ -47,14 +50,28 @@ export function assertConnectionMatchesOperatingMode(
   workspaceMode: InstadmOperatingMode,
   connectionProviderMode: string
 ): InstadmProviderMode {
-  const normalized: InstadmProviderMode =
-    connectionProviderMode === "sandbox" ? "sandbox" : "live";
+  const normalized = parseStrictProviderMode(connectionProviderMode);
+  if (!normalized) {
+    throw new RouteAccessError(
+      500,
+      "INVALID_PROVIDER_MODE",
+      "Connection record has an invalid provider mode."
+    );
+  }
 
   if (workspaceMode === "DISABLED") {
     throw new RouteAccessError(
       403,
       "INSTADM_DISABLED",
       "InstaDM is disabled in the current environment."
+    );
+  }
+
+  if (workspaceMode !== "SANDBOX" && workspaceMode !== "LIVE") {
+    throw new RouteAccessError(
+      500,
+      "INVALID_OPERATING_MODE",
+      "Workspace operating mode could not be validated."
     );
   }
 

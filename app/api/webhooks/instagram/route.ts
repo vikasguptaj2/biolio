@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CREATOR_PILOT } from "@/lib/creator-pilot";
 import { getInstadmProviderEnv } from "@/lib/server/config/env";
+import { WebhookResolutionError } from "@/lib/server/instadm/webhooks/account-resolver";
 import {
   ingestMetaWebhookPayload,
   loadWebhookIngressFlags,
@@ -187,8 +188,12 @@ export async function POST(request: NextRequest) {
     );
   } catch (err) {
     const retryable =
-      err instanceof WebhookPersistenceError ? err.retryable : true;
+      err instanceof WebhookResolutionError ||
+      err instanceof WebhookPersistenceError
+        ? err.retryable
+        : true;
     const code =
+      err instanceof WebhookResolutionError ||
       err instanceof WebhookPersistenceError
         ? err.code
         : "INGESTION_PERSISTENCE_FAILED";

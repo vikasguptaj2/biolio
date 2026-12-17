@@ -76,8 +76,10 @@ export function decryptToken(encrypted: string): string {
 export function generateOAuthState(params: {
   workspaceId: string;
   userId: string;
+  sessionBindingHash?: string | null;
+  operation?: "connect" | "reconnect";
   nonce?: string;
-  loginProduct?: "instagram_login" | "sandbox";
+  loginProduct: "instagram_login" | "sandbox";
   targetConnectionId?: string | null;
   redirectTo?: string | null;
 }): string {
@@ -85,8 +87,11 @@ export function generateOAuthState(params: {
   return signInstagramOAuthState({
     workspaceId: params.workspaceId,
     userId: params.userId,
+    sessionBindingHash: params.sessionBindingHash ?? null,
+    channelType: "instagram",
+    operation: params.operation ?? (params.targetConnectionId ? "reconnect" : "connect"),
     nonce,
-    loginProduct: params.loginProduct ?? "instagram_login",
+    loginProduct: params.loginProduct,
     targetConnectionId: params.targetConnectionId ?? null,
     redirectTo: params.redirectTo ?? null,
     ttlSeconds: 600,
@@ -99,16 +104,22 @@ export function generateOAuthState(params: {
 export function verifyOAuthState(state: string): {
   workspaceId: string;
   userId: string;
+  sessionBindingHash: string | null;
+  channelType: "instagram";
+  operation: "connect" | "reconnect" | undefined;
   nonce: string;
   loginProduct: "instagram_login" | "sandbox";
-  targetConnectionId?: string | null;
-  redirectTo?: string | null;
+  targetConnectionId: string | null;
+  redirectTo: string | null;
 } | null {
   const verified = verifyInstagramOAuthState(state);
   if (!verified) return null;
   return {
     workspaceId: verified.workspaceId,
     userId: verified.userId,
+    sessionBindingHash: verified.sessionBindingHash ?? null,
+    channelType: verified.channelType ?? "instagram",
+    operation: verified.operation,
     nonce: verified.nonce,
     loginProduct: verified.loginProduct,
     targetConnectionId: verified.targetConnectionId ?? null,

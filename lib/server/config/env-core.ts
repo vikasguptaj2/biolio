@@ -19,6 +19,8 @@ export interface ServerEnvConfig extends PublicEnvConfig {
   ADMIN_IP_ALLOWLIST: string[];
   TOKEN_ENCRYPTION_SECRET: string;
   OAUTH_STATE_SECRET: string;
+  CREATOR_MFA_RECOVERY_SECRET: string;
+  CREATOR_MFA_RECOVERY_KEYS_PREVIOUS: string[];
   INSTAGRAM_TOKEN_ENCRYPTION_KEY: string;
   INSTAGRAM_TOKEN_ENCRYPTION_KEYS_PREVIOUS: string[];
   INSTAGRAM_OAUTH_STATE_SECRET: string;
@@ -209,6 +211,12 @@ export function getServerEnv(envMap: NodeJS.ProcessEnv = process.env): ServerEnv
     ADMIN_IP_ALLOWLIST: parseCsvList(rawAllowlist),
     TOKEN_ENCRYPTION_SECRET: envMap.TOKEN_ENCRYPTION_SECRET || "",
     OAUTH_STATE_SECRET: envMap.OAUTH_STATE_SECRET || "",
+    CREATOR_MFA_RECOVERY_SECRET: (
+      envMap.CREATOR_MFA_RECOVERY_SECRET || ""
+    ).trim(),
+    CREATOR_MFA_RECOVERY_KEYS_PREVIOUS: parseCsvList(
+      envMap.CREATOR_MFA_RECOVERY_KEYS_PREVIOUS
+    ),
     INSTAGRAM_TOKEN_ENCRYPTION_KEY: (
       envMap.INSTAGRAM_TOKEN_ENCRYPTION_KEY ||
       envMap.TOKEN_ENCRYPTION_SECRET ||

@@ -1,5 +1,6 @@
 import "server-only";
 import type { Json } from "@/src/types/database.types";
+import { operatingModeToProviderModeStrict } from "@/lib/instadm/access-policy";
 import { getInstadmProviderEnv } from "@/lib/server/config/env";
 import { RouteAccessError } from "@/lib/server/http/guard";
 import type { InstadmAuthorizedContext } from "@/lib/server/instadm/access";
@@ -113,8 +114,7 @@ export async function getConnectionWebhookDiagnostics(
 ): Promise<ConnectionWebhookDiagnosticsDto> {
   const connectionId = assertUuid(rawConnectionId, "connectionId");
   const adminDb = createAdminClient();
-  const modeFilter: WebhookProviderMode =
-    ctx.mode === "SANDBOX" ? "sandbox" : "live";
+  const modeFilter: WebhookProviderMode = operatingModeToProviderModeStrict(ctx.mode);
 
   const { data: conn, error } = await adminDb
     .from("instagram_connections")
@@ -125,8 +125,15 @@ export async function getConnectionWebhookDiagnostics(
     .eq("workspace_id", ctx.workspaceId)
     .maybeSingle();
 
+  if (error) {
+    throw new RouteAccessError(
+      503,
+      "ACCOUNT_LOOKUP_FAILED",
+      "Temporary database failure loading Instagram account diagnostics."
+    );
+  }
+
   if (
-    error ||
     !conn ||
     conn.disconnected_at !== null ||
     conn.status === "not_connected"
@@ -255,7 +262,7 @@ export async function listWorkspaceWebhookEvents(
     : undefined;
   const rows = await listSanitizedWorkspaceEvents({
     workspaceId: ctx.workspaceId,
-    providerMode: ctx.mode === "SANDBOX" ? "sandbox" : "live",
+    providerMode: operatingModeToProviderModeStrict(ctx.mode),
     connectionId,
     status: options?.status?.trim() || undefined,
     eventKind: options?.eventKind?.trim() || undefined,
@@ -271,7 +278,7 @@ export async function getWorkspaceWebhookEventDetail(
   const eventId = assertUuid(rawEventId, "eventId");
   const row = await getSanitizedWorkspaceEventById({
     workspaceId: ctx.workspaceId,
-    providerMode: ctx.mode === "SANDBOX" ? "sandbox" : "live",
+    providerMode: operatingModeToProviderModeStrict(ctx.mode),
     eventId,
   });
   if (!row) {

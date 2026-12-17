@@ -1,8 +1,10 @@
 import "server-only";
 import { CREATOR_PILOT } from "@/lib/creator-pilot";
+import { parseStrictProviderMode } from "@/lib/instadm/access-policy";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadWebhookIngressFlags } from "../webhooks/ingestion";
 import { evaluateOutboundDispatchPolicy } from "../webhooks/policy";
+import type { WebhookProviderMode } from "../webhooks/types";
 
 type AdminDbClient = ReturnType<typeof createAdminClient>;
 
@@ -11,6 +13,7 @@ export interface OutboundQueueJob {
   deliveryId: string;
   workspaceId: string;
   connectionId: string;
+  providerMode: WebhookProviderMode;
   idempotencyKey: string;
   attemptCount: number;
   maxAttempts: number;
@@ -34,6 +37,15 @@ export async function claimOutboundJobsBatch(
   denialCode: string | null;
   jobs: OutboundQueueJob[];
 }> {
+  const validatedMode = parseStrictProviderMode(params.targetMode);
+  if (!validatedMode) {
+    return {
+      allowed: false,
+      denialCode: "INVALID_PROVIDER_MODE",
+      jobs: [],
+    };
+  }
+
   const flagsRes = await loadWebhookIngressFlags(adminDb);
   const gate = evaluateOutboundDispatchPolicy({
     flagsLoaded: flagsRes.flagsLoaded,
@@ -43,7 +55,7 @@ export async function claimOutboundJobsBatch(
     instadmModeRaw: (process.env.INSTADM_MODE || "").trim().toLowerCase(),
     liveAutomationEnabled:
       (process.env.LIVE_AUTOMATION_ENABLED || "").trim().toLowerCase() === "true",
-    targetMode: params.targetMode,
+    targetMode: validatedMode,
   });
 
   if (!gate.allowed) {
@@ -54,8 +66,9 @@ export async function claimOutboundJobsBatch(
     };
   }
 
-  const { data, error } = await adminDb.rpc("instadm_claim_outbound_jobs", {
+  const { data, error } = await adminDb.rpc("instadm_claim_outbound_jobs_v2", {
     p_worker_id: params.workerId,
+    p_provider_mode: validatedMode,
     p_batch_size: params.batchSize ?? 10,
     p_lease_seconds: params.leaseSeconds ?? 60,
     p_hostname: params.hostname ?? undefined,
@@ -68,19 +81,28 @@ export async function claimOutboundJobsBatch(
   return {
     allowed: true,
     denialCode: null,
-    jobs: (data || []).map((row) => ({
-      id: row.id,
-      deliveryId: row.delivery_id,
-      workspaceId: row.workspace_id,
-      connectionId: row.connection_id,
-      idempotencyKey: row.idempotency_key,
-      attemptCount: row.attempt_count,
-      maxAttempts: row.max_attempts,
-      fenceToken: row.fence_token,
-      leaseToken: row.lease_token,
-      leaseExpiresAt: row.lease_expires_at,
-      availableAt: row.available_at,
-    })),
+    jobs: (data || []).map((row) => {
+      const rowMode = parseStrictProviderMode(row.provider_mode);
+      if (!rowMode || rowMode !== validatedMode) {
+        throw new Error(
+          `CLAIM_OUTBOUND_MODE_MISMATCH: Expected "${validatedMode}", received "${String(row.provider_mode)}".`
+        );
+      }
+      return {
+        id: row.id,
+        deliveryId: row.delivery_id,
+        workspaceId: row.workspace_id,
+        connectionId: row.connection_id,
+        providerMode: rowMode,
+        idempotencyKey: row.idempotency_key,
+        attemptCount: row.attempt_count,
+        maxAttempts: row.max_attempts,
+        fenceToken: row.fence_token,
+        leaseToken: row.lease_token,
+        leaseExpiresAt: row.lease_expires_at,
+        availableAt: row.available_at,
+      };
+    }),
   };
 }
 

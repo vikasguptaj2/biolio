@@ -3,34 +3,34 @@ import type { User } from "@supabase/supabase-js";
 import { sha256Hex } from "@/lib/admin-auth";
 import { authTemporarilyUnavailable } from "@/lib/creator-auth-flow";
 import {
+  buildCreatorRecoveryHashCandidates,
   generateCreatorRecoveryCodesWithSecret,
   hashCreatorRecoveryCodeWithSecret,
   normalizeRecoveryCode,
+  resolveCreatorRecoverySecretsFromEnv,
+  verifyOAuthCurrentSessionReauth,
 } from "@/lib/instadm/recovery-codes";
-import { getServerEnv } from "@/lib/server/config/env";
+import type { JwtAmrEntry } from "@/lib/recovery-marker";
 import { RouteAccessError } from "@/lib/server/http/guard";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createPublicClient } from "@/lib/supabase/public";
 
-const OAUTH_REAUTH_WINDOW_MS = 10 * 60 * 1000;
-
 export { normalizeRecoveryCode };
 
-function requireRecoveryPepper(): string {
-  const env = getServerEnv();
-  const secret =
-    env.TOKEN_ENCRYPTION_SECRET ||
-    env.ADMIN_SESSION_SECRET ||
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    "";
-  if (secret.length < 32) {
+function requireRecoverySecret(): string {
+  try {
+    return resolveCreatorRecoverySecretsFromEnv(process.env).primary;
+  } catch {
     throw new RouteAccessError(
       503,
       "SECURITY_CONFIG_UNAVAILABLE",
-      "Two-factor recovery security secret is not configured on this server."
+      "Two-factor recovery security secret is not configured cleanly on this server."
     );
   }
-  return secret;
+}
+
+export function assertCreatorRecoveryConfigured(): void {
+  void requireRecoverySecret();
 }
 
 export function hashCreatorRecoveryCode(
@@ -41,8 +41,23 @@ export function hashCreatorRecoveryCode(
   return hashCreatorRecoveryCodeWithSecret(
     userId,
     rawCode,
-    overrideSecret || requireRecoveryPepper()
+    overrideSecret || requireRecoverySecret()
   );
+}
+
+export function buildCreatorRecoveryCodeHashesForVerification(
+  userId: string,
+  rawCode: string
+): string[] {
+  try {
+    return buildCreatorRecoveryHashCandidates(userId, rawCode, process.env);
+  } catch {
+    throw new RouteAccessError(
+      503,
+      "SECURITY_CONFIG_UNAVAILABLE",
+      "Two-factor recovery security secret is not configured cleanly on this server."
+    );
+  }
 }
 
 export function generateCreatorRecoveryCodes(
@@ -51,13 +66,16 @@ export function generateCreatorRecoveryCodes(
 ): { codes: string[]; hashes: string[] } {
   return generateCreatorRecoveryCodesWithSecret(
     userId,
-    overrideSecret || requireRecoveryPepper()
+    overrideSecret || requireRecoverySecret()
   );
 }
 
 export async function verifyCreatorReauthentication(params: {
   user: User;
   currentPassword?: string;
+  sessionId?: string | null;
+  sessionAmr?: JwtAmrEntry[];
+  nowMs?: number;
 }): Promise<void> {
   const { user, currentPassword } = params;
   const hasPasswordIdentity = Boolean(
@@ -110,18 +128,18 @@ export async function verifyCreatorReauthentication(params: {
     return;
   }
 
-  // OAuth-only creators must hold a recent authentication timestamp (< 10 min)
-  const lastSignInMs = user.last_sign_in_at
-    ? Date.parse(user.last_sign_in_at)
-    : Number.NaN;
-  if (
-    !Number.isFinite(lastSignInMs) ||
-    Date.now() - lastSignInMs > OAUTH_REAUTH_WINDOW_MS
-  ) {
+  // OAuth-only creators MUST present current-session AMR reauthentication freshness (< 10 min);
+  // never rely on account-wide `user.last_sign_in_at` which another session could refresh.
+  const reauthCheck = verifyOAuthCurrentSessionReauth({
+    sessionId: params.sessionId,
+    amrEntries: params.sessionAmr,
+    nowMs: params.nowMs,
+  });
+  if (!reauthCheck.ok) {
     throw new RouteAccessError(
       403,
       "REAUTH_REQUIRED",
-      "For your security, sign out and sign back in with Google (or set a password) within the last 10 minutes before modifying two-factor authentication."
+      "For your security, sign out and sign back in with Google in this session (or set a password) within the last 10 minutes before modifying two-factor authentication."
     );
   }
 }

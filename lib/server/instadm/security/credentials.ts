@@ -1,5 +1,103 @@
 import crypto from "node:crypto";
 
+export const DEFAULT_INSTADM_OAUTH_REDIRECT = "/dashboard/automation/accounts";
+const SAFE_OAUTH_PATH_REGEX = /^\/dashboard(?:\/[A-Za-z0-9_-]+)*$/;
+const SAFE_OAUTH_QUERY_REGEX = /^[A-Za-z0-9._~&=+%-]*$/;
+const ENCODED_TRAVERSAL_OR_SLASH_RE = /(^\/\/|:\/\/|%2f|%5c|%2e|%00)/i;
+
+/**
+ * Strictly validates an internal post-OAuth destination path inside `/dashboard`.
+ * Rejects protocol-relative URLs (`//evil.com`), backslashes (`/\evil.com`),
+ * external schemes (`https://`, `javascript:`), whitespace/control bytes, URL
+ * fragments, and URL-encoded bypass sequences (`%2f`, `%5c`, `%2e`, `%00`)
+ * across iterative decoding. Returns `null` when invalid.
+ */
+export function validateInstadmOAuthRedirectPath(
+  rawPath: string | null | undefined
+): string | null {
+  if (!rawPath || typeof rawPath !== "string") return null;
+  if (rawPath !== rawPath.trim()) return null;
+  const trimmed = rawPath;
+  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\") ||
+    /[\x00-\x20\x7f\\#]/.test(trimmed) ||
+    ENCODED_TRAVERSAL_OR_SLASH_RE.test(trimmed)
+  ) {
+    return null;
+  }
+
+  // Decode iteratively up to 3 rounds so double-encoded bypasses fail closed cleanly.
+  let probe = trimmed;
+  for (let round = 0; round < 3; round += 1) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(probe);
+    } catch {
+      return null;
+    }
+    const decodedPath = decoded.split(/[?#]/, 1)[0];
+    if (
+      /[\x00-\x20\x7f\\#]/.test(decoded) ||
+      decoded.includes("://") ||
+      decodedPath.startsWith("//") ||
+      decodedPath.split("/").some((segment) => segment === "." || segment === "..")
+    ) {
+      return null;
+    }
+    if (decoded === probe) break;
+    probe = decoded;
+  }
+
+  try {
+    const url = new URL(trimmed, "https://biolio.internal");
+    if (
+      url.origin !== "https://biolio.internal" ||
+      url.username !== "" ||
+      url.password !== "" ||
+      url.hash !== "" ||
+      !SAFE_OAUTH_PATH_REGEX.test(url.pathname)
+    ) {
+      return null;
+    }
+    if (url.search) {
+      const rawQuery = url.search.slice(1);
+      if (
+        !SAFE_OAUTH_QUERY_REGEX.test(rawQuery) ||
+        ENCODED_TRAVERSAL_OR_SLASH_RE.test(rawQuery)
+      ) {
+        return null;
+      }
+    }
+    return url.pathname + url.search;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSafeInstadmOAuthRedirectPath(
+  rawPath: string | null | undefined,
+  options?: { throwOnInvalid?: boolean }
+): string {
+  if (rawPath === undefined || rawPath === null) {
+    return DEFAULT_INSTADM_OAUTH_REDIRECT;
+  }
+  const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!trimmed) {
+    return DEFAULT_INSTADM_OAUTH_REDIRECT;
+  }
+  const validated = validateInstadmOAuthRedirectPath(trimmed);
+  if (!validated) {
+    if (options?.throwOnInvalid) {
+      throw new Error("INVALID_REDIRECT_PATH");
+    }
+    return DEFAULT_INSTADM_OAUTH_REDIRECT;
+  }
+  return validated;
+}
+
 /**
  * PHASE 4 DEDICATED CREDENTIAL ENCRYPTION, KEY ROTATION & OAUTH STATE CRYPTO
  *
@@ -43,6 +141,9 @@ export interface DecryptedCredentialResult {
 export interface InstagramOAuthStatePayload {
   workspaceId: string;
   userId: string;
+  sessionBindingHash?: string | null;
+  channelType?: "instagram";
+  operation?: "connect" | "reconnect";
   nonce: string;
   loginProduct: "instagram_login" | "sandbox";
   targetConnectionId?: string | null;
@@ -354,18 +455,55 @@ export function signInstagramOAuthState(
   input: Omit<InstagramOAuthStatePayload, "exp"> & { ttlSeconds?: number },
   envMap: NodeJS.ProcessEnv = process.env
 ): string {
+  if (input.loginProduct !== "sandbox" && input.loginProduct !== "instagram_login") {
+    throw new Error(`Invalid Instagram OAuth loginProduct "${String(input.loginProduct)}".`);
+  }
+  const channelType = input.channelType ?? "instagram";
+  if (channelType !== "instagram") {
+    throw new Error(`Unsupported OAuth channelType "${String(channelType)}".`);
+  }
+  const operation =
+    input.operation ?? (input.targetConnectionId ? "reconnect" : "connect");
+  if (operation !== "connect" && operation !== "reconnect") {
+    throw new Error(`Invalid OAuth operation "${String(operation)}".`);
+  }
+  if (operation === "connect" && input.targetConnectionId) {
+    throw new Error("Connect operation cannot specify targetConnectionId.");
+  }
+  if (operation === "reconnect" && !input.targetConnectionId) {
+    throw new Error("Reconnect operation requires targetConnectionId.");
+  }
+  if (
+    input.sessionBindingHash !== undefined &&
+    input.sessionBindingHash !== null &&
+    !/^[0-9a-f]{64}$/i.test(input.sessionBindingHash)
+  ) {
+    throw new Error("Invalid sessionBindingHash for OAuth state.");
+  }
+
+  let validatedRedirect: string | null = null;
+  if (input.redirectTo !== undefined && input.redirectTo !== null) {
+    validatedRedirect = validateInstadmOAuthRedirectPath(input.redirectTo);
+    if (!validatedRedirect) {
+      throw new Error("INVALID_REDIRECT_PATH");
+    }
+  }
+
   const key = deriveOAuthStateSubkey(envMap);
   const ttlMs = Math.min(Math.max(input.ttlSeconds ?? 600, 60), 1800) * 1000;
   const payloadObj: Record<string, unknown> = {
-    v: 1,
+    v: 2,
     w: input.workspaceId,
     u: input.userId,
+    ch: channelType,
+    op: operation,
     n: input.nonce,
     p: input.loginProduct,
     exp: Date.now() + ttlMs,
   };
+  if (input.sessionBindingHash) payloadObj.s = input.sessionBindingHash;
   if (input.targetConnectionId) payloadObj.c = input.targetConnectionId;
-  if (input.redirectTo) payloadObj.r = input.redirectTo;
+  if (validatedRedirect) payloadObj.r = validatedRedirect;
 
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj), "utf8").toString(
     "base64url"
@@ -409,25 +547,64 @@ export function verifyInstagramOAuthState(
     ) as Record<string, unknown>;
     if (
       typeof parsed.w !== "string" ||
+      !parsed.w ||
       typeof parsed.u !== "string" ||
+      !parsed.u ||
       typeof parsed.n !== "string" ||
+      !parsed.n ||
       typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp) ||
       Date.now() > parsed.exp
     ) {
       return null;
     }
 
-    const loginProduct =
-      parsed.p === "sandbox" ? "sandbox" : "instagram_login";
+    if (parsed.p !== "sandbox" && parsed.p !== "instagram_login") {
+      return null;
+    }
+    const loginProduct = parsed.p;
+
+    if (parsed.ch !== undefined && parsed.ch !== "instagram") {
+      return null;
+    }
+    const channelType = "instagram" as const;
+
+    const targetConnectionId =
+      typeof parsed.c === "string" && parsed.c ? parsed.c : null;
+
+    let operation: "connect" | "reconnect" | undefined;
+    if (parsed.op !== undefined) {
+      if (parsed.op !== "connect" && parsed.op !== "reconnect") return null;
+      if (parsed.op === "connect" && targetConnectionId) return null;
+      if (parsed.op === "reconnect" && !targetConnectionId) return null;
+      operation = parsed.op;
+    }
+
+    let sessionBindingHash: string | null = null;
+    if (parsed.s !== undefined) {
+      if (typeof parsed.s !== "string" || !/^[0-9a-f]{64}$/i.test(parsed.s)) {
+        return null;
+      }
+      sessionBindingHash = parsed.s;
+    }
+
+    let redirectTo: string | null = null;
+    if (parsed.r !== undefined && parsed.r !== null) {
+      if (typeof parsed.r !== "string") return null;
+      redirectTo = validateInstadmOAuthRedirectPath(parsed.r);
+      if (!redirectTo) return null;
+    }
 
     return {
       workspaceId: parsed.w,
       userId: parsed.u,
+      sessionBindingHash,
+      channelType,
+      operation,
       nonce: parsed.n,
       loginProduct,
-      targetConnectionId:
-        typeof parsed.c === "string" && parsed.c ? parsed.c : null,
-      redirectTo: typeof parsed.r === "string" && parsed.r ? parsed.r : null,
+      targetConnectionId,
+      redirectTo,
       exp: parsed.exp,
     };
   } catch {

@@ -18,7 +18,7 @@ import {
   evaluateLiveWebhookIngestionPolicy,
   evaluateOutboundDispatchPolicy,
   evaluateSandboxWebhookIngestionPolicy,
-} from "../lib/server/instadm/webhooks/policy.ts";
+} from "../lib/instadm/policy-core.ts";
 import {
   getEffectiveCommentMediaId,
   isAdCommentEvent,

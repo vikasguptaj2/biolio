@@ -14,8 +14,15 @@ import {
   getVerifiedAdminSession,
   ADMIN_STEP_UP_TTL_MS,
   constantTimeCompare,
+  sha256Hex,
   type AdminSession,
 } from "@/lib/admin-auth";
+import {
+  extractJwtAmrEntries,
+  extractJwtSessionId,
+  extractJwtSubject,
+  type JwtAmrEntry,
+} from "@/lib/recovery-marker";
 import {
   requireEntitlement,
   EntitlementError,
@@ -120,6 +127,9 @@ export interface CreatorSessionContext {
   instadmMembership: SessionMembershipRow | null;
   invalidWorkspaceSelection: boolean;
   workspaceSelectionRequired: boolean;
+  sessionId: string | null;
+  sessionBindingHash: string | null;
+  sessionAmr: JwtAmrEntry[];
 }
 
 export interface AuthenticatedCreatorContext {
@@ -129,6 +139,9 @@ export interface AuthenticatedCreatorContext {
   workspace: SessionWorkspaceRow | null;
   mfaState: CreatorMfaState;
   mfaRequired: boolean;
+  sessionId: string | null;
+  sessionBindingHash: string | null;
+  sessionAmr: JwtAmrEntry[];
 }
 
 export interface WorkspaceAccessContext {
@@ -223,6 +236,9 @@ function emptyMultiWorkspaceFields(): Pick<
   | "instadmMembership"
   | "invalidWorkspaceSelection"
   | "workspaceSelectionRequired"
+  | "sessionId"
+  | "sessionBindingHash"
+  | "sessionAmr"
 > {
   return {
     mfaState: "not_enrolled",
@@ -236,6 +252,9 @@ function emptyMultiWorkspaceFields(): Pick<
     instadmMembership: null,
     invalidWorkspaceSelection: false,
     workspaceSelectionRequired: false,
+    sessionId: null,
+    sessionBindingHash: null,
+    sessionAmr: [],
   };
 }
 
@@ -296,6 +315,7 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     { data: adminRoles, error: adminRoleError },
     { data: memberships, error: membershipError },
     aalResult,
+    sessionResult,
     selectedCookie,
   ] = await Promise.all([
     adminDb
@@ -323,8 +343,68 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
       data: null,
       error: { name: "AuthRetryableFetchError", status: 503 },
     })),
+    supabase.auth.getSession().catch(() => ({
+      data: { session: null },
+      error: null,
+    })),
     readSelectedInstadmWorkspaceCookie(),
   ]);
+
+  const sessionAccessToken = sessionResult?.data?.session?.access_token;
+  const jwtSubject = extractJwtSubject(sessionAccessToken);
+  let sessionId =
+    sessionAccessToken && (!jwtSubject || jwtSubject === user.id)
+      ? extractJwtSessionId(sessionAccessToken)
+      : null;
+  let sessionAmr: JwtAmrEntry[] =
+    sessionAccessToken && (!jwtSubject || jwtSubject === user.id)
+      ? extractJwtAmrEntries(sessionAccessToken)
+      : [];
+
+  if (!sessionId) {
+    const claimsRes = await supabase.auth.getClaims().catch(() => null);
+    const claims = claimsRes?.data?.claims as
+      | (Record<string, unknown> & {
+          sub?: unknown;
+          session_id?: unknown;
+          amr?: unknown;
+        })
+      | undefined;
+    if (
+      claims &&
+      typeof claims.sub === "string" &&
+      claims.sub === user.id &&
+      typeof claims.session_id === "string" &&
+      claims.session_id.trim()
+    ) {
+      sessionId = claims.session_id.trim();
+      if (Array.isArray(claims.amr)) {
+        sessionAmr = claims.amr
+          .map((entry) =>
+            entry &&
+            typeof entry === "object" &&
+            typeof (entry as { method?: unknown }).method === "string" &&
+            typeof (entry as { timestamp?: unknown }).timestamp === "number" &&
+            Number.isFinite((entry as { timestamp: number }).timestamp) &&
+            (entry as { timestamp: number }).timestamp > 0
+              ? {
+                  method: (entry as { method: string }).method
+                    .trim()
+                    .toLowerCase(),
+                  timestamp: (entry as { timestamp: number }).timestamp,
+                }
+              : null
+          )
+          .filter((entry): entry is JwtAmrEntry => Boolean(entry && entry.method));
+      }
+    }
+  }
+
+  const sessionBindingHash = sessionId
+    ? sha256Hex(`biolio:instadm:session:v1:${user.id}:${sessionId}`)
+    : null;
+  void jwtSubject;
+  void sessionAccessToken;
 
   if (authTemporarilyUnavailable(aalResult.error as { name?: string; status?: number } | null)) {
     const failed = classifyCreatorAuthState({
@@ -662,6 +742,9 @@ async function resolveCreatorSessionContextUncached(): Promise<CreatorSessionCon
     instadmMembership: instadmEntry?.membership ?? null,
     invalidWorkspaceSelection,
     workspaceSelectionRequired,
+    sessionId,
+    sessionBindingHash,
+    sessionAmr,
   };
 }
 
@@ -755,6 +838,9 @@ export async function requireAuthenticatedCreator(options?: {
     workspace: ctx.workspace,
     mfaState: ctx.mfaState,
     mfaRequired: ctx.mfaRequired,
+    sessionId: ctx.sessionId,
+    sessionBindingHash: ctx.sessionBindingHash,
+    sessionAmr: ctx.sessionAmr,
   };
 }
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
 import { readBoundedText } from "@/lib/server/http/bounded-body";
 import {
   handleRouteError,
@@ -58,7 +59,7 @@ export async function POST(
     }
 
     const result = await startInstagramConnectOAuth(ctx, {
-      requestOrigin: request.nextUrl.origin,
+      requestOrigin: publicSiteOrigin(request.nextUrl.origin),
       targetConnectionId: id,
       redirectTo,
     });

@@ -1,5 +1,7 @@
 import "server-only";
 import type { Database, Json } from "@/src/types/database.types";
+import { constantTimeCompare } from "@/lib/admin-auth";
+import { parseStrictProviderMode } from "@/lib/instadm/access-policy";
 import { getInstadmProviderEnv } from "@/lib/server/config/env";
 import { publicSiteOrigin } from "@/lib/server/bio/site-origin";
 import { RouteAccessError } from "@/lib/server/http/guard";
@@ -19,6 +21,7 @@ import {
   resolveInstagramProviderForMode,
 } from "@/lib/server/instadm/providers/registry";
 import { SandboxInstagramProvider } from "@/lib/server/instadm/providers/sandbox/sandbox-instagram.provider";
+import { WebhookResolutionError } from "@/lib/server/instadm/webhooks/account-resolver";
 import { ingestSandboxSimulatedWebhook } from "@/lib/server/instadm/webhooks/ingestion";
 import {
   buildSandboxWebhookEnvelope,
@@ -35,12 +38,14 @@ import type {
 } from "@/lib/server/instadm/providers/types";
 import {
   decryptInstagramCredentials,
+  DEFAULT_INSTADM_OAUTH_REDIRECT,
   encryptInstagramCredentials,
   generateOAuthNonce,
   getPrimaryCredentialKeyId,
   hashOAuthNonce,
   redactSensitiveText,
   signInstagramOAuthState,
+  validateInstadmOAuthRedirectPath,
   verifyInstagramOAuthState,
 } from "@/lib/server/instadm/security/credentials";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -166,11 +171,19 @@ export function serializeInstagramConnection(
   row: ConnectionRow,
   webhookStatus: WebhookStatusRow | null = null
 ): InstagramAccountDto {
+  const providerMode = parseStrictProviderMode(row.provider_mode);
+  if (!providerMode) {
+    throw new RouteAccessError(
+      500,
+      "INVALID_PROVIDER_MODE",
+      `Instagram connection ${row.id} has an invalid provider_mode.`
+    );
+  }
   return {
     id: row.id,
     workspaceId: row.workspace_id,
     channelType: row.channel_type,
-    providerMode: row.provider_mode === "sandbox" ? "sandbox" : "live",
+    providerMode,
     loginProduct: row.login_product,
     externalId: row.ig_user_id,
     username: row.ig_username,
@@ -265,11 +278,19 @@ function buildChannelSession(
   row: ConnectionRow,
   accessToken: string
 ): ChannelSession {
+  const providerMode = parseStrictProviderMode(row.provider_mode);
+  if (!providerMode) {
+    throw new RouteAccessError(
+      500,
+      "INVALID_PROVIDER_MODE",
+      "Instagram connection has an invalid provider_mode."
+    );
+  }
   return {
     connectionId: row.id,
     workspaceId: row.workspace_id,
     channelType: row.channel_type === "tiktok" ? "tiktok" : "instagram",
-    providerMode: row.provider_mode === "sandbox" ? "sandbox" : "live",
+    providerMode,
     externalAccountId: row.ig_user_id,
     username: row.ig_username,
     accessToken,
@@ -378,16 +399,34 @@ export async function startInstagramConnectOAuth(
     );
   }
 
+  if (
+    !ctx.sessionBindingHash ||
+    !/^[0-9a-f]{64}$/i.test(ctx.sessionBindingHash)
+  ) {
+    throw new RouteAccessError(
+      401,
+      "OAUTH_SESSION_REQUIRED",
+      "A verified active creator session is required to connect an Instagram account."
+    );
+  }
+
   const adminDb = createAdminClient();
   let targetConnectionId: string | null = null;
   if (options.targetConnectionId) {
     targetConnectionId = assertUuid(options.targetConnectionId, "Target connection ID");
-    const { data: targetRow } = await adminDb
+    const { data: targetRow, error: targetErr } = await adminDb
       .from("instagram_connections")
       .select("id, provider_mode")
       .eq("id", targetConnectionId)
       .eq("workspace_id", ctx.workspaceId)
       .maybeSingle();
+    if (targetErr) {
+      throw new RouteAccessError(
+        503,
+        "ACCOUNT_LOOKUP_FAILED",
+        "Temporary database failure inspecting target Instagram connection."
+      );
+    }
     if (!targetRow) {
       throw new RouteAccessError(404, "NOT_FOUND", "Target Instagram connection not found.");
     }
@@ -405,22 +444,40 @@ export async function startInstagramConnectOAuth(
 
   const loginProduct: "instagram_login" | "sandbox" =
     ctx.mode === "SANDBOX" ? "sandbox" : "instagram_login";
+  const operation: "connect" | "reconnect" = targetConnectionId
+    ? "reconnect"
+    : "connect";
   const { rawNonce, nonceHash } = generateOAuthNonce();
-  const safeRedirectTo =
-    options.redirectTo && options.redirectTo.startsWith("/")
-      ? options.redirectTo
-      : "/dashboard/automation/accounts";
+
+  let safeRedirectTo = DEFAULT_INSTADM_OAUTH_REDIRECT;
+  if (
+    options.redirectTo !== undefined &&
+    options.redirectTo !== null &&
+    options.redirectTo.trim() !== ""
+  ) {
+    const validated = validateInstadmOAuthRedirectPath(options.redirectTo.trim());
+    if (!validated) {
+      throw new RouteAccessError(
+        400,
+        "INVALID_REDIRECT_PATH",
+        "OAuth redirect destination must be a safe internal /dashboard path."
+      );
+    }
+    safeRedirectTo = validated;
+  }
 
   const { data: nonceRes, error: nonceErr } = await adminDb.rpc(
-    "instadm_issue_oauth_nonce_v2",
+    "instadm_issue_oauth_nonce_v3",
     {
       p_nonce_hash: nonceHash,
       p_workspace_id: ctx.workspaceId,
       p_user_id: ctx.userId,
+      p_session_id_hash: ctx.sessionBindingHash,
       p_channel_type: "instagram",
       p_login_product: loginProduct,
-      p_redirect_to: safeRedirectTo,
+      p_operation: operation,
       p_target_connection_id: targetConnectionId ?? undefined,
+      p_redirect_to: safeRedirectTo,
       p_ttl_seconds: 600,
     }
   );
@@ -435,6 +492,9 @@ export async function startInstagramConnectOAuth(
   const state = signInstagramOAuthState({
     workspaceId: ctx.workspaceId,
     userId: ctx.userId,
+    sessionBindingHash: ctx.sessionBindingHash,
+    channelType: "instagram",
+    operation,
     nonce: rawNonce,
     loginProduct,
     targetConnectionId,
@@ -480,13 +540,20 @@ export async function connectSandboxInstagramAccount(
 
   if (input?.targetConnectionId) {
     targetConnectionId = assertUuid(input.targetConnectionId, "Target connection ID");
-    const { data: existing } = await adminDb
+    const { data: existing, error: existingErr } = await adminDb
       .from("instagram_connections")
       .select("*")
       .eq("id", targetConnectionId)
       .eq("workspace_id", ctx.workspaceId)
       .eq("provider_mode", "sandbox")
       .maybeSingle();
+    if (existingErr) {
+      throw new RouteAccessError(
+        503,
+        "ACCOUNT_LOOKUP_FAILED",
+        "Temporary database failure verifying sandbox Instagram connection."
+      );
+    }
     if (!existing) {
       throw new RouteAccessError(404, "NOT_FOUND", "Sandbox Instagram connection not found.");
     }
@@ -584,15 +651,48 @@ export async function completeInstagramOAuthCallback(params: {
     );
   }
 
+  if (
+    !verifiedState.sessionBindingHash ||
+    !params.ctx.sessionBindingHash ||
+    !constantTimeCompare(
+      verifiedState.sessionBindingHash,
+      params.ctx.sessionBindingHash
+    )
+  ) {
+    throw new RouteAccessError(
+      403,
+      "OAUTH_SESSION_MISMATCH",
+      "OAuth callback must complete in the exact authenticated session that initiated the authorization."
+    );
+  }
+
+  const expectedOperation =
+    verifiedState.operation ??
+    (verifiedState.targetConnectionId ? "reconnect" : "connect");
+  if (
+    (expectedOperation === "connect" && Boolean(verifiedState.targetConnectionId)) ||
+    (expectedOperation === "reconnect" && !verifiedState.targetConnectionId)
+  ) {
+    throw new RouteAccessError(
+      400,
+      "TOKEN_INVALID",
+      "OAuth operation binding is inconsistent."
+    );
+  }
+
   const adminDb = createAdminClient();
   const nonceHash = hashOAuthNonce(verifiedState.nonce);
   const { data: nonceRes, error: nonceErr } = await adminDb.rpc(
-    "instadm_consume_oauth_nonce",
+    "instadm_consume_oauth_nonce_v2",
     {
       p_nonce_hash: nonceHash,
       p_workspace_id: verifiedState.workspaceId,
       p_user_id: verifiedState.userId,
+      p_session_id_hash: params.ctx.sessionBindingHash,
       p_channel_type: "instagram",
+      p_login_product: verifiedState.loginProduct,
+      p_operation: expectedOperation,
+      p_target_connection_id: verifiedState.targetConnectionId ?? undefined,
     }
   );
 
@@ -602,6 +702,19 @@ export async function completeInstagramOAuthCallback(params: {
   const parsedNonce = nonceRes as Record<string, unknown> | null;
   if (!parsedNonce || parsedNonce.ok !== true) {
     throwInstadmRpcError(parsedNonce, "OAuth authorization request already used or expired.");
+  }
+
+  if (
+    parsedNonce.login_product !== verifiedState.loginProduct ||
+    parsedNonce.operation !== expectedOperation ||
+    (parsedNonce.target_connection_id ?? null) !==
+      (verifiedState.targetConnectionId ?? null)
+  ) {
+    throw new RouteAccessError(
+      403,
+      "NONCE_BINDING_MISMATCH",
+      "OAuth callback parameters do not match the stored authorization request."
+    );
   }
 
   const expectedMode: InstadmProviderMode =
@@ -707,10 +820,10 @@ export async function completeInstagramOAuthCallback(params: {
     ]);
   }
 
+  const rawRedirect =
+    typeof parsedNonce.redirect_to === "string" ? parsedNonce.redirect_to : "";
   const redirectTo =
-    typeof parsedNonce.redirect_to === "string" && parsedNonce.redirect_to.startsWith("/")
-      ? parsedNonce.redirect_to
-      : "/dashboard/automation/accounts";
+    validateInstadmOAuthRedirectPath(rawRedirect) ?? DEFAULT_INSTADM_OAUTH_REDIRECT;
 
   return {
     account: serializeInstagramConnection(connRow, null),
@@ -919,13 +1032,20 @@ export async function setInstagramAccountPaused(
 ): Promise<InstagramAccountDto> {
   const connectionId = assertUuid(rawConnectionId);
   const adminDb = createAdminClient();
-  const { data: existing } = await adminDb
+  const { data: existing, error: existingErr } = await adminDb
     .from("instagram_connections")
     .select("*")
     .eq("id", connectionId)
     .eq("workspace_id", ctx.workspaceId)
     .maybeSingle();
 
+  if (existingErr) {
+    throw new RouteAccessError(
+      503,
+      "ACCOUNT_LOOKUP_FAILED",
+      "Temporary database failure verifying Instagram connection."
+    );
+  }
   if (!existing || (existing.disconnected_at !== null && existing.status === "not_connected")) {
     throw new RouteAccessError(404, "NOT_FOUND", "Instagram account not found.");
   }
@@ -1341,17 +1461,8 @@ export async function simulateSandboxAccountEvent(
     postbackTitle: input.postbackTitle,
   });
 
-  let ingested = await ingestSandboxSimulatedWebhook(
-    {
-      workspaceId: ctx.workspaceId,
-      connectionId: row.id,
-      externalAccountId: row.ig_user_id,
-      rawPayload: built.payload,
-    },
-    adminDb
-  );
-
-  if (input.duplicateReplay) {
+  let ingested;
+  try {
     ingested = await ingestSandboxSimulatedWebhook(
       {
         workspaceId: ctx.workspaceId,
@@ -1361,6 +1472,27 @@ export async function simulateSandboxAccountEvent(
       },
       adminDb
     );
+
+    if (input.duplicateReplay) {
+      ingested = await ingestSandboxSimulatedWebhook(
+        {
+          workspaceId: ctx.workspaceId,
+          connectionId: row.id,
+          externalAccountId: row.ig_user_id,
+          rawPayload: built.payload,
+        },
+        adminDb
+      );
+    }
+  } catch (err) {
+    if (err instanceof WebhookResolutionError) {
+      throw new RouteAccessError(
+        err.retryable ? 503 : 400,
+        err.code,
+        err.message
+      );
+    }
+    throw err;
   }
 
   const sandboxMsgKind =
@@ -1484,8 +1616,21 @@ export async function refreshExpiringInstagramTokens(options?: {
         continue;
       }
 
+      const rowMode = parseStrictProviderMode(loaded.row.provider_mode);
+      if (!rowMode) {
+        failed += 1;
+        continue;
+      }
+      if (
+        rowMode === "sandbox" &&
+        getInstadmProviderEnv().nodeEnv === "production"
+      ) {
+        failed += 1;
+        continue;
+      }
+
       const provider =
-        loaded.row.provider_mode === "sandbox"
+        rowMode === "sandbox"
           ? options?.sandboxProviderOverride ?? new SandboxInstagramProvider({ adminDb })
           : options?.liveProviderOverride ?? createLiveInstagramProvider();
 

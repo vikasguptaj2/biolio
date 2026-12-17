@@ -44,7 +44,8 @@ $sqlFiles = @(
   "supabase/tests/instadm_phase2_rls_and_queues.sql",
   "supabase/tests/instadm_phase3_workspaces_invites_mfa.sql",
   "supabase/tests/instadm_phase4_accounts.sql",
-  "supabase/tests/instadm_phase5_webhooks_and_queues.sql"
+  "supabase/tests/instadm_phase5_webhooks_and_queues.sql",
+  "supabase/tests/instadm_phase5_1_remediation.sql"
 )
 
 foreach ($sqlFile in $sqlFiles) {
