@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -9,9 +10,13 @@ import {
   Layers,
   LogOut,
   Plus,
+  Settings,
   Trash2,
 } from "lucide-react";
 import type { InstadmWorkspaceSummary } from "@/lib/server/instadm/access";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import { useInstadmI18n } from "@/components/instadm/i18n-context";
+import { InstadmPageHeader } from "@/components/instadm/primitives";
 
 interface InstadmWorkspacesClientProps {
   initialWorkspaces: InstadmWorkspaceSummary[];
@@ -23,6 +28,8 @@ export function InstadmWorkspacesClient({
   initialActiveId,
 }: InstadmWorkspacesClientProps) {
   const router = useRouter();
+  const hydrated = useIsHydrated();
+  const { messages, t } = useInstadmI18n();
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState("Creator / Influencer");
   const [creating, setCreating] = useState(false);
@@ -172,15 +179,22 @@ export function InstadmWorkspacesClient({
   }
 
   return (
-    <div className="space-y-6">
-      <header>
-        <h1 className="font-editorial text-3xl font-bold text-[#211b29]">
-          InstaDM workspaces
-        </h1>
-        <p className="mt-1 text-xs text-[#6b606e]">
-          Create separate brand or client team workspaces while keeping your personal BioLink site isolated.
-        </p>
-      </header>
+    <div className="space-y-6" data-hydrated={hydrated ? "true" : "false"}>
+      <InstadmPageHeader
+        title={messages.workspaces.pageTitle}
+        subtitle={messages.workspaces.pageSubtitle}
+        actions={
+          initialActiveId ? (
+            <Link
+              href="/dashboard/automation/settings"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[#dfd5c7] bg-[#fffdf8] px-3.5 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2]"
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              {messages.nav.settings}
+            </Link>
+          ) : null
+        }
+      />
 
       {error && (
         <div role="alert" className="flex items-start gap-2 rounded-xl border border-[#f5c2c7] bg-[#fce8df] p-3.5 text-xs text-[#842029]">
@@ -203,20 +217,20 @@ export function InstadmWorkspacesClient({
         <div className="flex items-center gap-2">
           <Plus className="h-4 w-4 text-[#f36b3f]" aria-hidden="true" />
           <h2 className="font-editorial text-xl font-bold text-[#211b29]">
-            Create new team workspace
+            {messages.workspaces.createHeading}
           </h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label htmlFor="create-ws-name" className="block text-xs font-bold text-[#211b29] mb-1.5">
-              Workspace name
+              {messages.workspaces.nameLabel}
             </label>
             <input
               id="create-ws-name"
               type="text"
               required
               maxLength={80}
-              placeholder="e.g. Studio North Client DM"
+              placeholder={messages.workspaces.namePlaceholder}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               disabled={creating}
@@ -225,7 +239,7 @@ export function InstadmWorkspacesClient({
           </div>
           <div>
             <label htmlFor="create-ws-role" className="block text-xs font-bold text-[#211b29] mb-1.5">
-              Workspace focus
+              {messages.workspaces.focusLabel}
             </label>
             <select
               id="create-ws-role"
@@ -246,14 +260,18 @@ export function InstadmWorkspacesClient({
           className="inline-flex items-center gap-2 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-50 cursor-pointer"
         >
           <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-          {creating ? "Creating..." : "Create team workspace"}
+          {creating
+            ? messages.workspaces.creatingButton
+            : messages.workspaces.createButton}
         </button>
       </form>
 
       {/* Workspaces List */}
       <section className="space-y-3">
         <h2 className="font-editorial text-xl font-bold text-[#211b29]">
-          Your accessible workspaces ({initialWorkspaces.length})
+          {t(messages.workspaces.listHeading, {
+            count: initialWorkspaces.length,
+          })}
         </h2>
         <div className="space-y-3">
           {initialWorkspaces.map((ws) => {
@@ -288,12 +306,12 @@ export function InstadmWorkspacesClient({
                       </span>
                       {ws.isPrimaryBio && (
                         <span className="rounded-full bg-[#e4f1eb] px-2.5 py-0.5 text-[10px] font-bold text-[#277a67]">
-                          Primary BioLink
+                          {messages.workspaces.primaryBioBadge}
                         </span>
                       )}
                       {isActive && (
                         <span className="rounded-full bg-[#f36b3f]/15 px-2.5 py-0.5 text-[10px] font-bold text-[#c4471e]">
-                          Active
+                          {messages.workspaces.activeBadge}
                         </span>
                       )}
                     </div>
@@ -310,7 +328,7 @@ export function InstadmWorkspacesClient({
                         onClick={() => void handleSwitch(ws.id)}
                         className="rounded-lg bg-[#211b29] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-50 cursor-pointer"
                       >
-                        Switch to workspace
+                        {messages.workspaces.switchButton}
                       </button>
                     )}
                     {canRename && (
@@ -323,7 +341,7 @@ export function InstadmWorkspacesClient({
                         className="inline-flex items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] cursor-pointer"
                       >
                         <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Rename
+                        {messages.workspaces.renameButton}
                       </button>
                     )}
                     <button
@@ -333,7 +351,7 @@ export function InstadmWorkspacesClient({
                       className="inline-flex items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#6b606e] hover:text-[#211b29] disabled:opacity-50 cursor-pointer"
                     >
                       <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                      Leave
+                      {messages.workspaces.leaveButton}
                     </button>
                     {canDelete && (
                       <button
@@ -343,7 +361,7 @@ export function InstadmWorkspacesClient({
                         className="inline-flex items-center gap-1 rounded-lg border border-[#f5c2c7] bg-white px-3 py-1.5 text-xs font-bold text-[#842029] hover:bg-[#fce8df] disabled:opacity-50 cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Close workspace
+                        {messages.workspaces.closeButton}
                       </button>
                     )}
                   </div>

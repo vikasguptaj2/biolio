@@ -45,6 +45,7 @@ export function buildSandboxWebhookEnvelope(input: {
   kind: SandboxSimulatedEventKind;
   username: string;
   text: string;
+  senderExternalIdOverride?: string | null;
   mediaId?: string | null;
   postbackPayload?: string | null;
   postbackTitle?: string | null;
@@ -52,7 +53,10 @@ export function buildSandboxWebhookEnvelope(input: {
   timestampMs?: number;
 }): BuiltSandboxWebhookPayload {
   const cleanUsername = sanitizeHandle(input.username);
-  const senderId = deterministicSenderId(cleanUsername);
+  const senderId =
+    (typeof input.senderExternalIdOverride === "string"
+      ? input.senderExternalIdOverride.trim()
+      : "") || deterministicSenderId(cleanUsername);
   const tsMs = input.timestampMs ?? Date.now();
   const tsSec = Math.floor(tsMs / 1000);
   const uniqueSuffix = `${tsMs.toString(36)}_${crypto.randomBytes(4).toString("hex")}`;

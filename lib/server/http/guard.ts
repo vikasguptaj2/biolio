@@ -48,11 +48,20 @@ import { readSelectedInstadmWorkspaceCookie } from "@/lib/server/instadm/workspa
 export class RouteAccessError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly fields?: Record<string, string[]>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    fields?: Record<string, string[]>
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    if (fields && Object.keys(fields).length > 0) {
+      this.fields = fields;
+    }
   }
 }
 
@@ -1014,7 +1023,13 @@ export function requireCronWorker(request: NextRequest): void {
 export function handleRouteError(err: unknown): NextResponse {
   if (err instanceof RouteAccessError) {
     return NextResponse.json(
-      { error: { code: err.code, message: err.message } },
+      {
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.fields ? { fields: err.fields } : {}),
+        },
+      },
       { status: err.status, headers: { "Cache-Control": "no-store" } }
     );
   }

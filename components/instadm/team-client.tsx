@@ -3,6 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import { useInstadmI18n } from "@/components/instadm/i18n-context";
+import { InstadmPageHeader } from "@/components/instadm/primitives";
+import { formatUtcDateTime } from "@/components/instadm/ui-helpers";
 import {
   AlertCircle,
   Check,
@@ -33,6 +37,8 @@ export function InstadmTeamClient({
   initialInvitations,
 }: InstadmTeamClientProps) {
   const router = useRouter();
+  const hydrated = useIsHydrated();
+  const { locale, messages, t } = useInstadmI18n();
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"admin" | "member">("member");
   const [inviting, setInviting] = useState(false);
@@ -257,15 +263,13 @@ export function InstadmTeamClient({
   }
 
   return (
-    <div className="space-y-6">
-      <header>
-        <h1 className="font-editorial text-3xl font-bold text-[#211b29]">
-          Team &amp; invitations · {activeWorkspace.name}
-        </h1>
-        <p className="mt-1 text-xs text-[#6b606e]">
-          Signed in as <strong className="text-[#211b29]">{activeWorkspace.displayRole}</strong>. Owners manage roles and ownership; Admins manage invitations; Members have read-only team visibility.
-        </p>
-      </header>
+    <div className="space-y-6" data-hydrated={hydrated ? "true" : "false"}>
+      <InstadmPageHeader
+        title={t(messages.team.pageTitle, { name: activeWorkspace.name })}
+      />
+      <p className="-mt-4 text-xs text-[#6b606e]">
+        Signed in as <strong className="text-[#211b29]">{activeWorkspace.displayRole}</strong>. Owners manage roles and ownership; Admins manage invitations; Members have read-only team visibility.
+      </p>
 
       {error && (
         <div role="alert" className="flex items-start gap-2 rounded-xl border border-[#f5c2c7] bg-[#fce8df] p-3.5 text-xs text-[#842029]">
@@ -319,19 +323,19 @@ export function InstadmTeamClient({
           <div className="flex items-center gap-2">
             <UserPlus className="h-4 w-4 text-[#f36b3f]" aria-hidden="true" />
             <h2 className="font-editorial text-xl font-bold text-[#211b29]">
-              Invite collaborator
+              {messages.team.inviteHeading}
             </h2>
           </div>
           <div className="grid gap-4 sm:grid-cols-[2fr_1fr_auto] sm:items-end">
             <div>
               <label htmlFor="invite-email-input" className="block text-xs font-bold text-[#211b29] mb-1.5">
-                Collaborator email address
+                {messages.team.emailLabel}
               </label>
               <input
                 id="invite-email-input"
                 type="email"
                 required
-                placeholder="teammate@example.com"
+                placeholder={messages.team.emailPlaceholder}
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 disabled={inviting}
@@ -340,7 +344,7 @@ export function InstadmTeamClient({
             </div>
             <div>
               <label htmlFor="invite-role-select" className="block text-xs font-bold text-[#211b29] mb-1.5">
-                Workspace role
+                {messages.team.roleLabel}
               </label>
               <select
                 id="invite-role-select"
@@ -359,13 +363,15 @@ export function InstadmTeamClient({
               className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e25c30] disabled:opacity-50 cursor-pointer"
             >
               <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-              {inviting ? "Creating..." : "Create invite"}
+              {inviting
+                ? messages.team.creatingInviteButton
+                : messages.team.createInviteButton}
             </button>
           </div>
         </form>
       ) : (
         <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-5 text-xs text-[#6b606e]">
-          You have <strong>Member</strong> read-only team visibility in this workspace. Only Owners and Admins can invite collaborators.
+          {messages.team.memberReadOnlyNote}
         </div>
       )}
 
@@ -374,7 +380,7 @@ export function InstadmTeamClient({
         <div className="flex items-center gap-2">
           <Users className="h-4 w-4 text-[#211b29]" aria-hidden="true" />
           <h2 className="font-editorial text-xl font-bold text-[#211b29]">
-            Workspace members ({initialMembers.length})
+            {t(messages.team.membersHeading, { count: initialMembers.length })}
           </h2>
         </div>
 
@@ -395,12 +401,12 @@ export function InstadmTeamClient({
                     {member.isPrimaryOwner && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[#fef3c7] px-2 py-0.5 text-[10px] font-bold text-[#92400e]">
                         <Crown className="h-3 w-3" aria-hidden="true" />
-                        Primary owner
+                        {messages.team.primaryOwnerBadge}
                       </span>
                     )}
                     {isSelf && (
                       <span className="rounded-full bg-[#e4f1eb] px-2 py-0.5 text-[10px] font-bold text-[#277a67]">
-                        You
+                        {messages.team.youBadge}
                       </span>
                     )}
                   </div>
@@ -431,7 +437,7 @@ export function InstadmTeamClient({
                           onClick={() => void handleTransferOwnership(member)}
                           className="rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] cursor-pointer"
                         >
-                          Make primary owner
+                          {messages.team.makePrimaryOwner}
                         </button>
                       )}
                       <button
@@ -441,7 +447,7 @@ export function InstadmTeamClient({
                         className="inline-flex items-center gap-1 rounded-lg border border-[#f5c2c7] bg-white px-2.5 py-1.5 text-xs font-bold text-[#842029] hover:bg-[#fce8df] cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Remove
+                        {messages.team.removeButton}
                       </button>
                     </>
                   ) : (
@@ -460,10 +466,10 @@ export function InstadmTeamClient({
       {canInvite && (
         <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 space-y-4">
           <h2 className="font-editorial text-xl font-bold text-[#211b29]">
-            Pending invitations ({initialInvitations.length})
+            {t(messages.team.pendingHeading, { count: initialInvitations.length })}
           </h2>
           {initialInvitations.length === 0 ? (
-            <p className="text-xs text-[#6b606e]">No pending workspace invitations.</p>
+            <p className="text-xs text-[#6b606e]">{messages.team.noPending}</p>
           ) : (
             <div className="divide-y divide-[#eee6dc]">
               {initialInvitations.map((inv) => (
@@ -479,16 +485,11 @@ export function InstadmTeamClient({
                         {inv.displayRole}
                       </span>
                     </p>
-                    <p className="text-[11px] text-[#6b606e]">
-                      Expires{" "}
-                      {new Date(inv.expiresAt).toLocaleString("en-US", {
-                        month: "short",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        timeZone: "UTC",
-                      }) + " UTC"}
-                      {inv.invitedByName ? ` · Invited by ${inv.invitedByName}` : ""}
+                    <p className="text-[11px] text-[#6b606e] tabular-nums">
+                      {messages.team.expiresPrefix} {formatUtcDateTime(inv.expiresAt, locale)}
+                      {inv.invitedByName
+                        ? ` · ${messages.team.invitedByPrefix} ${inv.invitedByName}`
+                        : ""}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -499,7 +500,7 @@ export function InstadmTeamClient({
                       className="inline-flex items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Rotate &amp; resend
+                      {messages.team.rotateResendButton}
                     </button>
                     <button
                       type="button"
@@ -507,7 +508,7 @@ export function InstadmTeamClient({
                       onClick={() => void handleRevoke(inv.id)}
                       className="inline-flex items-center gap-1 rounded-lg border border-[#f5c2c7] bg-white px-2.5 py-1.5 text-xs font-bold text-[#842029] hover:bg-[#fce8df] cursor-pointer"
                     >
-                      Revoke
+                      {messages.team.revokeButton}
                     </button>
                   </div>
                 </div>

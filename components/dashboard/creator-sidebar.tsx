@@ -4,15 +4,22 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
   AtSign,
-  Settings,
-  LogOut,
-  Send,
-  Layers,
-  Users,
-  Sparkles,
+  BarChart3,
   ExternalLink,
+  Layers,
+  LayoutGrid,
+  LogOut,
+  MessageSquare,
+  Plug,
+  Send,
+  Settings,
+  Sparkles,
+  Users,
+  Zap,
 } from "lucide-react";
+import { getInstadmMessages, type InstadmLocale } from "@/lib/instadm/i18n";
 import type { InstadmAccessSnapshot } from "@/lib/server/instadm/access";
 
 interface CreatorSidebarProps {
@@ -22,25 +29,45 @@ interface CreatorSidebarProps {
   hasBioWorkspace: boolean;
   instadmSnapshot: InstadmAccessSnapshot;
   bioNavNodes: React.ReactNode;
+  initialInstadmLocale?: InstadmLocale;
 }
 
-function getModeLabel(snapshot: InstadmAccessSnapshot): {
+function getModeLabel(
+  snapshot: InstadmAccessSnapshot,
+  locale: InstadmLocale
+): {
   text: string;
   tone: string;
 } {
+  const m = getInstadmMessages(locale);
   if (snapshot.killswitchActive) {
-    return { text: "Kill switch active", tone: "bg-red-500/20 text-red-200 border-red-400/30" };
+    return {
+      text: m.shell.modeKillswitchLabel,
+      tone: "bg-red-500/20 text-red-200 border-red-400/30",
+    };
   }
   if (snapshot.activeWorkspace?.instadmPaused) {
-    return { text: "Workspace paused", tone: "bg-amber-500/20 text-amber-100 border-amber-400/30" };
+    return {
+      text: m.shell.modePausedLabel,
+      tone: "bg-amber-500/20 text-amber-100 border-amber-400/30",
+    };
   }
   if (snapshot.mode === "LIVE") {
-    return { text: "Live mode", tone: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30" };
+    return {
+      text: m.shell.modeLiveLabel,
+      tone: "bg-emerald-500/20 text-emerald-200 border-emerald-400/30",
+    };
   }
   if (snapshot.mode === "SANDBOX") {
-    return { text: "Sandbox mode", tone: "bg-amber-500/20 text-amber-100 border-amber-300/30" };
+    return {
+      text: m.shell.modeSandboxLabel,
+      tone: "bg-amber-500/20 text-amber-100 border-amber-300/30",
+    };
   }
-  return { text: "Automation locked", tone: "bg-white/10 text-[#dfd6e3] border-white/15" };
+  return {
+    text: m.shell.modeDisabledLabel,
+    tone: "bg-white/10 text-[#dfd6e3] border-white/15",
+  };
 }
 
 export function CreatorSidebar({
@@ -50,20 +77,45 @@ export function CreatorSidebar({
   hasBioWorkspace,
   instadmSnapshot,
   bioNavNodes,
+  initialInstadmLocale = "en",
 }: CreatorSidebarProps) {
   const pathname = usePathname() || "";
   const router = useRouter();
   const isInstadmRoute = pathname.startsWith("/dashboard/automation");
+  const messages = getInstadmMessages(initialInstadmLocale);
 
   const [switching, setSwitching] = useState(false);
   const [switchErr, setSwitchErr] = useState<string | null>(null);
 
-  const instadmNav = [
-    { href: "/dashboard/automation", title: "InstaDM overview", Icon: Send, exact: true },
-    { href: "/dashboard/automation/accounts", title: "Instagram accounts", Icon: AtSign, exact: false },
-    { href: "/dashboard/automation/workspaces", title: "Workspaces", Icon: Layers, exact: false },
-    { href: "/dashboard/automation/team", title: "Team & invites", Icon: Users, exact: false },
-    { href: "/dashboard/settings", title: "Security & MFA", Icon: Settings, exact: false },
+  const instadmGroups = [
+    {
+      heading: messages.nav.sectionEngage,
+      items: [
+        { href: "/dashboard/automation", title: messages.nav.overview, Icon: Send, exact: true },
+        { href: "/dashboard/automation/automations", title: messages.nav.automations, Icon: Zap, exact: false },
+        { href: "/dashboard/automation/inbox", title: messages.nav.inbox, Icon: MessageSquare, exact: false },
+        { href: "/dashboard/automation/content", title: messages.nav.content, Icon: LayoutGrid, exact: false },
+      ],
+    },
+    {
+      heading: messages.nav.sectionAudience,
+      items: [
+        { href: "/dashboard/automation/contacts", title: messages.nav.contacts, Icon: Users, exact: false },
+        { href: "/dashboard/automation/activity", title: messages.nav.activity, Icon: Activity, exact: false },
+        { href: "/dashboard/automation/analytics", title: messages.nav.analytics, Icon: BarChart3, exact: false },
+      ],
+    },
+    {
+      heading: messages.nav.sectionWorkspace,
+      items: [
+        { href: "/dashboard/automation/accounts", title: messages.nav.accounts, Icon: AtSign, exact: false },
+        { href: "/dashboard/automation/integrations", title: messages.nav.integrations, Icon: Plug, exact: false },
+        { href: "/dashboard/automation/workspaces", title: messages.nav.workspaces, Icon: Layers, exact: false },
+        { href: "/dashboard/automation/team", title: messages.nav.team, Icon: Users, exact: false },
+        { href: "/dashboard/automation/settings", title: messages.nav.settings, Icon: Settings, exact: false },
+        { href: "/dashboard/settings", title: messages.nav.securityMfa, Icon: Settings, exact: false },
+      ],
+    },
   ];
 
   async function handleWorkspaceSwitch(targetWorkspaceId: string) {
@@ -78,18 +130,18 @@ export function CreatorSidebar({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setSwitchErr(json?.error?.message || "Could not switch workspace.");
+        setSwitchErr(json?.error?.message || messages.shell.switchWorkspaceError);
         return;
       }
       router.refresh();
     } catch {
-      setSwitchErr("Network error while switching workspace.");
+      setSwitchErr(messages.errors.network);
     } finally {
       setSwitching(false);
     }
   }
 
-  const modeBadge = getModeLabel(instadmSnapshot);
+  const modeBadge = getModeLabel(instadmSnapshot, initialInstadmLocale);
   const activeWs = instadmSnapshot.activeWorkspace;
 
   return (
@@ -107,7 +159,8 @@ export function CreatorSidebar({
             type="submit"
             className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold text-[#f1d9cf] hover:text-white cursor-pointer"
           >
-            <LogOut size={15} aria-hidden="true" /> Sign out
+            <LogOut size={15} aria-hidden="true" />{" "}
+            {isInstadmRoute ? messages.common.signOut : "Sign out"}
           </button>
         </form>
       </div>
@@ -115,7 +168,7 @@ export function CreatorSidebar({
       {/* Product Switcher */}
       <div
         role="group"
-        aria-label="Product switcher"
+        aria-label={isInstadmRoute ? messages.common.productSwitcherLabel : "Product switcher"}
         className="grid grid-cols-2 gap-1 rounded-xl bg-white/10 p-1 text-xs font-bold"
       >
         <Link
@@ -147,7 +200,7 @@ export function CreatorSidebar({
         <div className="space-y-2.5 border-y border-white/15 py-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#c6bac9]">
-              Active workspace
+              {messages.shell.activeWorkspace}
             </span>
             {activeWs && (
               <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-[#ffdfb8]">
@@ -158,7 +211,7 @@ export function CreatorSidebar({
           {instadmSnapshot.workspaces.length > 0 ? (
             <div>
               <label htmlFor="instadm-sidebar-workspace-select" className="sr-only">
-                Select InstaDM workspace
+                {messages.shell.activeWorkspace}
               </label>
               <select
                 id="instadm-sidebar-workspace-select"
@@ -169,7 +222,7 @@ export function CreatorSidebar({
               >
                 {!activeWs && (
                   <option value="" disabled>
-                    Choose workspace…
+                    {messages.shell.selectWorkspacePrompt}
                   </option>
                 )}
                 {instadmSnapshot.workspaces.map((ws) => (
@@ -180,7 +233,7 @@ export function CreatorSidebar({
               </select>
             </div>
           ) : (
-            <p className="text-xs text-[#c6bac9]">No active InstaDM workspace selected.</p>
+            <p className="text-xs text-[#c6bac9]">{messages.shell.noWorkspaceSelected}</p>
           )}
           <div
             className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-bold ${modeBadge.tone}`}
@@ -209,28 +262,37 @@ export function CreatorSidebar({
       {isInstadmRoute ? (
         <nav
           aria-label="Creator navigation"
-          className="flex gap-1 overflow-x-auto pb-3 md:flex-col md:overflow-visible md:pb-0"
+          className="flex flex-col gap-4 pb-3 md:pb-0"
         >
-          {instadmNav.map(({ href, title, Icon, exact }) => {
-            const isActive = exact
-              ? pathname === href
-              : pathname === href || pathname.startsWith(`${href}/`);
-            return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={isActive ? "page" : undefined}
-                className={`flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
-                  isActive
-                    ? "bg-[#ede9dd] font-semibold text-[#211b29]"
-                    : "text-[#e7dfe9] hover:bg-white/10 hover:text-white"
-                }`}
-              >
-                <Icon size={16} aria-hidden="true" />
-                {title}
-              </Link>
-            );
-          })}
+          {instadmGroups.map((group) => (
+            <div key={group.heading} className="space-y-1">
+              <p className="hidden px-3 text-[10px] font-bold uppercase tracking-wider text-[#b6a9bc] md:block">
+                {group.heading}
+              </p>
+              <div className="flex gap-1 overflow-x-auto md:flex-col md:overflow-visible">
+                {group.items.map(({ href, title, Icon, exact }) => {
+                  const isActive = exact
+                    ? pathname === href
+                    : pathname === href || pathname.startsWith(`${href}/`);
+                  return (
+                    <Link
+                      key={href}
+                      href={href}
+                      aria-current={isActive ? "page" : undefined}
+                      className={`flex min-h-10 shrink-0 items-center gap-2.5 rounded-lg px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
+                        isActive
+                          ? "bg-[#ede9dd] font-semibold text-[#211b29]"
+                          : "text-[#e7dfe9] hover:bg-white/10 hover:text-white"
+                      }`}
+                    >
+                      <Icon size={16} aria-hidden="true" />
+                      {title}
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
       ) : (
         bioNavNodes
@@ -241,7 +303,7 @@ export function CreatorSidebar({
           href="/onboarding"
           className="mt-1 hidden rounded-lg border border-white/20 bg-white/10 px-3 py-2.5 text-xs font-semibold text-[#ffdfb8] hover:bg-white/15 md:block"
         >
-          Claim your BioLink handle &rarr;
+          {isInstadmRoute ? messages.common.claimBioHandle : "Claim your BioLink handle"} &rarr;
         </Link>
       )}
 
@@ -252,7 +314,8 @@ export function CreatorSidebar({
           rel="noopener"
           className="mt-auto hidden min-h-11 items-center justify-between rounded-lg bg-[#ede9dd] px-4 text-sm font-bold text-[#211b29] md:flex"
         >
-          Open published site <ExternalLink size={15} aria-hidden="true" />
+          {isInstadmRoute ? messages.common.openPublishedSite : "Open published site"}{" "}
+          <ExternalLink size={15} aria-hidden="true" />
         </Link>
       )}
     </aside>

@@ -157,7 +157,7 @@ function Assert-ExternalHostsReachable([string[]]$hosts, [string]$reason) {
   }
 }
 
-$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e")
+$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e", "instadm_phase6_db", "instadm_phase6_e2e", "instadm_phase7_db", "instadm_phase7_e2e", "instadm_phase8_e2e")
 $suiteScriptMap = @{
   data_api = "scripts\verify-data-api.mjs"
   auth_e2e = "scripts\verify-auth-e2e.mjs"
@@ -168,6 +168,11 @@ $suiteScriptMap = @{
   instadm_phase4_e2e = "scripts\verify-instadm-phase4-e2e.mjs"
   instadm_phase5_db = "scripts\verify-instadm-phase5-db.mjs"
   instadm_phase5_e2e = "scripts\verify-instadm-phase5-e2e.mjs"
+  instadm_phase6_db = "scripts\verify-instadm-phase6-db.mjs"
+  instadm_phase6_e2e = "scripts\verify-instadm-phase6-e2e.mjs"
+  instadm_phase7_db = "scripts\verify-instadm-phase7-db.mjs"
+  instadm_phase7_e2e = "scripts\verify-instadm-phase7-e2e.mjs"
+  instadm_phase8_e2e = "scripts\verify-instadm-phase8-e2e.mjs"
 }
 
 if ($StaticOnly) {
@@ -419,7 +424,10 @@ if ($needsDatabase) {
         "supabase/tests/instadm_phase3_workspaces_invites_mfa.sql",
         "supabase/tests/instadm_phase4_accounts.sql",
         "supabase/tests/instadm_phase5_webhooks_and_queues.sql",
-        "supabase/tests/instadm_phase5_1_remediation.sql"
+        "supabase/tests/instadm_phase5_1_remediation.sql",
+        "supabase/tests/instadm_phase6_automation_engine.sql",
+        "supabase/tests/instadm_phase7_outbound_engine.sql",
+        "supabase/tests/instadm_phase8_analytics.sql"
       )
       $sqlFiles = @(
         Get-ChildItem -LiteralPath (Join-Path $webRoot "supabase\tests") -Filter "*.sql" -File |
@@ -433,7 +441,7 @@ if ($needsDatabase) {
           }
       )
       $missingRequired = @($requiredSqlFiles | Where-Object { $sqlFiles -notcontains $_ })
-      if ($sqlFiles.Count -lt 9 -or $missingRequired.Count -gt 0) {
+      if ($sqlFiles.Count -lt 12 -or $missingRequired.Count -gt 0) {
         $dbLines += "SQL discovery safety failure: count=$($sqlFiles.Count), missing=$($missingRequired -join ', ')"
         $allSqlPassed = $false
       } else {
@@ -850,6 +858,38 @@ try {
                 "/admin/login", "/api/webhooks/instagram"
               )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
             }
+            "instadm_phase6_e2e" {
+              foreach ($p in @(
+                "/signin", "/auth/continue", "/dashboard", "/dashboard/bio",
+                "/dashboard/automation", "/dashboard/automation/accounts",
+                "/dashboard/automation/automations", "/dashboard/automation/automations/new",
+                "/dashboard/automation/contacts", "/dashboard/automation/activity",
+                "/dashboard/automation/integrations", "/l/warmtest"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "instadm_phase7_e2e" {
+              foreach ($p in @(
+                "/signin", "/admin/login", "/dashboard/automation",
+                "/dashboard/automation/accounts", "/dashboard/automation/automations/new",
+                "/dashboard/automation/activity", "/l/warmtest"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "instadm_phase8_e2e" {
+              foreach ($p in @(
+                "/signin", "/auth/continue", "/dashboard", "/dashboard/bio",
+                "/dashboard/automation", "/dashboard/automation/accounts",
+                "/dashboard/automation/automations", "/dashboard/automation/automations/new",
+                "/dashboard/automation/inbox", "/dashboard/automation/content",
+                "/dashboard/automation/contacts", "/dashboard/automation/activity",
+                "/dashboard/automation/analytics", "/dashboard/automation/settings",
+                "/dashboard/automation/integrations", "/dashboard/automation/team",
+                "/dashboard/automation/workspaces",
+                "/api/instadm/queue/status",
+                "/api/instagram/accounts/00000000-0000-4000-8000-000000000000/webhook-status",
+                "/api/instagram/accounts/00000000-0000-4000-8000-000000000000/diagnostics",
+                "/l/warmtest"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
             "bio_media_e2e" {
               foreach ($p in @("/signin", "/auth/continue", "/onboarding", "/dashboard/bio", "/dashboard/media")) {
                 if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) }
@@ -890,6 +930,10 @@ try {
           }
           $warmClient.Dispose()
           $warmHandler.Dispose()
+
+          if ($suiteName -in $cloudinarySuites) {
+            Assert-ExternalHostsReachable @("api.cloudinary.com") "required immediately before running $suiteName"
+          }
 
           $scriptPath = $suiteScriptMap[$suiteName]
           Write-Host "  -> Running $suiteName ($scriptPath)..." -ForegroundColor Cyan

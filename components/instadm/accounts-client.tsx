@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Copy,
   Image as ImageIcon,
+  LayoutGrid,
   Loader2,
   MessageSquare,
   Pause,
@@ -37,6 +38,11 @@ import type {
 import type { WorkspaceQueueSummaryDto } from "@/lib/server/instadm/queue/types";
 import type { ConnectionWebhookDiagnosticsDto } from "@/lib/server/instadm/webhooks/diagnostics";
 import type { SandboxSimulatedEventKind } from "@/lib/server/instadm/webhooks/sandbox-fixtures";
+import type { InstadmMessages } from "@/lib/instadm/i18n";
+import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import { useInstadmI18n } from "@/components/instadm/i18n-context";
+import { InstadmStatusPill } from "@/components/instadm/primitives";
+import { formatUtcDateTime } from "@/components/instadm/ui-helpers";
 
 type ActiveTab = "diagnostics" | "media" | "inbox" | "simulator" | "sandbox_log";
 
@@ -78,18 +84,7 @@ const OAUTH_ERROR_COPY: Record<string, string> = {
 };
 
 function formatDateTime(iso: string | null): string {
-  if (!iso) return "—";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return "—";
-  return (
-    new Date(ms).toLocaleString("en-US", {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      timeZone: "UTC",
-    }) + " UTC"
-  );
+  return formatUtcDateTime(iso);
 }
 
 function extractApiError(body: unknown, fallback: string): { code: string | null; text: string } {
@@ -132,34 +127,37 @@ function InstagramGlyph({ className }: { className?: string }) {
   );
 }
 
-function tokenHealthBadge(health: InstagramAccountDto["tokenHealth"]): {
+function tokenHealthBadge(
+  health: InstagramAccountDto["tokenHealth"],
+  copy: InstadmMessages["accounts"]
+): {
   label: string;
   tone: string;
 } {
   switch (health) {
     case "healthy":
       return {
-        label: "Token healthy",
+        label: copy.tokenHealthy,
         tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
       };
     case "expiring_soon":
       return {
-        label: "Expiring soon",
+        label: copy.tokenExpiringSoon,
         tone: "border-amber-200 bg-amber-50 text-amber-800",
       };
     case "expired":
       return {
-        label: "Token expired",
+        label: copy.tokenExpired,
         tone: "border-rose-200 bg-rose-50 text-rose-800",
       };
     case "revoked":
       return {
-        label: "Token revoked",
+        label: copy.tokenRevoked,
         tone: "border-rose-200 bg-rose-50 text-rose-800",
       };
     default:
       return {
-        label: "Needs re-auth",
+        label: copy.tokenNeedsReauth,
         tone: "border-rose-200 bg-rose-50 text-rose-800",
       };
   }
@@ -175,6 +173,8 @@ export function InstadmAccountsClient({
   oauthErrorParam,
 }: AccountsClientProps) {
   const router = useRouter();
+  const hydrated = useIsHydrated();
+  const { locale, messages: copy, t } = useInstadmI18n();
   const [accounts, setAccounts] = useState<InstagramAccountDto[]>(initialAccounts);
   const [webhookStatus, setWebhookStatus] = useState(initialWebhookStatus);
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -820,6 +820,57 @@ export function InstadmAccountsClient({
     }
   }
 
+  async function handleRunSandboxWorkers() {
+    if (!activeWorkspace || !permissions.has("automations.write")) return;
+    setPendingAction("workers");
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/instadm/sandbox/workers/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: activeWorkspace.id,
+          includeScopeSync: true,
+          maxRounds: 4,
+        }),
+      });
+      const body = (await res.json()) as {
+        summary?: {
+          inboundProcessed?: number;
+          inbound?: { processed?: number; deliveriesCreated?: number };
+          outbound?: { sent?: number; awaitingResponse?: number; outcomeUnknown?: number };
+          scopesBound?: number;
+          bufferBound?: number;
+          scopeSync?: { nextPostBound?: number; bufferBound?: number };
+        };
+      };
+      if (!res.ok || !body.summary) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, "Could not process sandbox queues.").text,
+        });
+        return;
+      }
+      const processed =
+        body.summary.inboundProcessed ?? body.summary.inbound?.processed ?? 0;
+      const sent = body.summary.outbound?.sent ?? 0;
+      const awaiting = body.summary.outbound?.awaitingResponse ?? 0;
+      const bound =
+        (body.summary.scopesBound ?? body.summary.scopeSync?.nextPostBound ?? 0) +
+        (body.summary.bufferBound ?? body.summary.scopeSync?.bufferBound ?? 0);
+      setFeedback({
+        type: "success",
+        text: `Processed ${processed} inbound job(s), sent ${sent} automated DM(s), ${awaiting} awaiting tap, ${bound} post scope(s) bound.`,
+      });
+      await Promise.all([
+        reloadAccounts(),
+        selectedAccount ? loadDiagnostics(selectedAccount.id) : Promise.resolve(),
+      ]);
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
   function handleCopyUrl(key: string, value: string) {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       void navigator.clipboard.writeText(value);
@@ -874,9 +925,9 @@ export function InstadmAccountsClient({
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-hydrated={hydrated ? "true" : "false"}>
       {/* Header bar */}
-      <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 shadow-xs">
+      <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -892,22 +943,25 @@ export function InstadmAccountsClient({
               >
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
                 {mode === "SANDBOX"
-                  ? "Sandbox Simulator Mode"
+                  ? copy.accounts.modeSandbox
                   : mode === "LIVE"
-                    ? "Live Instagram API"
-                    : "Mode Disabled"}
+                    ? copy.accounts.modeLive
+                    : copy.accounts.modeDisabled}
               </span>
-              <span className="rounded-full border border-[#e5dcd1] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#5a5064]">
-                Workspace: {activeWorkspace.name} ({activeWorkspace.role})
-              </span>
+              <InstadmStatusPill tone="neutral">
+                {t(copy.accounts.workspaceBadge, {
+                  name: activeWorkspace.name,
+                  role: activeWorkspace.role,
+                })}
+              </InstadmStatusPill>
             </div>
-            <h2 className="text-xl font-extrabold tracking-tight text-[#211b29]">
-              Connected Instagram accounts
-            </h2>
-            <p className="max-w-2xl text-sm text-[#6b6172]">
+            <h1 className="font-editorial text-2xl sm:text-3xl font-bold tracking-[-0.02em] text-[#211b29]">
+              {copy.accounts.title}
+            </h1>
+            <p className="max-w-2xl text-sm leading-relaxed text-[#615767]">
               {mode === "SANDBOX"
-                ? "Connect offline practice accounts backed by PostgreSQL to test multi-account switching, simulated comments, inbox replies, and 24-hour messaging rules without touching live Meta Graph endpoints."
-                : "Connect Creator or Business Instagram accounts via official Instagram Login, verify token expiration, and inspect Meta webhook delivery diagnostics."}
+                ? copy.accounts.subtitleSandbox
+                : copy.accounts.subtitleLive}
             </p>
           </div>
 
@@ -920,8 +974,8 @@ export function InstadmAccountsClient({
                     type="text"
                     value={sandboxUsername}
                     onChange={(e) => setSandboxUsername(e.target.value)}
-                    placeholder="Optional @handle (e.g. brand_studio)"
-                    aria-label="Sandbox Instagram username"
+                    placeholder={copy.accounts.sandboxPlaceholder}
+                    aria-label={copy.accounts.sandboxAriaLabel}
                     data-testid="sandbox-username-input"
                     className="min-h-10 rounded-lg border border-[#d6ccbe] bg-white px-3 py-2 text-xs text-[#211b29] placeholder:text-[#9c91a4] focus:border-[#211b29] focus:outline-none"
                   />
@@ -930,14 +984,14 @@ export function InstadmAccountsClient({
                     onClick={() => void handleConnectSandbox()}
                     disabled={pendingAction === "connect_sandbox"}
                     data-testid="connect-sandbox-btn"
-                    className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
+                    className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#211b29] cursor-pointer"
                   >
                     {pendingAction === "connect_sandbox" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     ) : (
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    Connect sandbox account
+                    {copy.accounts.connectSandbox}
                   </button>
                 </>
               ) : (
@@ -946,14 +1000,14 @@ export function InstadmAccountsClient({
                   onClick={() => void handleConnectLiveOAuth()}
                   disabled={pendingAction === "connect_live"}
                   data-testid="connect-live-oauth-btn"
-                  className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31] disabled:opacity-60"
+                  className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#211b29] cursor-pointer"
                 >
                   {pendingAction === "connect_live" ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
                     <InstagramGlyph className="h-3.5 w-3.5" />
                   )}
-                  Connect Instagram account
+                  {copy.accounts.connectLive}
                 </button>
               )}
             </div>
@@ -966,8 +1020,7 @@ export function InstadmAccountsClient({
             className="mt-4 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
           >
             <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-            Read-only access: your Member role can inspect connected Instagram accounts and
-            conversations, while Admins and Owners manage connections and settings.
+            {copy.accounts.memberReadOnlyNotice}
           </div>
         )}
 
@@ -996,7 +1049,7 @@ export function InstadmAccountsClient({
       {/* Connected accounts grid */}
       {!canRead ? (
         <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 text-sm text-[#6b6172]">
-          You do not have permission to view connected Instagram channels in this workspace.
+          {copy.accounts.noPermission}
         </section>
       ) : accounts.length === 0 ? (
         <section
@@ -1006,20 +1059,20 @@ export function InstadmAccountsClient({
           <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-[#f5ede2] text-[#211b29]">
             <InstagramGlyph className="h-5 w-5" />
           </div>
-          <h3 className="mt-3 text-base font-extrabold text-[#211b29]">
-            No Instagram accounts connected yet
+          <h3 className="mt-3 font-editorial text-lg font-bold text-[#211b29]">
+            {copy.accounts.emptyTitle}
           </h3>
           <p className="mx-auto mt-1 max-w-md text-xs text-[#6b6172]">
             {mode === "SANDBOX"
-              ? "Click “Connect sandbox account” above to provision an offline practice Instagram account with seeded posts and inbox threads."
-              : "Connect your first Instagram Creator or Business account to inspect media, inbox threads, and Meta webhook diagnostics."}
+              ? copy.accounts.emptyBodySandbox
+              : copy.accounts.emptyBodyLive}
           </p>
         </section>
       ) : (
         <section className="grid gap-4 md:grid-cols-2">
           {accounts.map((acc) => {
             const isSelected = selectedAccount?.id === acc.id;
-            const health = tokenHealthBadge(acc.tokenHealth);
+            const health = tokenHealthBadge(acc.tokenHealth, copy.accounts);
             const monogram = (acc.username || "IG").slice(0, 2).toUpperCase();
             return (
               <article
@@ -1070,7 +1123,9 @@ export function InstadmAccountsClient({
                         : "border border-[#d6ccbe] bg-white text-[#211b29] hover:bg-[#f5ede2]"
                     }`}
                   >
-                    {isSelected ? "Selected" : "Inspect"}
+                    {isSelected
+                      ? copy.accounts.selectedBadge
+                      : copy.accounts.inspectButton}
                   </button>
                 </div>
 
@@ -1085,7 +1140,9 @@ export function InstadmAccountsClient({
                           : "border-rose-200 bg-rose-50 text-rose-800"
                     }`}
                   >
-                    {acc.isPaused ? "Paused" : `Status: ${acc.status}`}
+                    {acc.isPaused
+                      ? copy.accounts.statusPaused
+                      : t(copy.accounts.statusLabel, { status: acc.status })}
                   </span>
                   <span className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${health.tone}`}>
                     {health.label}
@@ -1097,25 +1154,44 @@ export function InstadmAccountsClient({
                         : "border-amber-200 bg-amber-50 text-amber-800"
                     }`}
                   >
-                    {acc.webhookSubscribed ? "Webhook active" : "Webhook unsubscribed"}
+                    {acc.webhookSubscribed
+                      ? copy.accounts.webhookActive
+                      : copy.accounts.webhookUnsubscribed}
                   </span>
                   {acc.waitingForEvents && (
                     <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                      Waiting for webhook events
+                      {copy.accounts.waitingForEvents}
                     </span>
                   )}
                 </div>
 
                 <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-[#6b6172]">
                   <div>
-                    <dt className="font-semibold text-[#877c8f]">Expires</dt>
-                    <dd className="text-[#211b29]">{formatDateTime(acc.tokenExpiresAt)}</dd>
+                    <dt className="font-semibold text-[#5e5466]">
+                      {copy.accounts.expiresLabel}
+                    </dt>
+                    <dd className="text-[#211b29] tabular-nums">
+                      {formatUtcDateTime(acc.tokenExpiresAt, locale)}
+                    </dd>
                   </div>
                   <div>
-                    <dt className="font-semibold text-[#877c8f]">Last webhook</dt>
-                    <dd className="text-[#211b29]">{formatDateTime(acc.lastWebhookReceivedAt)}</dd>
+                    <dt className="font-semibold text-[#5e5466]">
+                      {copy.accounts.lastWebhookLabel}
+                    </dt>
+                    <dd className="text-[#211b29] tabular-nums">
+                      {formatUtcDateTime(acc.lastWebhookReceivedAt, locale)}
+                    </dd>
                   </div>
                 </dl>
+
+                {acc.cooldownUntil && (
+                  <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950 tabular-nums">
+                    {t(copy.accounts.cooldownNotice, {
+                      date: formatUtcDateTime(acc.cooldownUntil, locale),
+                    })}
+                    {acc.cooldownReason ? ` (${acc.cooldownReason})` : ""}
+                  </p>
+                )}
 
                 {acc.lastErrorMessage && (
                   <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800">
@@ -1133,15 +1209,17 @@ export function InstadmAccountsClient({
                         onClick={() => void handleTogglePause(acc)}
                         disabled={pendingAction === `pause:${acc.id}`}
                         data-testid="toggle-pause-btn"
-                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60 cursor-pointer"
                       >
                         {acc.isPaused ? (
                           <>
-                            <Play className="h-3 w-3" aria-hidden="true" /> Resume
+                            <Play className="h-3 w-3" aria-hidden="true" />{" "}
+                            {copy.accounts.resumeAction}
                           </>
                         ) : (
                           <>
-                            <Pause className="h-3 w-3" aria-hidden="true" /> Pause
+                            <Pause className="h-3 w-3" aria-hidden="true" />{" "}
+                            {copy.accounts.pauseAction}
                           </>
                         )}
                       </button>
@@ -1151,9 +1229,10 @@ export function InstadmAccountsClient({
                         onClick={() => void handleRefreshToken(acc)}
                         disabled={pendingAction === `refresh:${acc.id}`}
                         data-testid="refresh-token-btn"
-                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60 cursor-pointer"
                       >
-                        <RefreshCw className="h-3 w-3" aria-hidden="true" /> Refresh
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />{" "}
+                        {copy.accounts.refreshAction}
                       </button>
 
                       <button
@@ -1161,9 +1240,10 @@ export function InstadmAccountsClient({
                         onClick={() => void handleResubscribe(acc)}
                         disabled={pendingAction === `subscribe:${acc.id}`}
                         data-testid="resubscribe-webhook-btn"
-                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60 cursor-pointer"
                       >
-                        <Webhook className="h-3 w-3" aria-hidden="true" /> Webhook
+                        <Webhook className="h-3 w-3" aria-hidden="true" />{" "}
+                        {copy.accounts.webhookAction}
                       </button>
                     </>
                   )}
@@ -1174,9 +1254,9 @@ export function InstadmAccountsClient({
                       onClick={() => void handleReconnect(acc)}
                       disabled={pendingAction === `reconnect:${acc.id}`}
                       data-testid="reconnect-btn"
-                      className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                      className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60 cursor-pointer"
                     >
-                      Reconnect
+                      {copy.accounts.reconnectAction}
                     </button>
                   )}
 
@@ -1188,16 +1268,16 @@ export function InstadmAccountsClient({
                           onClick={() => void handleDisconnect(acc)}
                           disabled={pendingAction === `disconnect:${acc.id}`}
                           data-testid="confirm-disconnect-btn"
-                          className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
                         >
-                          Confirm disconnect
+                          {copy.accounts.confirmDisconnectAction}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDisconnectId(null)}
-                          className="inline-flex min-h-8 items-center rounded-lg border border-[#d6ccbe] bg-white px-2 py-1 text-[11px] font-semibold text-[#6b6172]"
+                          className="inline-flex min-h-8 items-center rounded-lg border border-[#d6ccbe] bg-white px-2 py-1 text-[11px] font-semibold text-[#6b6172] cursor-pointer"
                         >
-                          Cancel
+                          {copy.accounts.cancelAction}
                         </button>
                       </div>
                     ) : (
@@ -1205,9 +1285,10 @@ export function InstadmAccountsClient({
                         type="button"
                         onClick={() => setConfirmDisconnectId(acc.id)}
                         data-testid="disconnect-btn"
-                        className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                        className="ml-auto inline-flex min-h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                       >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" /> Disconnect
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />{" "}
+                        {copy.accounts.disconnectAction}
                       </button>
                     )
                   )}
@@ -1225,25 +1306,57 @@ export function InstadmAccountsClient({
           className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5dcd1] pb-4">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#877c8f]">
-                Active Inspector · @{selectedAccount.username}
+            <div className="space-y-1">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#5e5466]">
+                {t(copy.accounts.inspectorEyebrow, {
+                  username: selectedAccount.username,
+                })}
               </p>
-              <h3 className="text-base font-extrabold text-[#211b29]">
-                Account Workspace &amp; Diagnostics
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-editorial text-lg font-bold text-[#211b29]">
+                  {copy.accounts.inspectorTitle}
+                </h2>
+                <Link
+                  href="/dashboard/automation/inbox"
+                  data-testid="accounts-open-inbox-link"
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-[#dfd5c7] bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2]"
+                >
+                  <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                  {copy.accounts.openStandaloneInbox}
+                </Link>
+                <Link
+                  href="/dashboard/automation/content"
+                  data-testid="accounts-open-content-link"
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-[#dfd5c7] bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2]"
+                >
+                  <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                  {copy.accounts.browseContent}
+                </Link>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  { id: "inbox", label: "Inbox", icon: MessageSquare },
-                  { id: "media", label: "Media Feed", icon: ImageIcon },
-                  { id: "diagnostics", label: "Diagnostics", icon: Activity },
+                  { id: "inbox", label: copy.accounts.tabInbox, icon: MessageSquare },
+                  { id: "media", label: copy.accounts.tabMedia, icon: ImageIcon },
+                  {
+                    id: "diagnostics",
+                    label: copy.accounts.tabDiagnostics,
+                    icon: Activity,
+                  },
                   ...(selectedAccount.providerMode === "sandbox"
                     ? [
-                        { id: "simulator", label: "Simulator", icon: Sparkles },
-                        { id: "sandbox_log", label: "Sandbox Log", icon: ShieldCheck },
+                        {
+                          id: "simulator",
+                          label: copy.accounts.tabSimulator,
+                          icon: Sparkles,
+                        },
+                        {
+                          id: "sandbox_log",
+                          label: copy.accounts.tabSandboxLog,
+                          icon: ShieldCheck,
+                        },
                       ]
                     : []),
                 ] as const
@@ -1288,7 +1401,7 @@ export function InstadmAccountsClient({
                   </button>
                 </div>
                 {conversations.length === 0 ? (
-                  <p className="py-4 text-xs text-[#877c8f]">
+                  <p className="py-4 text-xs text-[#5e5466]">
                     {pendingAction === "inbox"
                       ? "Loading threads..."
                       : "No conversations available yet."}
@@ -1335,7 +1448,7 @@ export function InstadmAccountsClient({
                   )}
 
                   {messages.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-[#877c8f]">
+                    <p className="py-6 text-center text-xs text-[#5e5466]">
                       Select a conversation to view messages.
                     </p>
                   ) : (
@@ -1353,7 +1466,7 @@ export function InstadmAccountsClient({
                           <p>{msg.text}</p>
                           <span
                             className={`mt-1 block text-[10px] ${
-                              msg.fromSelf ? "text-white/70" : "text-[#877c8f]"
+                              msg.fromSelf ? "text-white/70" : "text-[#5e5466]"
                             }`}
                           >
                             {msg.fromSelf ? "You" : "Contact"} · {formatDateTime(msg.createdAt)}
@@ -1414,7 +1527,7 @@ export function InstadmAccountsClient({
                           <span className="rounded bg-[#f5ede2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#5a5064]">
                             {item.mediaType}
                           </span>
-                          <span className="font-mono text-[10px] text-[#877c8f]">
+                          <span className="font-mono text-[10px] text-[#5e5466]">
                             {item.id}
                           </span>
                         </div>
@@ -1422,7 +1535,7 @@ export function InstadmAccountsClient({
                           {item.caption || "(No caption)"}
                         </p>
                       </div>
-                      <p className="mt-3 text-[11px] text-[#877c8f]">
+                      <p className="mt-3 text-[11px] text-[#5e5466]">
                         {formatDateTime(item.publishedAt)}
                       </p>
                     </div>
@@ -1456,26 +1569,26 @@ export function InstadmAccountsClient({
                 <div data-testid="diagnostics-report" className="space-y-4">
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="rounded-xl border border-[#e5dcd1] bg-white p-3">
-                      <div className="text-[11px] font-semibold text-[#877c8f]">App credentials</div>
+                      <div className="text-[11px] font-semibold text-[#5e5466]">App credentials</div>
                       <div className="mt-1 text-sm font-extrabold text-[#211b29]">
                         {diagnostics.appCredentials}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#e5dcd1] bg-white p-3">
-                      <div className="text-[11px] font-semibold text-[#877c8f]">Token decryption</div>
+                      <div className="text-[11px] font-semibold text-[#5e5466]">Token decryption</div>
                       <div className="mt-1 text-sm font-extrabold text-[#211b29]">
                         {diagnostics.credentialDecryptionOk ? "OK (AEAD)" : "Failed"}
                         {diagnostics.needsKeyRotation ? " · Rotation pending" : ""}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#e5dcd1] bg-white p-3">
-                      <div className="text-[11px] font-semibold text-[#877c8f]">Provider probe</div>
+                      <div className="text-[11px] font-semibold text-[#5e5466]">Provider probe</div>
                       <div className="mt-1 text-sm font-extrabold text-[#211b29]">
                         {diagnostics.apiReachable ? "Reachable" : diagnostics.apiErrorCode || "Unreachable"}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#e5dcd1] bg-white p-3">
-                      <div className="text-[11px] font-semibold text-[#877c8f]">Webhook verified</div>
+                      <div className="text-[11px] font-semibold text-[#5e5466]">Webhook verified</div>
                       <div className="mt-1 text-sm font-extrabold text-[#211b29]">
                         {formatDateTime(
                           diagnostics.webhookGlobalStatus.verifiedAt ?? webhookStatus.verifiedAt
@@ -1498,7 +1611,7 @@ export function InstadmAccountsClient({
                             <span className="font-mono text-[11px] text-[#211b29]">
                               {entry.action}
                             </span>
-                            <span className="text-[11px] text-[#877c8f]">
+                            <span className="text-[11px] text-[#5e5466]">
                               {formatDateTime(entry.createdAt)}
                             </span>
                           </li>
@@ -1547,49 +1660,84 @@ export function InstadmAccountsClient({
 
                   <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
                     <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2.5">
-                      <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Received</div>
+                      <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Received</div>
                       <div data-testid="webhook-counter-received" className="mt-0.5 text-sm font-extrabold text-[#211b29]">
                         {webhookDiag.counters.received}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2.5">
-                      <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Enqueued</div>
+                      <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Enqueued</div>
                       <div data-testid="webhook-counter-enqueued" className="mt-0.5 text-sm font-extrabold text-emerald-700">
                         {webhookDiag.counters.enqueued}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2.5">
-                      <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Duplicates</div>
+                      <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Duplicates</div>
                       <div data-testid="webhook-counter-duplicates" className="mt-0.5 text-sm font-extrabold text-[#211b29]">
                         {webhookDiag.counters.duplicates}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2.5">
-                      <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Ignored</div>
+                      <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Ignored</div>
                       <div className="mt-0.5 text-sm font-extrabold text-[#6b6172]">
                         {webhookDiag.counters.ignored}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2.5">
-                      <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Pending jobs</div>
+                      <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Pending jobs</div>
                       <div data-testid="webhook-counter-pending" className="mt-0.5 text-sm font-extrabold text-[#211b29]">
                         {queueSummary?.inboundQueue.pendingTotal ?? webhookDiag.counters.pendingJobs}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2.5">
-                      <div className="text-[10px] font-semibold uppercase text-[#877c8f]">Failed / DLQ</div>
+                      <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Failed / DLQ</div>
                       <div className="mt-0.5 text-sm font-extrabold text-rose-700">
                         {webhookDiag.counters.failedEvents} / {queueSummary?.inboundQueue.deadLetter ?? webhookDiag.counters.deadLetterJobs}
                       </div>
                     </div>
                   </div>
 
+                  {queueSummary && (
+                    <div className="grid gap-2 sm:grid-cols-5">
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Outbound ready</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-[#211b29]">
+                          {queueSummary.outboundQueue.ready}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Delayed</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-[#211b29]">
+                          {queueSummary.outboundQueue.delayed}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Sent</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-emerald-700">
+                          {queueSummary.outboundQueue.sent}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Outbound DLQ</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-rose-700">
+                          {queueSummary.outboundQueue.deadLetter}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#efe7dc] bg-[#fffdf8] p-2">
+                        <div className="text-[10px] font-semibold uppercase text-[#5e5466]">Unconfirmed</div>
+                        <div className="mt-0.5 text-xs font-extrabold text-amber-800">
+                          {queueSummary.outboundQueue.outcomeUnknown}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-[#5a5064]">
                       Recent sanitized inbound events
                     </h5>
                     {webhookDiag.recentEvents.length === 0 ? (
-                      <p className="mt-2 text-xs text-[#877c8f]">
+                      <p className="mt-2 text-xs text-[#5e5466]">
                         No inbound events recorded for this account yet.
                       </p>
                     ) : (
@@ -1634,7 +1782,7 @@ export function InstadmAccountsClient({
                                   <p className="text-[11px] text-[#5a5064]">{preview}</p>
                                 )}
                               </div>
-                              <div className="text-right text-[10px] text-[#877c8f]">
+                              <div className="text-right text-[10px] text-[#5e5466]">
                                 <div className="font-mono">corr:{ev.correlationId.slice(0, 10)}</div>
                                 <div>{formatDateTime(ev.receivedAt)}</div>
                               </div>
@@ -1790,21 +1938,40 @@ export function InstadmAccountsClient({
                     </button>
                   </div>
 
-                  {canManage && (
-                    <button
-                      type="submit"
-                      disabled={pendingAction === "simulate" || !simText.trim()}
-                      data-testid="sim-submit-btn"
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
-                    >
-                      {pendingAction === "simulate" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      Simulate inbound event
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {permissions.has("automations.write") && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRunSandboxWorkers()}
+                        disabled={pendingAction === "workers"}
+                        data-testid="sim-run-workers-btn"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#d6ccbe] bg-[#fffdf8] px-3.5 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+                      >
+                        {pendingAction === "workers" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Process Sandbox Queues
+                      </button>
+                    )}
+
+                    {canManage && (
+                      <button
+                        type="submit"
+                        disabled={pendingAction === "simulate" || !simText.trim()}
+                        data-testid="sim-submit-btn"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
+                      >
+                        {pendingAction === "simulate" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Simulate inbound event
+                      </button>
+                    )}
+                  </div>
                 </div>
               </form>
 
@@ -1821,19 +1988,33 @@ export function InstadmAccountsClient({
                       : ""}
                     .
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetConvId = simResult.conversationId;
-                      resetInspectorData();
-                      activeConvRef.current = targetConvId;
-                      setActiveConversationId(targetConvId);
-                      setActiveTab("inbox");
-                    }}
-                    className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white"
-                  >
-                    Open Inbox thread
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href="/dashboard/automation/activity"
+                      className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      View Activity
+                    </Link>
+                    <Link
+                      href="/dashboard/automation/contacts"
+                      className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      View Contacts
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetConvId = simResult.conversationId;
+                        resetInspectorData();
+                        activeConvRef.current = targetConvId;
+                        setActiveConversationId(targetConvId);
+                        setActiveTab("inbox");
+                      }}
+                      className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white"
+                    >
+                      Open Inbox thread
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1865,7 +2046,7 @@ export function InstadmAccountsClient({
                               ? ` (${entry.recipient_external_id})`
                               : ""}
                         </span>
-                        <span className="text-[11px] text-[#877c8f]">
+                        <span className="text-[11px] text-[#5e5466]">
                           {formatDateTime(entry.created_at)}
                         </span>
                       </div>
@@ -1926,7 +2107,7 @@ export function InstadmAccountsClient({
               </div>
             ))}
           </div>
-          <p className="text-[11px] text-[#877c8f]">
+          <p className="text-[11px] text-[#5e5466]">
             Required Instagram Login scopes:{" "}
             <code>
               instagram_business_basic, instagram_business_manage_comments,

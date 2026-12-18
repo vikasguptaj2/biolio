@@ -184,7 +184,19 @@ export async function destroyCloudinaryAuthenticatedAsset(
       lastFailure = { ok: false, reason: "CLOUDINARY_NETWORK_ERROR" };
       if (attempt >= maxAttempts) {
         if (!options.fetchImpl) {
-          console.warn("[cloudinary] destroy network failure", { attempt });
+          const errName = error instanceof Error ? error.name : "UnknownError";
+          const causeCode =
+            error instanceof Error &&
+            error.cause &&
+            typeof error.cause === "object" &&
+            "code" in error.cause
+              ? String((error.cause as { code?: unknown }).code || "")
+              : "";
+          console.warn("[cloudinary] destroy network failure", {
+            attempt,
+            errName,
+            ...(causeCode ? { causeCode } : {}),
+          });
         }
         return lastFailure;
       }

@@ -46,6 +46,22 @@ export function resolveInstagramProviderForMode(
   );
 }
 
+export function resolveInstagramProviderForConnectionMode(
+  providerMode: InstadmProviderMode,
+  options?: {
+    envConfig?: InstadmProviderEnvConfig;
+    fetchImpl?: typeof fetch;
+  }
+): ChannelProvider {
+  const operatingMode: InstadmOperatingMode =
+    providerMode === "sandbox"
+      ? "SANDBOX"
+      : providerMode === "live"
+        ? "LIVE"
+        : "DISABLED";
+  return resolveInstagramProviderForMode(operatingMode, options);
+}
+
 export function assertConnectionMatchesOperatingMode(
   workspaceMode: InstadmOperatingMode,
   connectionProviderMode: string

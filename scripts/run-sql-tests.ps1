@@ -66,7 +66,10 @@ $requiredSqlFiles = @(
   "supabase/tests/instadm_phase3_workspaces_invites_mfa.sql",
   "supabase/tests/instadm_phase4_accounts.sql",
   "supabase/tests/instadm_phase5_webhooks_and_queues.sql",
-  "supabase/tests/instadm_phase5_1_remediation.sql"
+  "supabase/tests/instadm_phase5_1_remediation.sql",
+  "supabase/tests/instadm_phase6_automation_engine.sql",
+  "supabase/tests/instadm_phase7_outbound_engine.sql",
+  "supabase/tests/instadm_phase8_analytics.sql"
 )
 $discoveredSqlFiles = @(
   Get-ChildItem -LiteralPath (Join-Path $webRoot "supabase\tests") -Filter "*.sql" -File |
@@ -79,8 +82,8 @@ $discoveredSqlFiles = @(
       else { "9_" + $name }
     }
 )
-if ($discoveredSqlFiles.Count -lt 9) {
-  throw "SAFETY_ABORT: Expected at least 9 SQL fixtures in supabase/tests, found $($discoveredSqlFiles.Count)."
+if ($discoveredSqlFiles.Count -lt 11) {
+  throw "SAFETY_ABORT: Expected at least 11 SQL fixtures in supabase/tests, found $($discoveredSqlFiles.Count)."
 }
 foreach ($reqSql in $requiredSqlFiles) {
   if ($discoveredSqlFiles -notcontains $reqSql) {

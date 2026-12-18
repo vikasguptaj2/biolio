@@ -271,6 +271,8 @@ export async function POST(request: NextRequest) {
                   status: "revoked",
                   webhook_subscribed: false,
                   is_paused: true,
+                  cooldown_until: null,
+                  cooldown_reason: null,
                   ig_username: "deleted",
                   profile_picture_url: null,
                   updated_at: nowIso,
@@ -279,7 +281,26 @@ export async function POST(request: NextRequest) {
             }
             await db
               .from("automation_rules")
-              .update({ is_enabled: false, updated_at: nowIso })
+              .update({ is_enabled: false, status: "PAUSED", updated_at: nowIso })
+              .eq("workspace_id", row.workspace_id);
+            await db
+              .from("instadm_rule_version_links")
+              .update({ is_active: false })
+              .eq("workspace_id", row.workspace_id);
+            await db
+              .from("instadm_deliveries")
+              .update({
+                status: "CANCELED",
+                stage: "COMPLETED",
+                last_error_code: "WORKSPACE_CLOSED",
+                last_error_message: "Workspace closed by DPDP erasure request.",
+                updated_at: nowIso,
+              })
+              .eq("workspace_id", row.workspace_id)
+              .in("status", ["PLANNED", "QUEUED", "PROCESSING", "AWAITING_RESPONSE"]);
+            await db
+              .from("instadm_buffer_integrations")
+              .delete()
               .eq("workspace_id", row.workspace_id);
             await db
               .from("workspaces")
@@ -327,6 +348,8 @@ export async function POST(request: NextRequest) {
               status: "revoked",
               webhook_subscribed: false,
               is_paused: true,
+              cooldown_until: null,
+              cooldown_reason: null,
               ig_username: "deleted",
               profile_picture_url: null,
               updated_at: nowIso,
@@ -341,12 +364,32 @@ export async function POST(request: NextRequest) {
             .from("automation_rules")
             .update({
               is_enabled: false,
+              status: "PAUSED",
               updated_at: nowIso,
             })
             .eq("workspace_id", targetWorkspaceId);
           if (error) {
             throw new Error("Could not pause workspace automation rules.");
           }
+          await db
+            .from("instadm_rule_version_links")
+            .update({ is_active: false })
+            .eq("workspace_id", targetWorkspaceId);
+          await db
+            .from("instadm_deliveries")
+            .update({
+              status: "CANCELED",
+              stage: "COMPLETED",
+              last_error_code: "WORKSPACE_CLOSED",
+              last_error_message: "Workspace closed by DPDP erasure request.",
+              updated_at: nowIso,
+            })
+            .eq("workspace_id", targetWorkspaceId)
+            .in("status", ["PLANNED", "QUEUED", "PROCESSING", "AWAITING_RESPONSE"]);
+          await db
+            .from("instadm_buffer_integrations")
+            .delete()
+            .eq("workspace_id", targetWorkspaceId);
         },
         async unpublishAndAnonymizeBioProfile(targetWorkspaceId, nowIso) {
           const { error } = await db

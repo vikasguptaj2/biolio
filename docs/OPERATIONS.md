@@ -136,3 +136,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1 -
 | `CHANNEL_NEEDS_REAUTH` (`190` / `401`) | Creator revoked access on Instagram or token expired past refresh window | Use **Reconnect** button on the account card (dependent rules remain paused until restored) |
 | `MESSAGING_WINDOW_CLOSED` | DM reply outside Instagram's 24-hour customer service window | Expected Meta policy enforcement; wait for a new user DM/postback or use a valid human-agent window |
 | `Waiting for webhook events` badge | Live connection healthy (`>=15m` since verify/connect) with no webhook traffic | Confirm Meta tester role is active, Webhook subscriptions (`POST .../subscribe`) succeeded, and app is enabled |
+
+## 6. InstaDM Phase 7 Worker Operations & Reconciliation Runbook
+
+- **Fail-Closed Pilot State:** Live Instagram automation (`CREATOR_PILOT.automationPaused = true`, `feature.instagram_automation_enabled = false`, `feature.instagram_webhook_ingestion_enabled = false`) stays paused by default. `POST /api/jobs/drain` stays retired (`501 OUTBOUND_WORKER_REQUIRED`), and `POST /api/jobs/instadm-worker` rejects `targetMode: "live"` with `409 FEATURE_PAUSED` unless all live feature flags, killswitches (`killswitch.instadm_global`, `killswitch.automation_dispatch`), and `LIVE_AUTOMATION_ENABLED=true` are deliberately enabled.
+- **Running the Standalone Worker CLI (Sandbox or Authorized Live):**
+  ```powershell
+  Set-Location 'C:\Users\vikas\AI-Product-OS\Projects\Biolio\web'
+  pnpm worker:instadm -- --mode=sandbox --once
+  # Continuous polling with graceful SIGINT/SIGTERM drain:
+  pnpm worker:instadm -- --mode=sandbox --poll-ms=3000 --lease-seconds=60
+  ```
+- **Reconciling `OUTCOME_UNKNOWN` Deliveries:**
+  - Any delivery or attempt locked in `OUTCOME_UNKNOWN` (e.g., upstream Meta POST timeout or worker crash mid-`dispatching`) is **never auto-retried** and cannot be replayed via DLQ tools (`409 OUTCOME_UNKNOWN_REPLAY_FORBIDDEN`).
+  - Operators inspect `Provider Send Attempts` in **Dashboard → Automation → Activity → Inspect** or `GET /api/admin/instadm/queues`, verify delivery in Meta Business Suite / webhook logs, and record an audited resolution (`confirmed_accepted` or `confirmed_not_sent`) with `evidenceType`, optional `evidenceRef`, and reason via the inline UI panel, `POST /api/instadm/activity/[id]`, or `POST /api/admin/instadm/queues`.
+- **Canceling or Replaying Definitively Unsent Actions:** Unsent actions (`BLOCKED`, `READY`, `DEFERRED`, `RETRY_SCHEDULED`) can be canceled safely (`cancel_unsent`), and definitively unsent dead-letter jobs can be replayed with audit trail via `POST /api/admin/instadm/queues` (`replay_unsent_dead_letter`).

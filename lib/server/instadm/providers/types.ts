@@ -7,6 +7,40 @@ export type InstadmProviderMode = "live" | "sandbox";
 export type InstadmLoginProduct = "instagram_login" | "facebook_login" | "sandbox";
 export type AppCredentialsCheckStatus = "valid" | "invalid" | "unknown" | "not_configured";
 
+export type ProviderDispatchActionKind =
+  | "private_reply"
+  | "direct_message"
+  | "public_reply";
+
+export type ProviderDispatchOutcome =
+  | "confirmed_acceptance"
+  | "outcome_unknown"
+  | "retryable_rejection"
+  | "rate_limited"
+  | "auth_failure"
+  | "permission_failure"
+  | "window_closed"
+  | "invalid_recipient_or_media"
+  | "unsupported_action"
+  | "definitive_rejection";
+
+export interface ProviderDispatchResult {
+  ok: boolean;
+  outcome: ProviderDispatchOutcome;
+  providerMode: InstadmProviderMode;
+  confirmationSemantics: "provider_accepted_not_read_receipt";
+  providerMessageId: string | null;
+  httpStatus: number | null;
+  errorCode: string | null;
+  errorSubcode: string | null;
+  sanitizedSummary: string;
+  retryAfterSeconds: number | null;
+  cooldownSeconds: number | null;
+  definitivelyUnsent: boolean;
+  rateLimited?: boolean;
+  requestDigest?: string;
+}
+
 export interface ChannelCredentials {
   accessToken: string;
   refreshToken?: string | null;
@@ -17,6 +51,9 @@ export interface ChannelSession {
   workspaceId: string;
   channelType: "instagram" | "tiktok";
   providerMode: InstadmProviderMode;
+  loginProduct?: InstadmLoginProduct;
+  grantedScopes?: string[];
+  capabilities?: Partial<ConversaChannelCapabilities>;
   externalAccountId: string;
   username: string;
   accessToken: string;
