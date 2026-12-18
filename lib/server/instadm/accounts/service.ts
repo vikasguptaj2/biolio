@@ -28,6 +28,19 @@ import {
   type SandboxSimulatedEventKind,
 } from "@/lib/server/instadm/webhooks/sandbox-fixtures";
 import { createPostbackToken } from "@/lib/server/instadm/engine/postback-token";
+import {
+  releaseOutboundRateSlotV2,
+  takeOutboundRateSlotV2,
+} from "@/lib/server/instadm/engine/send-rate-limiter";
+import {
+  getActiveAccountCooldownSeconds,
+  mapInboxDispatchFailure,
+  validateInboxReplyInput,
+} from "@/lib/server/instadm/inbox/core";
+import {
+  dispatchOutboundViaProvider,
+  isDefinitivelyUnsentOutcome,
+} from "@/lib/server/instadm/providers/dispatch";
 import { CONVERSA_CHANNEL_CAPABILITIES } from "@/lib/server/instagram/conversa-core";
 import type {
   AppCredentialsCheckStatus,
@@ -1489,21 +1502,28 @@ export async function sendInstagramConversationMessage(
   rawConnectionId: string,
   conversationId: string,
   input: { recipientId: string; text: string }
-): Promise<{ providerMessageId: string }> {
-  const cleanRecipient = input.recipientId.trim();
-  const cleanText = input.text.trim();
-  if (!cleanRecipient || cleanRecipient.length > 128) {
-    throw new RouteAccessError(400, "VALIDATION_FAILED", "Recipient ID is required.");
-  }
-  if (!cleanText || cleanText.length > 640) {
+): Promise<{
+  providerMessageId: string;
+  message: InstagramConversationMessage;
+}> {
+  const validated = validateInboxReplyInput({
+    conversationId,
+    recipientId: input.recipientId,
+    text: input.text,
+  });
+  if (!validated.ok) {
     throw new RouteAccessError(
       400,
-      "VALIDATION_FAILED",
-      "Message text must be between 1 and 640 characters."
+      validated.code,
+      validated.message,
+      validated.fields
     );
   }
-  void conversationId;
-  const { row, session, provider } = await resolveActiveChannelSession(ctx, rawConnectionId);
+
+  const { row, session, provider } = await resolveActiveChannelSession(
+    ctx,
+    rawConnectionId
+  );
   if (row.is_paused) {
     throw new RouteAccessError(
       409,
@@ -1511,25 +1531,131 @@ export async function sendInstagramConversationMessage(
       "Resume this Instagram account before sending messages."
     );
   }
-  try {
-    const res = await provider.sendMessage(session, cleanRecipient, { text: cleanText });
-    const adminDb = createAdminClient();
-    await adminDb.from("instadm_audit_logs").insert({
-      workspace_id: ctx.workspaceId,
-      actor_user_id: ctx.userId,
-      action: "inbox.message_sent",
-      target_type: "instagram_connection",
-      target_id: row.id,
-      metadata: {
-        provider_mode: row.provider_mode,
-        recipient_id: cleanRecipient,
-        provider_message_id: res.providerMessageId,
-      },
-    });
-    return res;
-  } catch (err) {
-    handleProviderRouteError(err);
+
+  const activeCooldown = getActiveAccountCooldownSeconds(row.cooldown_until);
+  if (activeCooldown !== null) {
+    throw new RouteAccessError(
+      429,
+      "ACCOUNT_COOLDOWN_ACTIVE",
+      `Instagram account is cooling down. Try again in ${activeCooldown}s.`
+    );
   }
+
+  const rateSlot = await takeOutboundRateSlotV2({
+    connectionId: row.id,
+    scopeKind: "direct_message",
+  });
+  if (!rateSlot.allowed) {
+    if (rateSlot.code === "AUTOMATION_DISABLED") {
+      throw new RouteAccessError(
+        423,
+        "AUTOMATION_DISABLED",
+        "Live outbound Instagram messaging is paused in this environment."
+      );
+    }
+    if (rateSlot.code === "DISPATCH_KILLSWITCH_ACTIVE") {
+      throw new RouteAccessError(
+        503,
+        "DISPATCH_KILLSWITCH_ACTIVE",
+        "Instagram outbound dispatch is temporarily paused."
+      );
+    }
+    if (rateSlot.code === "CONNECTION_NOT_ELIGIBLE") {
+      throw new RouteAccessError(
+        409,
+        "CHANNEL_NOT_CONNECTED",
+        "Instagram channel is disconnected, paused, or requires reauthentication."
+      );
+    }
+    if (rateSlot.code === "ACCOUNT_COOLDOWN_ACTIVE") {
+      throw new RouteAccessError(
+        429,
+        "ACCOUNT_COOLDOWN_ACTIVE",
+        `Instagram account is cooling down. Try again in ${rateSlot.retryAfterSeconds}s.`
+      );
+    }
+    throw new RouteAccessError(
+      429,
+      "RATE_LIMITED",
+      `Hourly DM limit reached (${rateSlot.used}/${rateSlot.ceiling}). Retry in ${rateSlot.retryAfterSeconds}s.`
+    );
+  }
+
+  const dispatchRes = await dispatchOutboundViaProvider(provider, session, {
+    actionKind: "direct_message",
+    targetId: validated.recipientId,
+    stepTag: "inbox_reply",
+    message: { text: validated.text },
+  });
+
+  if (!dispatchRes.ok) {
+    if (isDefinitivelyUnsentOutcome(dispatchRes.outcome) && rateSlot.slotId) {
+      await releaseOutboundRateSlotV2({
+        slotId: rateSlot.slotId,
+        connectionId: row.id,
+        definitivelyUnsent: true,
+      }).catch(() => false);
+    }
+
+    if (dispatchRes.outcome === "auth_failure") {
+      await markConnectionNeedsReauth({
+        workspaceId: ctx.workspaceId,
+        connectionId: row.id,
+        errorCode: dispatchRes.errorCode ?? "CHANNEL_NEEDS_REAUTH",
+        errorMessage: dispatchRes.sanitizedSummary,
+        actorUserId: ctx.userId,
+      }).catch(() => {});
+    } else if (
+      dispatchRes.outcome === "rate_limited" &&
+      dispatchRes.cooldownSeconds
+    ) {
+      const adminDbCooldown = createAdminClient();
+      const untilIso = new Date(
+        Date.now() + dispatchRes.cooldownSeconds * 1000
+      ).toISOString();
+      await adminDbCooldown
+        .from("instagram_connections")
+        .update({
+          cooldown_until: untilIso,
+          cooldown_reason: dispatchRes.errorCode || "RATE_LIMITED",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", row.id)
+        .eq("workspace_id", ctx.workspaceId);
+    }
+
+    const mapped = mapInboxDispatchFailure(dispatchRes);
+    throw new RouteAccessError(mapped.status, mapped.code, mapped.message);
+  }
+
+  const nowIso = new Date().toISOString();
+  const providerMessageId =
+    dispatchRes.providerMessageId || `msg_${Date.now()}`;
+
+  const adminDb = createAdminClient();
+  await adminDb.from("instadm_audit_logs").insert({
+    workspace_id: ctx.workspaceId,
+    actor_user_id: ctx.userId,
+    action: "inbox.message_sent",
+    target_type: "instagram_connection",
+    target_id: row.id,
+    metadata: {
+      provider_mode: row.provider_mode,
+      conversation_id: validated.conversationId,
+      recipient_id: validated.recipientId,
+      provider_message_id: providerMessageId,
+    },
+  });
+
+  return {
+    providerMessageId,
+    message: {
+      id: providerMessageId,
+      text: validated.text,
+      fromSelf: true,
+      createdAt: nowIso,
+    },
+  };
 }
 
 export async function simulateSandboxAccountEvent(

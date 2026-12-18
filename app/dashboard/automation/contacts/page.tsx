@@ -12,11 +12,16 @@ export const instant = false;
 export default async function InstadmContactsPage() {
   const snapshot = await resolveInstadmAccessSnapshot();
   if (!snapshot.userId) {
-    redirect("/login");
+    redirect("/signin");
   }
 
   const activeWs = snapshot.activeWorkspace;
-  if (!activeWs || snapshot.mode === "DISABLED") {
+  if (
+    !activeWs ||
+    snapshot.mode === "DISABLED" ||
+    activeWs.instadmPaused ||
+    !activeWs.permissions.includes("contacts.read")
+  ) {
     return (
       <ContactsClient
         snapshot={snapshot}
@@ -26,21 +31,35 @@ export default async function InstadmContactsPage() {
     );
   }
 
-  const ctx = await requireInstadmWorkspaceAccess({
-    workspaceId: activeWs.id,
-    permission: "contacts.read",
-  });
+  let initialPage: Awaited<ReturnType<typeof listWorkspaceContacts>> = {
+    items: [],
+    nextCursor: null,
+    hasMore: false,
+  };
+  let accounts: Awaited<ReturnType<typeof listWorkspaceInstagramAccounts>>["accounts"] = [];
+  try {
+    const ctx = await requireInstadmWorkspaceAccess({
+      workspaceId: activeWs.id,
+      permission: "contacts.read",
+    });
 
-  const [initialPage, accountsRes] = await Promise.all([
-    listWorkspaceContacts(ctx, { limit: 25 }),
-    listWorkspaceInstagramAccounts(ctx),
-  ]);
+    const [loadedPage, accountsRes] = await Promise.all([
+      listWorkspaceContacts(ctx, { limit: 25 }),
+      listWorkspaceInstagramAccounts(ctx),
+    ]);
+    initialPage = loadedPage;
+    accounts = accountsRes.accounts;
+  } catch {
+    initialPage = { items: [], nextCursor: null, hasMore: false };
+    accounts = [];
+  }
 
   return (
     <ContactsClient
+      key={activeWs.id}
       snapshot={snapshot}
       initialPage={initialPage}
-      accounts={accountsRes.accounts}
+      accounts={accounts}
     />
   );
 }

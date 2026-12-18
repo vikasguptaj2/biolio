@@ -11,31 +11,37 @@ export const instant = false;
 export default async function InstadmIntegrationsPage() {
   const snapshot = await resolveInstadmAccessSnapshot();
   if (!snapshot.userId) {
-    redirect("/login");
+    redirect("/signin");
   }
 
   const activeWs = snapshot.activeWorkspace;
-  if (!activeWs || snapshot.mode === "DISABLED") {
-    return (
-      <IntegrationsClient
-        snapshot={snapshot}
-        initialStatus={{
-          connected: false,
-          organizationId: null,
-          organizationName: null,
-          lastSyncedAt: null,
-          lastError: null,
-        }}
-      />
-    );
+  const fallbackStatus = {
+    connected: false,
+    organizationId: null,
+    organizationName: null,
+    lastSyncedAt: null,
+    lastError: null,
+  };
+  if (
+    !activeWs ||
+    snapshot.mode === "DISABLED" ||
+    activeWs.instadmPaused ||
+    !activeWs.permissions.includes("automations.read")
+  ) {
+    return <IntegrationsClient snapshot={snapshot} initialStatus={fallbackStatus} />;
   }
 
-  const ctx = await requireInstadmWorkspaceAccess({
-    workspaceId: activeWs.id,
-    permission: "automations.read",
-  });
+  let initialStatus: Awaited<ReturnType<typeof getBufferStatus>> = fallbackStatus;
+  try {
+    const ctx = await requireInstadmWorkspaceAccess({
+      workspaceId: activeWs.id,
+      permission: "automations.read",
+    });
 
-  const initialStatus = await getBufferStatus(ctx);
+    initialStatus = await getBufferStatus(ctx);
+  } catch {
+    initialStatus = fallbackStatus;
+  }
 
   return <IntegrationsClient snapshot={snapshot} initialStatus={initialStatus} />;
 }

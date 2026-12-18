@@ -9,6 +9,7 @@ export async function GET(request: NextRequest) {
     const workspaceId = sp.get("workspaceId")?.trim() || undefined;
     const automationId = sp.get("automationId")?.trim() || undefined;
     const channelId = sp.get("channelId")?.trim() || undefined;
+    const contactId = sp.get("contactId")?.trim() || undefined;
     const status = sp.get("status")?.trim() || undefined;
     const cursor = sp.get("cursor")?.trim() || undefined;
     const limit = sp.get("limit")?.trim() || undefined;
@@ -21,6 +22,7 @@ export async function GET(request: NextRequest) {
     const page = await listWorkspaceActivity(ctx, {
       automationId,
       channelId,
+      contactId,
       status,
       cursor,
       limit,

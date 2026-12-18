@@ -71,8 +71,15 @@ export default function InstadmAccountsPage({
   return (
     <Suspense
       fallback={
-        <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 text-sm text-[#6b6172]">
-          Loading connected Instagram accounts...
+        <div
+          aria-busy="true"
+          className="space-y-4 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6"
+        >
+          <div className="h-6 w-56 animate-pulse rounded-lg bg-[#efe7dc]" />
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="h-44 animate-pulse rounded-2xl bg-[#f7f0e6]" />
+            <div className="h-44 animate-pulse rounded-2xl bg-[#f7f0e6]" />
+          </div>
         </div>
       }
     >

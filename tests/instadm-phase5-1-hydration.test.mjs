@@ -10,6 +10,12 @@ function readSource(relativePath) {
 }
 
 test("InstaDM and MFA client components format dates deterministically in UTC to avoid SSR hydration mismatches", () => {
+  const uiHelpersSrc = readSource("components/instadm/ui-helpers.ts");
+  assert.ok(
+    uiHelpersSrc.includes('"en-US"') && uiHelpersSrc.includes('timeZone: "UTC"'),
+    "components/instadm/ui-helpers.ts must enforce deterministic \"en-US\"/UTC formatting"
+  );
+
   const clientFiles = [
     "components/instadm/accounts-client.tsx",
     "components/instadm/team-client.tsx",
@@ -23,9 +29,14 @@ test("InstaDM and MFA client components format dates deterministically in UTC to
       false,
       `${relPath} must not call locale-dependent toLocaleString/toLocaleDateString without explicit locale and UTC timeZone`
     );
+    const usesSharedUtcHelper =
+      src.includes('@/components/instadm/ui-helpers') &&
+      src.includes("formatUtcDateTime");
+    const specifiesInlineUtc =
+      src.includes('"en-US"') && src.includes('timeZone: "UTC"');
     assert.ok(
-      src.includes('"en-US"') && src.includes('timeZone: "UTC"'),
-      `${relPath} must specify "en-US" locale and UTC timeZone for client-hydrated timestamps`
+      usesSharedUtcHelper || specifiesInlineUtc,
+      `${relPath} must format client-hydrated timestamps via shared ui-helpers UTC formatter or explicit "en-US" + UTC`
     );
   }
 });

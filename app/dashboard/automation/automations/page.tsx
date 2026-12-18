@@ -12,11 +12,16 @@ export const instant = false;
 export default async function InstadmAutomationsPage() {
   const snapshot = await resolveInstadmAccessSnapshot();
   if (!snapshot.userId) {
-    redirect("/login");
+    redirect("/signin");
   }
 
   const activeWs = snapshot.activeWorkspace;
-  if (!activeWs || snapshot.mode === "DISABLED") {
+  if (
+    !activeWs ||
+    snapshot.mode === "DISABLED" ||
+    activeWs.instadmPaused ||
+    !activeWs.permissions.includes("automations.read")
+  ) {
     return (
       <AutomationsListClient
         snapshot={snapshot}
@@ -26,21 +31,30 @@ export default async function InstadmAutomationsPage() {
     );
   }
 
-  const ctx = await requireInstadmWorkspaceAccess({
-    workspaceId: activeWs.id,
-    permission: "automations.read",
-  });
+  let automations: Awaited<ReturnType<typeof listAutomations>> = [];
+  let accounts: Awaited<ReturnType<typeof listWorkspaceInstagramAccounts>>["accounts"] = [];
+  try {
+    const ctx = await requireInstadmWorkspaceAccess({
+      workspaceId: activeWs.id,
+      permission: "automations.read",
+    });
 
-  const [automations, accountsRes] = await Promise.all([
-    listAutomations(ctx),
-    listWorkspaceInstagramAccounts(ctx),
-  ]);
+    const [loadedAutomations, accountsRes] = await Promise.all([
+      listAutomations(ctx),
+      listWorkspaceInstagramAccounts(ctx),
+    ]);
+    automations = loadedAutomations;
+    accounts = accountsRes.accounts;
+  } catch {
+    automations = [];
+    accounts = [];
+  }
 
   return (
     <AutomationsListClient
       snapshot={snapshot}
       initialAutomations={automations}
-      accounts={accountsRes.accounts}
+      accounts={accounts}
     />
   );
 }

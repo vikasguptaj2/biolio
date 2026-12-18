@@ -68,7 +68,8 @@ $requiredSqlFiles = @(
   "supabase/tests/instadm_phase5_webhooks_and_queues.sql",
   "supabase/tests/instadm_phase5_1_remediation.sql",
   "supabase/tests/instadm_phase6_automation_engine.sql",
-  "supabase/tests/instadm_phase7_outbound_engine.sql"
+  "supabase/tests/instadm_phase7_outbound_engine.sql",
+  "supabase/tests/instadm_phase8_analytics.sql"
 )
 $discoveredSqlFiles = @(
   Get-ChildItem -LiteralPath (Join-Path $webRoot "supabase\tests") -Filter "*.sql" -File |

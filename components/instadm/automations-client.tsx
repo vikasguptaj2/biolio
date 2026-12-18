@@ -9,6 +9,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Search,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -16,9 +17,21 @@ import type {
   AutomationDto,
   AutomationStatusDto,
 } from "@/lib/instadm/automation-schemas";
+import {
+  filterAndSortAutomations,
+  type AutomationSortKey,
+} from "@/lib/instadm/builder-preview-core";
 import type { InstadmAccessSnapshot } from "@/lib/server/instadm/access";
 import type { InstagramAccountDto } from "@/lib/server/instadm/accounts/service";
 import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import { useInstadmI18n } from "@/components/instadm/i18n-context";
+import {
+  InstadmEmptyState,
+  InstadmOperatingModeBanner,
+  InstadmPageHeader,
+  InstadmStatusPill,
+  type InstadmStatusTone,
+} from "@/components/instadm/primitives";
 import {
   extractApiError,
   formatUtcDateTime,
@@ -31,20 +44,10 @@ const STATUS_FILTERS: Array<"ALL" | AutomationStatusDto> = [
   "DRAFT",
 ];
 
-function StatusBadge({ status }: { status: AutomationStatusDto }) {
-  const styles =
-    status === "ACTIVE"
-      ? "border-[#b5dfd2] bg-[#e9f7f2] text-[#175948]"
-      : status === "PAUSED"
-        ? "border-[#e3c78d] bg-[#fdf4df] text-[#7a4b09]"
-        : "border-[#dcd2c5] bg-[#f4efe7] text-[#5b506b]";
-  return (
-    <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${styles}`}
-    >
-      {status}
-    </span>
-  );
+function statusTone(status: AutomationStatusDto): InstadmStatusTone {
+  if (status === "ACTIVE") return "success";
+  if (status === "PAUSED") return "warn";
+  return "neutral";
 }
 
 function summarizeTrigger(rule: AutomationDto): string {
@@ -81,6 +84,7 @@ export function AutomationsListClient({
 }) {
   const router = useRouter();
   const hydrated = useIsHydrated();
+  const { locale, messages, t } = useInstadmI18n();
   const activeWs = snapshot.activeWorkspace;
   const canWrite = Boolean(activeWs?.permissions.includes("automations.write"));
 
@@ -90,6 +94,8 @@ export function AutomationsListClient({
   const [statusFilter, setStatusFilter] = useState<"ALL" | AutomationStatusDto>(
     "ALL"
   );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<AutomationSortKey>("updated_desc");
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -102,10 +108,21 @@ export function AutomationsListClient({
     [accounts]
   );
 
-  const visibleRules = useMemo(() => {
-    if (statusFilter === "ALL") return automations;
-    return automations.filter((r) => r.status === statusFilter);
-  }, [automations, statusFilter]);
+  const channelNamesById = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.username])),
+    [accounts]
+  );
+
+  const visibleRules = useMemo(
+    () =>
+      filterAndSortAutomations(automations, {
+        status: statusFilter,
+        query: searchQuery,
+        sort: sortBy,
+        channelNamesById,
+      }),
+    [automations, statusFilter, searchQuery, sortBy, channelNamesById]
+  );
 
   async function handleToggleStatus(rule: AutomationDto) {
     if (!activeWs || !canWrite) return;
@@ -203,37 +220,32 @@ export function AutomationsListClient({
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">
-            Automations ({snapshot.mode})
-          </h1>
-          <p className="mt-1 text-xs text-[#6b606e]">
-            Trigger private DM flows from comments, reels, ads, direct messages, and story replies.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {canWrite && (
+      <InstadmPageHeader
+        title={t(messages.automations.pageTitle, { mode: snapshot.mode })}
+        subtitle={messages.automations.pageSubtitle}
+        actions={
+          canWrite && accounts.length > 0 ? (
             <Link
               href="/dashboard/automation/automations/new"
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31]"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#211b29]"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Create automation
+              {messages.automations.createButton}
             </Link>
-          )}
-        </div>
-      </header>
+          ) : null
+        }
+      />
+
+      <InstadmOperatingModeBanner snapshot={snapshot} />
 
       {feedback && (
         <div
-          role="status"
+          role={feedback.type === "error" ? "alert" : "status"}
           className={`rounded-xl border p-3 text-xs font-semibold ${
             feedback.type === "error"
-              ? "border-red-200 bg-red-50 text-red-900"
+              ? "border-[#efb4ae] bg-[#fce8df] text-[#98251a]"
               : feedback.type === "success"
-                ? "border-[#b5dfd2] bg-[#e9f7f2] text-[#175948]"
+                ? "border-[#b5dfd2] bg-[#e4f1eb] text-[#175948]"
                 : "border-[#dcd2c5] bg-[#fffdf8] text-[#211b29]"
           }`}
         >
@@ -241,198 +253,272 @@ export function AutomationsListClient({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter automations by status">
-          {STATUS_FILTERS.map((st) => (
-            <button
-              key={st}
-              type="button"
-              disabled={!hydrated}
-              onClick={() => setStatusFilter(st)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                statusFilter === st
-                  ? "bg-[#211b29] text-white"
-                  : "border border-[#dfd5c7] bg-[#fffdf8] text-[#211b29] hover:bg-[#f5ede2]"
-              }`}
-            >
-              {st}
-            </button>
-          ))}
-        </div>
-        <span className="text-xs text-[#6b606e]">
-          Showing {visibleRules.length} of {automations.length} rule(s)
-        </span>
-      </div>
-
       {accounts.length === 0 ? (
-        <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-8 text-center space-y-3">
-          <Zap className="mx-auto h-7 w-7 text-[#d44d22]" aria-hidden="true" />
-          <h2 className="font-editorial text-xl font-bold text-[#211b29]">
-            Connect an Instagram account first
-          </h2>
-          <p className="mx-auto max-w-md text-xs text-[#6b606e]">
-            Automations listen to a specific Instagram account in this workspace. Add a Sandbox practice account or manage channels before creating your first rule.
-          </p>
-          <Link
-            href="/dashboard/automation/accounts"
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31]"
-          >
-            Go to Instagram accounts
-          </Link>
-        </div>
-      ) : visibleRules.length === 0 ? (
-        <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-8 text-center space-y-3">
-          <p className="font-bold text-sm text-[#211b29]">
-            No automations match the current filter
-          </p>
-          {canWrite && (
+        <InstadmEmptyState
+          icon={<Zap className="h-5 w-5 text-[#d44d22]" aria-hidden="true" />}
+          title={messages.automations.noAccountTitle}
+          description={messages.automations.noAccountBody}
+          action={
             <Link
-              href="/dashboard/automation/automations/new"
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31]"
+              href="/dashboard/automation/accounts"
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31]"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Create automation
+              {messages.automations.goToAccounts}
             </Link>
-          )}
-        </div>
+          }
+        />
       ) : (
-        <div className="space-y-3">
-          {visibleRules.map((rule) => {
-            const channel = accountsById.get(rule.channelId);
-            const busy = pendingId !== null && pendingId.endsWith(`:${rule.id}`);
-            const isConfirmingDelete = confirmDeleteId === rule.id;
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-4">
+            <div
+              className="flex flex-wrap gap-1.5"
+              role="group"
+              aria-label="Filter automations by status"
+            >
+              {STATUS_FILTERS.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  aria-pressed={statusFilter === st}
+                  disabled={!hydrated}
+                  onClick={() => setStatusFilter(st)}
+                  className={`min-h-9 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#211b29] cursor-pointer ${
+                    statusFilter === st
+                      ? "bg-[#211b29] text-white"
+                      : "border border-[#dfd5c7] bg-white text-[#211b29] hover:bg-[#f5ede2]"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
 
-            return (
-              <article
-                key={rule.id}
-                className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-5 space-y-3"
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-64">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6b606e]"
+                  aria-hidden="true"
+                />
+                <label htmlFor="automations-search" className="sr-only">
+                  {messages.automations.searchPlaceholder}
+                </label>
+                <input
+                  id="automations-search"
+                  data-testid="automations-search-input"
+                  type="search"
+                  value={searchQuery}
+                  maxLength={60}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={messages.automations.searchPlaceholder}
+                  className="min-h-9 w-full rounded-lg border border-[#d6ccbe] bg-white pl-8 pr-3 text-xs text-[#211b29] focus:border-[#211b29] focus:outline-none"
+                />
+              </div>
+
+              <label htmlFor="automations-sort" className="sr-only">
+                {messages.automations.sortLabel}
+              </label>
+              <select
+                id="automations-sort"
+                data-testid="automations-sort-select"
+                value={sortBy}
+                disabled={!hydrated}
+                onChange={(e) => setSortBy(e.target.value as AutomationSortKey)}
+                className="min-h-9 rounded-lg border border-[#d6ccbe] bg-white px-2.5 text-xs font-semibold text-[#211b29] focus:border-[#211b29] focus:outline-none"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/dashboard/automation/automations/${rule.id}`}
-                        className="font-editorial text-lg font-bold text-[#211b29] hover:text-[#d44d22]"
-                      >
-                        {rule.name}
-                      </Link>
-                      <StatusBadge status={rule.status} />
-                      {channel && (
-                        <span className="rounded-md border border-[#e5dcd1] bg-[#f4efe7] px-2 py-0.5 text-[11px] font-mono text-[#5b506b]">
-                          @{channel.username}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#6b606e]">
-                      {summarizeTrigger(rule)} · Updated {formatUtcDateTime(rule.updatedAt)}
-                    </p>
-                  </div>
+                <option value="updated_desc">{messages.automations.sortUpdatedDesc}</option>
+                <option value="name_asc">{messages.automations.sortNameAsc}</option>
+                <option value="sent_desc">{messages.automations.sortSentDesc}</option>
+                <option value="clicks_desc">{messages.automations.sortClicksDesc}</option>
+              </select>
 
+              <span className="text-xs text-[#615767] tabular-nums shrink-0">
+                {t(messages.automations.showingCount, {
+                  visible: visibleRules.length,
+                  total: automations.length,
+                })}
+              </span>
+            </div>
+          </div>
+
+          {visibleRules.length === 0 ? (
+            <InstadmEmptyState
+              icon={<Zap className="h-5 w-5 text-[#d44d22]" aria-hidden="true" />}
+              title={messages.automations.noResultsTitle}
+              description={messages.automations.noResultsBody}
+              action={
+                <div className="flex flex-wrap gap-2">
+                  {(statusFilter !== "ALL" || searchQuery.trim() !== "") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusFilter("ALL");
+                        setSearchQuery("");
+                      }}
+                      className="inline-flex min-h-10 items-center rounded-lg border border-[#d6ccbe] bg-white px-4 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] cursor-pointer"
+                    >
+                      {messages.common.clearFilters}
+                    </button>
+                  )}
                   {canWrite && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!hydrated || busy}
-                        onClick={() => void handleToggleStatus(rule)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-50"
-                      >
-                        {rule.status === "ACTIVE" ? (
-                          <>
-                            <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                            Pause
-                          </>
-                        ) : (
-                          <>
-                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                            Activate
-                          </>
-                        )}
-                      </button>
+                    <Link
+                      href="/dashboard/automation/automations/new"
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#f36b3f] px-4 py-2 text-xs font-bold text-white hover:bg-[#e15c31]"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      {messages.automations.createButton}
+                    </Link>
+                  )}
+                </div>
+              }
+            />
+          ) : (
+            <div className="space-y-3">
+              {visibleRules.map((rule) => {
+                const channel = accountsById.get(rule.channelId);
+                const busy = pendingId !== null && pendingId.endsWith(`:${rule.id}`);
+                const isConfirmingDelete = confirmDeleteId === rule.id;
 
-                      <Link
-                        href={`/dashboard/automation/automations/${rule.id}`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        Edit
-                      </Link>
+                return (
+                  <article
+                    key={rule.id}
+                    data-testid="automation-rule-row"
+                    className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-5 space-y-3 transition-colors duration-150 hover:border-[#d6ccbe]"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/dashboard/automation/automations/${rule.id}`}
+                            className="font-editorial text-lg font-bold text-[#211b29] hover:text-[#d44d22]"
+                          >
+                            {rule.name}
+                          </Link>
+                          <InstadmStatusPill tone={statusTone(rule.status)}>
+                            {rule.status}
+                          </InstadmStatusPill>
+                          {channel && (
+                            <span className="rounded-md border border-[#e5dcd1] bg-[#f4efe7] px-2 py-0.5 text-[11px] font-mono text-[#4f445c]">
+                              @{channel.username}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#615767]">
+                          {summarizeTrigger(rule)} · Updated{" "}
+                          {formatUtcDateTime(rule.updatedAt, locale)}
+                        </p>
+                      </div>
 
-                      <button
-                        type="button"
-                        disabled={!hydrated || busy}
-                        onClick={() => void handleDuplicate(rule)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-50"
-                      >
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        Duplicate
-                      </button>
-
-                      {!isConfirmingDelete ? (
-                        <button
-                          type="button"
-                          disabled={!hydrated || busy}
-                          onClick={() => setConfirmDeleteId(rule.id)}
-                          aria-label={`Delete ${rule.name}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-1">
+                      {canWrite && (
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             disabled={!hydrated || busy}
-                            onClick={() => void handleDelete(rule)}
-                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700"
+                            onClick={() => void handleToggleStatus(rule)}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-50 cursor-pointer"
                           >
-                            Confirm delete
+                            {rule.status === "ACTIVE" ? (
+                              <>
+                                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                                Pause
+                              </>
+                            ) : (
+                              <>
+                                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                                Activate
+                              </>
+                            )}
                           </button>
+
+                          <Link
+                            href={`/dashboard/automation/automations/${rule.id}`}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Edit
+                          </Link>
+
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1.5 text-xs font-bold text-[#211b29]"
+                            disabled={!hydrated || busy}
+                            onClick={() => void handleDuplicate(rule)}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-50 cursor-pointer"
                           >
-                            Cancel
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            Duplicate
                           </button>
+
+                          {!isConfirmingDelete ? (
+                            <button
+                              type="button"
+                              disabled={!hydrated || busy}
+                              onClick={() => setConfirmDeleteId(rule.id)}
+                              aria-label={`Delete ${rule.name}`}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={!hydrated || busy}
+                                onClick={() => void handleDelete(rule)}
+                                className="min-h-9 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 cursor-pointer"
+                              >
+                                Confirm delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="min-h-9 rounded-lg border border-[#d6ccbe] bg-white px-2.5 py-1.5 text-xs font-bold text-[#211b29] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-4 border-t border-[#eee6dc] pt-2.5 text-xs">
-                  <span className="text-[#5b506b]">
-                    Triggered: <strong className="text-[#211b29]">{rule.stats.triggered}</strong>
-                  </span>
-                  <span className="text-[#277a67]">
-                    Sent: <strong>{rule.stats.sent}</strong>
-                  </span>
-                  <span className="text-[#b42318]">
-                    Failed: <strong>{rule.stats.failed}</strong>
-                  </span>
-                  <span className="text-[#d44d22]">
-                    Clicks: <strong>{rule.stats.clicks}</strong>
-                  </span>
-                  {rule.response.opening.enabled && (
-                    <span className="rounded-full bg-[#f4efe7] px-2 py-0.5 text-[11px] font-semibold text-[#5b506b]">
-                      Opening gate
-                    </span>
-                  )}
-                  {rule.response.followGate.enabled && (
-                    <span className="rounded-full bg-[#f4efe7] px-2 py-0.5 text-[11px] font-semibold text-[#5b506b]">
-                      Follow gate
-                    </span>
-                  )}
-                  {rule.response.publicReply.enabled && (
-                    <span className="rounded-full bg-[#f4efe7] px-2 py-0.5 text-[11px] font-semibold text-[#5b506b]">
-                      Public reply
-                    </span>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                    <div className="flex flex-wrap items-center gap-4 border-t border-[#eee6dc] pt-2.5 text-xs tabular-nums">
+                      <span className="text-[#4f445c]">
+                        {messages.automations.statTriggered}:{" "}
+                        <strong className="text-[#211b29]">{rule.stats.triggered}</strong>
+                      </span>
+                      <span className="text-[#277a67]">
+                        {messages.automations.statSent}:{" "}
+                        <strong>{rule.stats.sent}</strong>
+                      </span>
+                      <span className="text-[#b42318]">
+                        {messages.automations.statFailed}:{" "}
+                        <strong>{rule.stats.failed}</strong>
+                      </span>
+                      <span className="text-[#d44d22]">
+                        {messages.automations.statClicks}:{" "}
+                        <strong>{rule.stats.clicks}</strong>
+                      </span>
+                      {rule.response.opening.enabled && (
+                        <span className="rounded-full border border-[#e5dcd1] bg-[#f4efe7] px-2 py-0.5 text-[11px] font-semibold text-[#4f445c]">
+                          Opening gate
+                        </span>
+                      )}
+                      {rule.response.followGate.enabled && (
+                        <span className="rounded-full border border-[#e5dcd1] bg-[#f4efe7] px-2 py-0.5 text-[11px] font-semibold text-[#4f445c]">
+                          Follow gate
+                        </span>
+                      )}
+                      {rule.response.publicReply.enabled && (
+                        <span className="rounded-full border border-[#e5dcd1] bg-[#f4efe7] px-2 py-0.5 text-[11px] font-semibold text-[#4f445c]">
+                          Public reply
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

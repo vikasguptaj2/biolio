@@ -19,6 +19,12 @@ import type {
 } from "@/lib/instadm/automation-schemas";
 import type { InstadmAccessSnapshot } from "@/lib/server/instadm/access";
 import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import { useInstadmI18n } from "@/components/instadm/i18n-context";
+import {
+  InstadmEmptyState,
+  InstadmOperatingModeBanner,
+  InstadmPageHeader,
+} from "@/components/instadm/primitives";
 import {
   extractApiError,
   formatUtcDateTime,
@@ -32,6 +38,7 @@ export function IntegrationsClient({
   initialStatus: BufferStatusDto;
 }) {
   const hydrated = useIsHydrated();
+  const { locale, messages, t } = useInstadmI18n();
   const activeWs = snapshot.activeWorkspace;
   const activeWsId = activeWs?.id ?? null;
   const canManageBuffer = Boolean(activeWs?.permissions.includes("buffer.manage"));
@@ -256,37 +263,38 @@ export function IntegrationsClient({
 
   if (!activeWs) {
     return (
-      <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6">
-        <h1 className="font-editorial text-2xl font-bold text-[#211b29]">
-          Select an InstaDM workspace
-        </h1>
-        <p className="mt-1 text-xs text-[#6b606e]">
-          Choose or create an active workspace before configuring Buffer integrations.
-        </p>
-        <Link
-          href="/dashboard/automation/workspaces"
-          className="mt-4 inline-flex min-h-10 items-center rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white"
-        >
-          Go to Workspaces
-        </Link>
-      </section>
+      <div className="space-y-6">
+        <InstadmPageHeader
+          title={messages.integrations.pageTitle}
+          subtitle={messages.integrations.pageSubtitle}
+        />
+        <InstadmEmptyState
+          icon={<Plug className="h-6 w-6 text-[#6b606e]" />}
+          title={messages.shell.workspaceSelectionRequiredTitle}
+          description={messages.shell.workspaceSelectionRequiredBody}
+          action={
+            <Link
+              href="/dashboard/automation/workspaces"
+              className="inline-flex min-h-10 items-center rounded-xl bg-[#211b29] px-4 py-2 text-xs font-bold text-white"
+            >
+              {messages.shell.goToWorkspaces}
+            </Link>
+          }
+        />
+      </div>
     );
   }
 
   const channelsByBufferId = new Map(channels.map((ch) => [ch.id, ch]));
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">
-            Integrations ({snapshot.mode})
-          </h1>
-          <p className="mt-1 text-xs text-[#6b606e]">
-            Connect Buffer to pre-arm comment automations on scheduled Instagram posts before they publish.
-          </p>
-        </div>
-      </header>
+    <div className="space-y-6" data-hydrated={hydrated ? "true" : "false"}>
+      <InstadmPageHeader
+        title={`${messages.integrations.pageTitle} (${snapshot.mode})`}
+        subtitle={messages.integrations.pageSubtitle}
+      />
+
+      <InstadmOperatingModeBanner snapshot={snapshot} />
 
       {feedback && (
         <div
@@ -309,10 +317,10 @@ export function IntegrationsClient({
             <Plug className="mt-0.5 h-5 w-5 text-[#f36b3f]" aria-hidden="true" />
             <div>
               <h2 className="text-base font-extrabold text-[#211b29]">
-                Buffer Scheduling Integration
+                {messages.integrations.bufferCardTitle}
               </h2>
               <p className="mt-0.5 text-xs text-[#6b606e]">
-                When a scheduled Buffer post publishes to Instagram, Biolio automatically matches its shortcode and arms your attached DM rule.
+                {messages.integrations.bufferCardSubtitle}
               </p>
             </div>
           </div>
@@ -326,13 +334,15 @@ export function IntegrationsClient({
             }`}
           >
             {status.connected && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
-            {status.connected ? "Connected" : "Not connected"}
+            {status.connected
+              ? messages.integrations.connectedBadge
+              : messages.integrations.notConnectedBadge}
           </span>
         </div>
 
         {status.lastError && (
           <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-            Last sync notice: <strong>{status.lastError}</strong>
+            {messages.integrations.lastSyncErrorPrefix} <strong>{status.lastError}</strong>
           </div>
         )}
 
@@ -344,7 +354,7 @@ export function IntegrationsClient({
                   htmlFor="buffer-org-select"
                   className="block text-[11px] font-bold uppercase text-[#5a5064]"
                 >
-                  Buffer Organization
+                  {messages.integrations.orgLabel}
                 </label>
                 {orgs.length > 0 ? (
                   <select
@@ -357,7 +367,7 @@ export function IntegrationsClient({
                     onChange={(e) => void handleSelectOrg(e.target.value)}
                     className="mt-1 min-h-10 w-full rounded-lg border border-[#d6ccbe] bg-white px-3 text-xs text-[#211b29]"
                   >
-                    <option value="">Select organization...</option>
+                    <option value="">{messages.integrations.selectOrgPlaceholder}</option>
                     {orgs.map((org) => (
                       <option key={org.id} value={org.id}>
                         {org.name}
@@ -367,18 +377,20 @@ export function IntegrationsClient({
                 ) : (
                   <p className="mt-1.5 text-xs font-semibold text-[#211b29]">
                     {loadingOrgs
-                      ? "Loading Buffer organizations..."
-                      : status.organizationName || status.organizationId || "No organization selected"}
+                      ? messages.integrations.loadingOrgs
+                      : status.organizationName ||
+                        status.organizationId ||
+                        messages.integrations.noOrgSelected}
                   </p>
                 )}
               </div>
 
               <div className="text-xs text-[#5a5064]">
                 <span className="block text-[11px] font-bold uppercase">
-                  Last synced
+                  {messages.integrations.lastSyncedLabel}
                 </span>
-                <p className="mt-1.5 font-semibold text-[#211b29]">
-                  {formatUtcDateTime(status.lastSyncedAt)}
+                <p className="mt-1.5 font-semibold text-[#211b29] tabular-nums">
+                  {formatUtcDateTime(status.lastSyncedAt, locale)}
                 </p>
               </div>
             </div>
@@ -393,7 +405,7 @@ export function IntegrationsClient({
                       onClick={() => void handleDisconnectBuffer()}
                       className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60"
                     >
-                      Confirm disconnect
+                      {messages.integrations.confirmDisconnectButton}
                     </button>
                     <button
                       type="button"
@@ -401,7 +413,7 @@ export function IntegrationsClient({
                       onClick={() => setConfirmDisconnect(false)}
                       className="inline-flex min-h-9 items-center rounded-lg border border-[#dfd5c7] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29]"
                     >
-                      Cancel
+                      {messages.common.cancel}
                     </button>
                   </>
                 ) : (
@@ -412,7 +424,7 @@ export function IntegrationsClient({
                     className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Disconnect Buffer
+                    {messages.integrations.disconnectButton}
                   </button>
                 )}
               </div>
@@ -428,7 +440,7 @@ export function IntegrationsClient({
                 htmlFor="buffer-api-key-input"
                 className="block text-[11px] font-bold uppercase text-[#5a5064]"
               >
-                Buffer Beta API Key
+                {messages.integrations.apiKeyLabel}
               </label>
               <input
                 id="buffer-api-key-input"
@@ -439,7 +451,7 @@ export function IntegrationsClient({
                 value={apiKeyInput}
                 disabled={!hydrated || pendingAction === "connect"}
                 onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="Paste your Buffer personal or workspace API token..."
+                placeholder={messages.integrations.apiKeyPlaceholder}
                 className="mt-1 min-h-10 w-full max-w-lg rounded-lg border border-[#d6ccbe] bg-white px-3 text-xs text-[#211b29]"
               />
             </div>
@@ -454,12 +466,12 @@ export function IntegrationsClient({
               ) : (
                 <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              Connect Buffer
+              {messages.integrations.connectButton}
             </button>
           </form>
         ) : (
           <p className="border-t border-[#efe7dc] pt-4 text-xs text-[#6b606e]">
-            Ask a workspace Admin or Owner to connect a Buffer API key.
+            {messages.integrations.adminOnlyNote}
           </p>
         )}
       </section>
@@ -469,10 +481,12 @@ export function IntegrationsClient({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-extrabold text-[#211b29]">
-                Buffer Posts & Linked Instagram Channels
+                {messages.integrations.postsSectionTitle}
               </h2>
               <p className="mt-0.5 text-xs text-[#6b606e]">
-                {channels.length} Instagram channel(s) found in Buffer organization.
+                {t(messages.integrations.channelsFoundMeta, {
+                  count: channels.length,
+                })}
               </p>
             </div>
 
@@ -490,7 +504,9 @@ export function IntegrationsClient({
                         : "text-[#5a5064] hover:text-[#211b29]"
                     }`}
                   >
-                    {viewOpt}
+                    {viewOpt === "scheduled"
+                      ? messages.integrations.viewScheduled
+                      : messages.integrations.viewSent}
                   </button>
                 ))}
               </div>
@@ -504,7 +520,7 @@ export function IntegrationsClient({
                   className={`h-3.5 w-3.5 ${loadingPosts ? "animate-spin" : ""}`}
                   aria-hidden="true"
                 />
-                Sync posts
+                {messages.integrations.syncPostsButton}
               </button>
             </div>
           </div>
@@ -519,14 +535,14 @@ export function IntegrationsClient({
                   <span className="font-bold text-[#211b29]">{ch.name}</span>
                   {ch.linkedChannelId ? (
                     <span className="rounded bg-[#e9f7f2] px-1.5 py-0.5 text-[10px] font-bold text-[#175948]">
-                      Linked
+                      {messages.integrations.channelLinkedBadge}
                     </span>
                   ) : (
                     <Link
                       href="/dashboard/automation/accounts"
                       className="text-[10px] font-bold text-[#d44d22] hover:underline"
                     >
-                      Connect account
+                      {messages.integrations.connectAccountLink}
                     </Link>
                   )}
                 </div>
@@ -536,10 +552,20 @@ export function IntegrationsClient({
 
           {posts.length === 0 ? (
             <div className="rounded-xl border border-[#efe7dc] bg-white p-6 text-center text-xs text-[#6b606e]">
-              <CalendarClock className="mx-auto mb-2 h-6 w-6 text-[#877c8f]" aria-hidden="true" />
+              <CalendarClock className="mx-auto mb-2 h-6 w-6 text-[#5e5466]" aria-hidden="true" />
               {loadingPosts
-                ? `Loading ${postView} Buffer posts...`
-                : `No ${postView} Instagram posts found in Buffer.`}
+                ? t(messages.integrations.loadingPosts, {
+                    view:
+                      postView === "scheduled"
+                        ? messages.integrations.viewScheduled
+                        : messages.integrations.viewSent,
+                  })
+                : t(messages.integrations.noPostsFound, {
+                    view:
+                      postView === "scheduled"
+                        ? messages.integrations.viewScheduled
+                        : messages.integrations.viewSent,
+                  })}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -565,21 +591,23 @@ export function IntegrationsClient({
                             {matchedChannel.name}
                           </span>
                         )}
-                        <span className="text-[11px] text-[#877c8f]">
+                        <span className="text-[11px] text-[#5e5466] tabular-nums">
                           {post.sentAt
-                            ? `Sent ${formatUtcDateTime(post.sentAt)}`
+                            ? `${messages.integrations.sentAtPrefix} ${formatUtcDateTime(post.sentAt, locale)}`
                             : post.dueAt
-                              ? `Scheduled ${formatUtcDateTime(post.dueAt)}`
-                              : "Unscheduled"}
+                              ? `${messages.integrations.scheduledAtPrefix} ${formatUtcDateTime(post.dueAt, locale)}`
+                              : messages.integrations.unscheduledLabel}
                         </span>
                         {post.automationIds.length > 0 && (
                           <span className="rounded border border-[#b5dfd2] bg-[#e9f7f2] px-2 py-0.5 text-[10px] font-bold text-[#175948]">
-                            {post.automationIds.length} armed rule(s)
+                            {t(messages.integrations.armedRulesBadge, {
+                              count: post.automationIds.length,
+                            })}
                           </span>
                         )}
                       </div>
                       <p className="text-[#211b29]">
-                        {post.text || "(No caption)"}
+                        {post.text || messages.integrations.noCaption}
                       </p>
                     </div>
 
@@ -588,7 +616,7 @@ export function IntegrationsClient({
                         href={armHref}
                         className="inline-flex min-h-9 items-center rounded-lg bg-[#211b29] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3a3040]"
                       >
-                        Arm automation
+                        {messages.integrations.armAutomationButton}
                       </Link>
                     )}
                   </div>

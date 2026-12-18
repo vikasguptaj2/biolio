@@ -1,11 +1,21 @@
 "use client";
 
-export function formatUtcDateTime(iso: string | null | undefined): string {
+import type { InstadmLocale } from "@/lib/instadm/i18n";
+
+function toIntlLocale(locale: InstadmLocale = "en"): "en-US" | "es-419" {
+  // Explicitly preserve fixed deterministic UTC locales ("en-US" / "es-419").
+  return locale === "es" ? "es-419" : "en-US";
+}
+
+export function formatUtcDateTime(
+  iso: string | null | undefined,
+  locale: InstadmLocale = "en"
+): string {
   if (!iso) return "—";
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return "—";
   return (
-    new Date(ms).toLocaleString("en-US", {
+    new Date(ms).toLocaleString(toIntlLocale(locale), {
       month: "short",
       day: "numeric",
       hour: "2-digit",
@@ -15,7 +25,10 @@ export function formatUtcDateTime(iso: string | null | undefined): string {
   );
 }
 
-export function formatUtcShortDate(isoDateOrTs: string | null | undefined): string {
+export function formatUtcShortDate(
+  isoDateOrTs: string | null | undefined,
+  locale: InstadmLocale = "en"
+): string {
   if (!isoDateOrTs) return "—";
   const normalized =
     /^\d{4}-\d{2}-\d{2}$/.test(isoDateOrTs)
@@ -23,7 +36,26 @@ export function formatUtcShortDate(isoDateOrTs: string | null | undefined): stri
       : isoDateOrTs;
   const ms = Date.parse(normalized);
   if (!Number.isFinite(ms)) return isoDateOrTs;
-  return new Date(ms).toLocaleDateString("en-US", {
+  return new Date(ms).toLocaleDateString(toIntlLocale(locale), {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+export function formatUtcWeekdayDate(
+  isoDateOrTs: string | null | undefined,
+  locale: InstadmLocale = "en"
+): string {
+  if (!isoDateOrTs) return "—";
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}$/.test(isoDateOrTs)
+      ? `${isoDateOrTs}T00:00:00.000Z`
+      : isoDateOrTs;
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) return isoDateOrTs;
+  return new Date(ms).toLocaleDateString(toIntlLocale(locale), {
+    weekday: "short",
     month: "short",
     day: "numeric",
     timeZone: "UTC",

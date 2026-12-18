@@ -15,29 +15,43 @@ export default async function NewInstadmAutomationPage({
 }) {
   const snapshot = await resolveInstadmAccessSnapshot();
   if (!snapshot.userId) {
-    redirect("/login");
+    redirect("/signin");
   }
 
   const activeWs = snapshot.activeWorkspace;
   if (!activeWs) {
     redirect("/dashboard/automation/workspaces");
   }
-  if (!activeWs.permissions.includes("automations.write")) {
+  if (snapshot.mfaRequired) {
+    redirect("/auth/mfa?next=/dashboard/automation/automations/new");
+  }
+  if (
+    snapshot.mode === "DISABLED" ||
+    activeWs.instadmPaused ||
+    !activeWs.permissions.includes("automations.write")
+  ) {
     redirect("/dashboard/automation/automations");
   }
 
-  const ctx = await requireInstadmWorkspaceAccess({
-    workspaceId: activeWs.id,
-    permission: "automations.write",
-  });
+  let ctx;
+  let accountsRes;
+  try {
+    ctx = await requireInstadmWorkspaceAccess({
+      workspaceId: activeWs.id,
+      permission: "automations.write",
+    });
+    accountsRes = await listWorkspaceInstagramAccounts(ctx);
+  } catch {
+    redirect("/dashboard/automation/automations");
+  }
 
   const sp = await searchParams;
   const defaultChannelId =
     typeof sp.channelId === "string" ? sp.channelId.trim() : null;
   const defaultBufferPostId =
     typeof sp.bufferPostId === "string" ? sp.bufferPostId.trim() : null;
-
-  const accountsRes = await listWorkspaceInstagramAccounts(ctx);
+  const defaultPostId =
+    typeof sp.postId === "string" ? sp.postId.trim() : null;
 
   return (
     <AutomationBuilderClient
@@ -47,6 +61,7 @@ export default async function NewInstadmAutomationPage({
       accounts={accountsRes.accounts}
       defaultChannelId={defaultChannelId}
       defaultBufferPostId={defaultBufferPostId}
+      defaultPostId={defaultPostId}
     />
   );
 }

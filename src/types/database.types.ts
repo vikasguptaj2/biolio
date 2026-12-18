@@ -5400,6 +5400,15 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_get_workspace_analytics_v2: {
+        Args: {
+          p_connection_id?: string
+          p_days?: number
+          p_provider_mode?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_get_workspace_queue_summary: {
         Args: {
           p_provider_mode?: string

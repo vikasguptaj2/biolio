@@ -10,16 +10,29 @@ import { listAutomations } from "@/lib/server/instadm/automations/service";
 
 export const instant = false;
 
-export default async function InstadmActivityPage() {
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export default async function InstadmActivityPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const snapshot = await resolveInstadmAccessSnapshot();
   if (!snapshot.userId) {
-    redirect("/login");
+    redirect("/signin");
   }
 
   const activeWs = snapshot.activeWorkspace;
-  if (!activeWs || snapshot.mode === "DISABLED") {
+  if (
+    !activeWs ||
+    snapshot.mode === "DISABLED" ||
+    activeWs.instadmPaused ||
+    !activeWs.permissions.includes("activity.read")
+  ) {
     return (
       <ActivityClient
+        key="disabled"
         snapshot={snapshot}
         initialPage={{ items: [], nextCursor: null, hasMore: false }}
         automations={[]}
@@ -28,23 +41,49 @@ export default async function InstadmActivityPage() {
     );
   }
 
-  const ctx = await requireInstadmWorkspaceAccess({
-    workspaceId: activeWs.id,
-    permission: "activity.read",
-  });
+  const sp = await searchParams;
+  const rawContactId =
+    typeof sp.contactId === "string" ? sp.contactId.trim() : "";
+  const initialContactId = UUID_RE.test(rawContactId) ? rawContactId : "";
 
-  const [initialPage, automations, accountsRes] = await Promise.all([
-    listWorkspaceActivity(ctx, { limit: 25 }),
-    listAutomations(ctx),
-    listWorkspaceInstagramAccounts(ctx),
-  ]);
+  let initialPage: Awaited<ReturnType<typeof listWorkspaceActivity>> = {
+    items: [],
+    nextCursor: null,
+    hasMore: false,
+  };
+  let automations: Awaited<ReturnType<typeof listAutomations>> = [];
+  let accounts: Awaited<ReturnType<typeof listWorkspaceInstagramAccounts>>["accounts"] = [];
+  try {
+    const ctx = await requireInstadmWorkspaceAccess({
+      workspaceId: activeWs.id,
+      permission: "activity.read",
+    });
+
+    const [loadedPage, loadedAutos, accountsRes] = await Promise.all([
+      listWorkspaceActivity(ctx, {
+        limit: 25,
+        contactId: initialContactId || undefined,
+      }),
+      listAutomations(ctx),
+      listWorkspaceInstagramAccounts(ctx),
+    ]);
+    initialPage = loadedPage;
+    automations = loadedAutos;
+    accounts = accountsRes.accounts;
+  } catch {
+    initialPage = { items: [], nextCursor: null, hasMore: false };
+    automations = [];
+    accounts = [];
+  }
 
   return (
     <ActivityClient
+      key={`${activeWs.id}:${initialContactId}`}
       snapshot={snapshot}
       initialPage={initialPage}
       automations={automations}
-      accounts={accountsRes.accounts}
+      accounts={accounts}
+      initialContactId={initialContactId}
     />
   );
 }

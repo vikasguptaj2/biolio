@@ -13,6 +13,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import type {
   AutomationDto,
@@ -29,6 +30,12 @@ import type {
 } from "@/lib/server/instadm/activity/core";
 import type { VersionedTrackedLinkDetailDto } from "@/lib/server/instadm/activity/service";
 import { useIsHydrated } from "@/components/auth/use-is-hydrated";
+import { useInstadmI18n } from "@/components/instadm/i18n-context";
+import {
+  InstadmEmptyState,
+  InstadmOperatingModeBanner,
+  InstadmPageHeader,
+} from "@/components/instadm/primitives";
 import {
   extractApiError,
   formatUtcDateTime,
@@ -103,13 +110,16 @@ export function ActivityClient({
   initialPage,
   automations,
   accounts,
+  initialContactId = "",
 }: {
   snapshot: InstadmAccessSnapshot;
   initialPage: CursorPageDto<DeliveryDto>;
   automations: AutomationDto[];
   accounts: InstagramAccountDto[];
+  initialContactId?: string;
 }) {
   const hydrated = useIsHydrated();
+  const { locale, messages } = useInstadmI18n();
   const activeWs = snapshot.activeWorkspace;
   const canWrite = Boolean(activeWs?.permissions.includes("automations.write"));
   const canReplyInbox = Boolean(activeWs?.permissions.includes("inbox.reply"));
@@ -123,6 +133,7 @@ export function ActivityClient({
   const [statusFilter, setStatusFilter] = useState<ActivityStatusFilter>("ALL");
   const [automationId, setAutomationId] = useState<string>("");
   const [channelId, setChannelId] = useState<string>("");
+  const [contactId, setContactId] = useState<string>(initialContactId);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
@@ -146,6 +157,7 @@ export function ActivityClient({
     targetStatus: ActivityStatusFilter;
     targetAutomationId: string;
     targetChannelId: string;
+    targetContactId?: string;
     cursor?: string | null;
     append: boolean;
     signal?: AbortSignal;
@@ -171,6 +183,11 @@ export function ActivityClient({
       }
       if (opts.targetChannelId) {
         qs.set("channelId", opts.targetChannelId);
+      }
+      const effectiveContact =
+        opts.targetContactId !== undefined ? opts.targetContactId : contactId;
+      if (effectiveContact) {
+        qs.set("contactId", effectiveContact);
       }
       if (opts.cursor) {
         qs.set("cursor", opts.cursor);
@@ -234,6 +251,7 @@ export function ActivityClient({
     targetStatus: ActivityStatusFilter;
     targetAutomationId: string;
     targetChannelId: string;
+    targetContactId?: string;
   }) {
     controllerRef.current?.abort();
     const controller = new AbortController();
@@ -242,6 +260,16 @@ export function ActivityClient({
       ...opts,
       append: false,
       signal: controller.signal,
+    });
+  }
+
+  function handleClearContactFilter() {
+    setContactId("");
+    triggerFilteredReload({
+      targetStatus: statusFilter,
+      targetAutomationId: automationId,
+      targetChannelId: channelId,
+      targetContactId: "",
     });
   }
 
@@ -531,73 +559,96 @@ export function ActivityClient({
 
   if (!activeWs) {
     return (
-      <section className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6">
-        <h1 className="font-editorial text-2xl font-bold text-[#211b29]">
-          Select an InstaDM workspace
-        </h1>
-        <p className="mt-1 text-xs text-[#6b606e]">
-          Choose or create an active workspace before inspecting delivery activity.
-        </p>
-        <Link
-          href="/dashboard/automation/workspaces"
-          className="mt-4 inline-flex min-h-10 items-center rounded-lg bg-[#211b29] px-4 py-2 text-xs font-bold text-white"
-        >
-          Go to Workspaces
-        </Link>
-      </section>
+      <div className="space-y-6">
+        <InstadmPageHeader
+          title={messages.activity.pageTitle}
+          subtitle={messages.activity.pageSubtitle}
+        />
+        <InstadmEmptyState
+          icon={<Activity className="h-6 w-6 text-[#6b606e]" />}
+          title={messages.shell.workspaceSelectionRequiredTitle}
+          description={messages.shell.workspaceSelectionRequiredBody}
+          action={
+            <Link
+              href="/dashboard/automation/workspaces"
+              className="inline-flex min-h-10 items-center rounded-xl bg-[#211b29] px-4 py-2 text-xs font-bold text-white"
+            >
+              {messages.shell.goToWorkspaces}
+            </Link>
+          }
+        />
+      </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-3xl font-bold text-[#211b29]">
-            Activity ({snapshot.mode})
-          </h1>
-          <p className="mt-1 text-xs text-[#6b606e]">
-            Delivery execution log, interactive gate state, retry attempts, and failure reasons.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {snapshot.mode === "SANDBOX" && canWrite && (
+    <div className="space-y-6" data-hydrated={hydrated ? "true" : "false"}>
+      <InstadmPageHeader
+        title={messages.activity.pageTitle}
+        subtitle={messages.activity.pageSubtitle}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {snapshot.mode === "SANDBOX" && canWrite && (
+              <button
+                type="button"
+                data-testid="activity-run-workers-btn"
+                disabled={!hydrated || pendingAction === "workers"}
+                onClick={() => void handleRunSandboxWorkers()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#211b29] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60 cursor-pointer"
+              >
+                {pendingAction === "workers" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {messages.activity.processSandboxQueues}
+              </button>
+            )}
             <button
               type="button"
-              data-testid="activity-run-workers-btn"
-              disabled={!hydrated || pendingAction === "workers"}
-              onClick={() => void handleRunSandboxWorkers()}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#211b29] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-60"
+              disabled={!hydrated || loading}
+              onClick={() =>
+                void fetchActivity({
+                  targetStatus: statusFilter,
+                  targetAutomationId: automationId,
+                  targetChannelId: channelId,
+                  append: false,
+                })
+              }
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[#dfd5c7] bg-[#fffdf8] px-3.5 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60 cursor-pointer"
             >
-              {pendingAction === "workers" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Process Sandbox Queues
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              {messages.common.refresh}
             </button>
-          )}
+          </div>
+        }
+      />
+
+      <InstadmOperatingModeBanner snapshot={snapshot} />
+
+      {contactId && (
+        <div
+          data-testid="activity-contact-filter-pill"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#dfd5c7] bg-[#f7f1e8] px-4 py-2.5 text-xs"
+        >
+          <span className="font-semibold text-[#211b29]">
+            {messages.activity.contactFilterChip}:{" "}
+            <code className="font-mono text-[11px]">{contactId}</code>
+          </span>
           <button
             type="button"
-            disabled={!hydrated || loading}
-            onClick={() =>
-              void fetchActivity({
-                targetStatus: statusFilter,
-                targetAutomationId: automationId,
-                targetChannelId: channelId,
-                append: false,
-              })
-            }
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#dfd5c7] bg-[#fffdf8] px-3.5 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
+            disabled={!hydrated}
+            onClick={handleClearContactFilter}
+            className="inline-flex items-center gap-1 font-bold text-[#d44d22] hover:underline cursor-pointer"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            Refresh
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {messages.activity.clearContactFilter}
           </button>
         </div>
-      </header>
+      )}
 
       {feedback && (
         <div
@@ -618,7 +669,7 @@ export function ActivityClient({
         <div
           className="flex flex-wrap gap-1.5"
           role="group"
-          aria-label="Filter deliveries by status"
+          aria-label={messages.activity.filterGroupAria}
           data-testid="activity-status-filter"
         >
           {STATUS_OPTIONS.map((st) => (
@@ -627,7 +678,7 @@ export function ActivityClient({
               type="button"
               disabled={!hydrated}
               onClick={() => handleStatusFilterChange(st)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                 statusFilter === st
                   ? "bg-[#211b29] text-white"
                   : "border border-[#dfd5c7] bg-white text-[#211b29] hover:bg-[#f5ede2]"
@@ -644,7 +695,7 @@ export function ActivityClient({
               htmlFor="activity-automation-filter"
               className="block text-[11px] font-bold uppercase text-[#5a5064]"
             >
-              Automation rule
+              {messages.activity.automationFilterLabel}
             </label>
             <select
               id="activity-automation-filter"
@@ -654,7 +705,7 @@ export function ActivityClient({
               onChange={(e) => handleAutomationFilterChange(e.target.value)}
               className="mt-1 min-h-10 w-full rounded-lg border border-[#d6ccbe] bg-white px-3 text-xs text-[#211b29]"
             >
-              <option value="">All automations</option>
+              <option value="">{messages.activity.allAutomationsOption}</option>
               {automations.map((rule) => (
                 <option key={rule.id} value={rule.id}>
                   {rule.name} ({rule.status})
@@ -668,7 +719,7 @@ export function ActivityClient({
               htmlFor="activity-channel-filter"
               className="block text-[11px] font-bold uppercase text-[#5a5064]"
             >
-              Instagram account
+              {messages.activity.accountFilterLabel}
             </label>
             <select
               id="activity-channel-filter"
@@ -678,7 +729,7 @@ export function ActivityClient({
               onChange={(e) => handleChannelFilterChange(e.target.value)}
               className="mt-1 min-h-10 w-full rounded-lg border border-[#d6ccbe] bg-white px-3 text-xs text-[#211b29]"
             >
-              <option value="">All connected accounts</option>
+              <option value="">{messages.activity.allAccountsOption}</option>
               {accounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
                   @{acc.username.replace(/^@+/, "") || acc.id.slice(0, 8)} ({acc.providerMode})
@@ -690,15 +741,15 @@ export function ActivityClient({
       </div>
 
       {items.length === 0 ? (
-        <div className="rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-8 text-center space-y-3">
-          <Activity className="mx-auto h-7 w-7 text-[#d44d22]" aria-hidden="true" />
-          <p className="text-sm font-bold text-[#211b29]">
-            {loading ? "Loading activity..." : "No deliveries recorded for this filter"}
-          </p>
-          <p className="mx-auto max-w-md text-xs text-[#6b606e]">
-            Trigger an automation via the Sandbox event simulator or live webhooks, then inspect delivery states and step logs here.
-          </p>
-        </div>
+        <InstadmEmptyState
+          icon={<Activity className="h-6 w-6 text-[#d44d22]" />}
+          title={
+            loading
+              ? messages.activity.emptyLoadingTitle
+              : messages.activity.emptyTitle
+          }
+          description={messages.activity.emptyBody}
+        />
       ) : (
         <div className="space-y-3">
           {items.map((delivery) => {
@@ -733,31 +784,34 @@ export function ActivityClient({
                       {delivery.deliveryConfirmation === "provider_accepted_not_read_receipt" && (
                         <span className="inline-flex items-center gap-1 rounded border border-[#b5dfd2] bg-[#e9f7f2] px-2 py-0.5 text-[10px] font-semibold text-[#175948]">
                           <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                          Provider accepted
+                          {messages.activity.providerAcceptedBadge}
                         </span>
                       )}
                       {delivery.matchedKeyword && (
                         <span className="rounded border border-[#dcd2c5] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#211b29]">
-                          keyword: {delivery.matchedKeyword}
+                          {messages.activity.keywordPrefix} {delivery.matchedKeyword}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-[#5a5064]">
-                      Fan:{" "}
+                    <p className="text-xs text-[#5a5064] tabular-nums">
+                      {messages.activity.fanPrefix}{" "}
                       <strong>
                         {delivery.contact.username
                           ? `@${delivery.contact.username}`
                           : delivery.contact.externalId}
                       </strong>
-                      {" · "}Channel:{" "}
+                      {" · "}
+                      {messages.activity.channelPrefix}{" "}
                       <strong>
                         {delivery.channelUsername
                           ? `@${delivery.channelUsername}`
                           : delivery.channelId.slice(0, 8)}
                       </strong>
-                      {" · "}Created {formatUtcDateTime(delivery.createdAt)}
+                      {" · "}
+                      {messages.activity.createdPrefix}{" "}
+                      {formatUtcDateTime(delivery.createdAt, locale)}
                       {delivery.sentAt
-                        ? ` · Sent ${formatUtcDateTime(delivery.sentAt)}`
+                        ? ` · ${messages.activity.sentPrefix} ${formatUtcDateTime(delivery.sentAt, locale)}`
                         : ""}
                     </p>
                   </div>
@@ -769,14 +823,14 @@ export function ActivityClient({
                         data-testid={`activity-tap-${delivery.id}`}
                         disabled={!hydrated || tapBusy}
                         onClick={() => void handleSimulateTap(delivery)}
-                        className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-[#f36b3f] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#e15c31] disabled:opacity-60"
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-[#f36b3f] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#e15c31] disabled:opacity-60 cursor-pointer"
                       >
                         {tapBusy ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                         ) : (
                           <Hand className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                        Simulate button tap
+                        {messages.activity.simulateTapButton}
                       </button>
                     )}
 
@@ -1161,7 +1215,9 @@ export function ActivityClient({
                 }
                 className="inline-flex min-h-10 items-center rounded-lg border border-[#dfd5c7] bg-[#fffdf8] px-4 py-2 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-60"
               >
-                {loadingMore ? "Loading..." : "Load more activity"}
+                {loadingMore
+                  ? messages.common.loading
+                  : messages.activity.loadMore}
               </button>
             </div>
           )}

@@ -19,6 +19,7 @@ import { CreatorSidebar } from "@/components/dashboard/creator-sidebar";
 import { DashboardNavLink } from "@/components/dashboard/nav-link";
 import { getDashboardPortfolio } from "@/lib/server/bio/dashboard-portfolio";
 import { resolveInstadmAccessSnapshot } from "@/lib/server/instadm/access";
+import { resolveCreatorInstadmLocale } from "@/lib/server/instadm/locale";
 import { getSessionContext } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -161,9 +162,10 @@ async function DashboardSessionLayout({
   }
 
   const targetBioWs = bioWorkspace;
-  const [portfolio, instadmSnapshot] = await Promise.all([
+  const [portfolio, instadmSnapshot, initialInstadmLocale] = await Promise.all([
     targetBioWs ? getDashboardPortfolio(targetBioWs.id) : Promise.resolve({ liveHandle: null, profile: null, unavailable: false }),
     resolveInstadmAccessSnapshot({ sessionContext: ctx }),
+    resolveCreatorInstadmLocale(profile?.locale),
   ]);
 
   const workspaceDisplayName =
@@ -212,6 +214,7 @@ async function DashboardSessionLayout({
         hasBioWorkspace={Boolean(targetBioWs)}
         instadmSnapshot={instadmSnapshot}
         bioNavNodes={bioNavNodes}
+        initialInstadmLocale={initialInstadmLocale}
       />
       <div className="min-w-0">
         <header className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-[#e2d9cd] px-4 py-3 text-xs md:px-8">

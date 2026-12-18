@@ -40,6 +40,7 @@ export async function listWorkspaceActivity(
   options?: {
     automationId?: string | null;
     channelId?: string | null;
+    contactId?: string | null;
     status?: string | null;
     cursor?: string | null;
     limit?: string | number | null;
@@ -79,6 +80,15 @@ export async function listWorkspaceActivity(
       throw new RouteAccessError(400, "VALIDATION_FAILED", "Invalid channelId filter.");
     }
     filterChannelId = trimmed;
+  }
+
+  let filterContactId: string | null = null;
+  if (options?.contactId) {
+    const trimmed = options.contactId.trim();
+    if (!UUID_RE.test(trimmed)) {
+      throw new RouteAccessError(400, "VALIDATION_FAILED", "Invalid contactId filter.");
+    }
+    filterContactId = trimmed;
   }
 
   let normalizedStatus = null;
@@ -136,6 +146,10 @@ export async function listWorkspaceActivity(
 
   if (filterAutomationId) {
     query = query.eq("rule_id", filterAutomationId);
+  }
+
+  if (filterContactId) {
+    query = query.eq("contact_id", filterContactId);
   }
 
   if (normalizedStatus) {

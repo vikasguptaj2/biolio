@@ -17,30 +17,41 @@ export default async function EditInstadmAutomationPage({
   const { id } = await params;
   const snapshot = await resolveInstadmAccessSnapshot();
   if (!snapshot.userId) {
-    redirect("/login");
+    redirect("/signin");
   }
 
   const activeWs = snapshot.activeWorkspace;
   if (!activeWs) {
     redirect("/dashboard/automation/workspaces");
   }
+  if (snapshot.mfaRequired) {
+    redirect("/auth/mfa?next=/dashboard/automation/automations");
+  }
+  if (
+    snapshot.mode === "DISABLED" ||
+    activeWs.instadmPaused ||
+    !activeWs.permissions.includes("automations.read")
+  ) {
+    redirect("/dashboard/automation/automations");
+  }
 
-  const ctx = await requireInstadmWorkspaceAccess({
-    workspaceId: activeWs.id,
-    permission: "automations.read",
-  });
-
+  let ctx;
   let detail;
+  let accountsRes;
   try {
+    ctx = await requireInstadmWorkspaceAccess({
+      workspaceId: activeWs.id,
+      permission: "automations.read",
+    });
+
     detail = await getAutomation(ctx, id, {
       includeTrackedLinks: true,
       includeVersions: true,
     });
+    accountsRes = await listWorkspaceInstagramAccounts(ctx);
   } catch {
     notFound();
   }
-
-  const accountsRes = await listWorkspaceInstagramAccounts(ctx);
 
   return (
     <AutomationBuilderClient

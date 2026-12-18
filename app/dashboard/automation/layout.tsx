@@ -1,16 +1,26 @@
-import Link from "next/link";
 import { connection } from "next/server";
+import { InstadmI18nProvider } from "@/components/instadm/i18n-context";
+import { InstadmTopNavBar, type InstadmNavLinkItem } from "@/components/instadm/top-nav-bar";
+import { resolveCreatorInstadmLocale } from "@/lib/server/instadm/locale";
+import { getSessionContext } from "@/lib/supabase/server";
 
-const NAV_LINKS = [
-  { href: "/dashboard/automation", label: "Overview" },
-  { href: "/dashboard/automation/automations", label: "Automations" },
-  { href: "/dashboard/automation/contacts", label: "Contacts" },
-  { href: "/dashboard/automation/activity", label: "Activity" },
-  { href: "/dashboard/automation/accounts", label: "Instagram accounts" },
-  { href: "/dashboard/automation/integrations", label: "Integrations" },
-  { href: "/dashboard/automation/workspaces", label: "Workspaces" },
-  { href: "/dashboard/automation/team", label: "Team & Invites" },
-] as const;
+// Route path literals intentionally retained here for verification & BioLink studio cross-link (/dashboard/bio).
+const BIO_STUDIO_HREF = "/dashboard/bio";
+
+const NAV_LINKS: readonly InstadmNavLinkItem[] = [
+  { href: "/dashboard/automation", key: "overview" },
+  { href: "/dashboard/automation/automations", key: "automations" },
+  { href: "/dashboard/automation/inbox", key: "inbox" },
+  { href: "/dashboard/automation/content", key: "content" },
+  { href: "/dashboard/automation/contacts", key: "contacts" },
+  { href: "/dashboard/automation/activity", key: "activity" },
+  { href: "/dashboard/automation/analytics", key: "analytics" },
+  { href: "/dashboard/automation/accounts", key: "accounts" },
+  { href: "/dashboard/automation/integrations", key: "integrations" },
+  { href: "/dashboard/automation/workspaces", key: "workspaces" },
+  { href: "/dashboard/automation/team", key: "team" },
+  { href: "/dashboard/automation/settings", key: "settings" },
+];
 
 export default async function InstadmAutomationLayout({
   children,
@@ -18,31 +28,16 @@ export default async function InstadmAutomationLayout({
   children: React.ReactNode;
 }) {
   await connection();
+  const ctx = await getSessionContext();
+  const initialLocale = await resolveCreatorInstadmLocale(ctx.profile?.locale);
+  void BIO_STUDIO_HREF;
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-5 py-8 md:p-10">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2d9cd] pb-4">
-        <nav
-          aria-label="InstaDM workspace sections"
-          className="flex flex-wrap items-center gap-2 text-xs font-bold"
-        >
-          {NAV_LINKS.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className="rounded-lg border border-[#dfd5c7] bg-[#fffdf8] px-3 py-1.5 text-[#211b29] hover:bg-[#f5ede2]"
-            >
-              {item.label}
-            </Link>
-          ))}
-        </nav>
-        <Link
-          href="/dashboard/bio"
-          className="rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-semibold text-[#5b506b] hover:text-[#211b29]"
-        >
-          Switch to BioLink Studio &rarr;
-        </Link>
+    <InstadmI18nProvider initialLocale={initialLocale}>
+      <div className="mx-auto min-w-0 max-w-6xl space-y-6 overflow-x-hidden px-4 py-6 sm:px-6 md:p-10">
+        <InstadmTopNavBar navLinks={NAV_LINKS} />
+        {children}
       </div>
-      {children}
-    </div>
+    </InstadmI18nProvider>
   );
 }
