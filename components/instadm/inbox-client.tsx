@@ -75,6 +75,12 @@ export function InstadmInboxClient({
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
 
   const [threadMessages, setThreadMessages] = useState<InstagramConversationMessage[]>([]);
+  const [nextConvCursor, setNextConvCursor] = useState<string | null>(null);
+  const [hasMoreConvs, setHasMoreConvs] = useState(false);
+  const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
+  const [nextMsgCursor, setNextMsgCursor] = useState<string | null>(null);
+  const [hasMoreMsgs, setHasMoreMsgs] = useState(false);
+  const [loadingOlderMsgs, setLoadingOlderMsgs] = useState(false);
   const [loadingConvs, setLoadingConvs] = useState(false);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [convError, setConvError] = useState<{ code: string | null; text: string } | null>(null);
@@ -86,7 +92,36 @@ export function InstadmInboxClient({
 
   const convAbortRef = useRef<AbortController | null>(null);
   const msgAbortRef = useRef<AbortController | null>(null);
+  const msgScrollRef = useRef<HTMLDivElement | null>(null);
   const threadListEndRef = useRef<HTMLDivElement | null>(null);
+  const activeAccountIdRef = useRef<string>(initialAccountId ?? initialAccounts[0]?.id ?? "");
+  const activeConvIdRef = useRef<string | null>(initialConversations[0]?.id ?? null);
+  const sendingRef = useRef(false);
+  const draftKeyRef = useRef<{ convId: string; text: string; key: string } | null>(null);
+
+  useEffect(() => {
+    activeAccountIdRef.current = selectedAccountId;
+  }, [selectedAccountId]);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  function getOrCreateDraftKey(convId: string, trimmedText: string): string {
+    if (
+      draftKeyRef.current &&
+      draftKeyRef.current.convId === convId &&
+      draftKeyRef.current.text === trimmedText
+    ) {
+      return draftKeyRef.current.key;
+    }
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `dm_${crypto.randomUUID()}`
+        : `dm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    draftKeyRef.current = { convId, text: trimmedText, key: generated };
+    return generated;
+  }
 
   const visibleConversations = useMemo(
     () => filterInboxConversations(conversations, searchQuery),
@@ -99,39 +134,61 @@ export function InstadmInboxClient({
   );
 
   const fetchConversations = useCallback(
-    async (accountId: string) => {
+    async (accountId: string, cursor?: string | null) => {
       if (!activeWsId || !accountId) return;
-      convAbortRef.current?.abort();
+      const isLoadMore = Boolean(cursor);
+      if (!isLoadMore) {
+        convAbortRef.current?.abort();
+      }
       const controller = new AbortController();
-      convAbortRef.current = controller;
-
-      setLoadingConvs(true);
+      if (!isLoadMore) {
+        convAbortRef.current = controller;
+        setLoadingConvs(true);
+      } else {
+        setLoadingMoreConvs(true);
+      }
       setConvError(null);
       try {
+        const qs = new URLSearchParams({ workspaceId: activeWsId, limit: "25" });
+        if (cursor) qs.set("cursor", cursor);
         const res = await fetch(
-          `/api/instagram/accounts/${encodeURIComponent(accountId)}/conversations?workspaceId=${encodeURIComponent(activeWsId)}&limit=25`,
+          `/api/instagram/accounts/${encodeURIComponent(accountId)}/conversations?${qs.toString()}`,
           { signal: controller.signal, cache: "no-store" }
         );
         const body = (await res.json().catch(() => ({}))) as {
           conversations?: InstagramConversationSummary[];
+          nextCursor?: string | null;
+          hasMore?: boolean;
         };
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || activeAccountIdRef.current !== accountId) return;
         if (!res.ok) {
           setConvError(extractApiError(body, messages.errors.generic));
-          setConversations([]);
+          if (!isLoadMore) setConversations([]);
           return;
         }
         const items = Array.isArray(body.conversations) ? body.conversations : [];
-        setConversations(items);
-        setActiveConvId((prev) =>
-          prev && items.some((c) => c.id === prev) ? prev : items[0]?.id ?? null
-        );
+        if (isLoadMore) {
+          setConversations((prev) => {
+            const seen = new Set(prev.map((c) => c.id));
+            return [...prev, ...items.filter((c) => !seen.has(c.id))];
+          });
+        } else {
+          setConversations(items);
+          setActiveConvId((prev) =>
+            prev && items.some((c) => c.id === prev) ? prev : items[0]?.id ?? null
+          );
+        }
+        setNextConvCursor(typeof body.nextCursor === "string" ? body.nextCursor : null);
+        setHasMoreConvs(Boolean(body.hasMore && body.nextCursor));
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setConvError({ code: null, text: messages.errors.network });
+        if (activeAccountIdRef.current === accountId) {
+          setConvError({ code: null, text: messages.errors.network });
+        }
       } finally {
         if (!controller.signal.aborted) {
-          setLoadingConvs(false);
+          if (isLoadMore) setLoadingMoreConvs(false);
+          else setLoadingConvs(false);
         }
       }
     },
@@ -139,38 +196,79 @@ export function InstadmInboxClient({
   );
 
   const fetchMessages = useCallback(
-    async (accountId: string, conversationId: string) => {
+    async (accountId: string, conversationId: string, beforeCursor?: string | null) => {
       if (!activeWsId || !accountId || !conversationId) return;
-      msgAbortRef.current?.abort();
+      const isLoadOlder = Boolean(beforeCursor);
+      if (!isLoadOlder) {
+        msgAbortRef.current?.abort();
+      }
       const controller = new AbortController();
-      msgAbortRef.current = controller;
-
-      setLoadingMsgs(true);
+      if (!isLoadOlder) {
+        msgAbortRef.current = controller;
+        setLoadingMsgs(true);
+      } else {
+        setLoadingOlderMsgs(true);
+      }
       setMsgError(null);
+      const scrollEl = msgScrollRef.current;
+      const prevScrollHeight = isLoadOlder && scrollEl ? scrollEl.scrollHeight : 0;
+      const prevScrollTop = isLoadOlder && scrollEl ? scrollEl.scrollTop : 0;
       try {
+        const qs = new URLSearchParams({ workspaceId: activeWsId, limit: "50" });
+        if (beforeCursor) qs.set("before", beforeCursor);
         const res = await fetch(
-          `/api/instagram/accounts/${encodeURIComponent(accountId)}/conversations/${encodeURIComponent(conversationId)}/messages?workspaceId=${encodeURIComponent(activeWsId)}`,
+          `/api/instagram/accounts/${encodeURIComponent(accountId)}/conversations/${encodeURIComponent(conversationId)}/messages?${qs.toString()}`,
           { signal: controller.signal, cache: "no-store" }
         );
         const body = (await res.json().catch(() => ({}))) as {
           messages?: InstagramConversationMessage[];
+          nextCursor?: string | null;
+          hasMore?: boolean;
         };
-        if (controller.signal.aborted) return;
-        if (!res.ok) {
-          setMsgError(extractApiError(body, messages.errors.generic));
-          setThreadMessages([]);
+        if (
+          controller.signal.aborted ||
+          activeAccountIdRef.current !== accountId ||
+          activeConvIdRef.current !== conversationId
+        ) {
           return;
         }
-        const sorted = sortMessagesOldestFirst(
-          Array.isArray(body.messages) ? body.messages : []
-        );
-        setThreadMessages(sorted);
+        if (!res.ok) {
+          setMsgError(extractApiError(body, messages.errors.generic));
+          if (!isLoadOlder) setThreadMessages([]);
+          return;
+        }
+        const incoming = Array.isArray(body.messages) ? body.messages : [];
+        if (isLoadOlder) {
+          setThreadMessages((prev) => {
+            const seen = new Set(prev.map((m) => m.id));
+            return sortMessagesOldestFirst([
+              ...incoming.filter((m) => !seen.has(m.id)),
+              ...prev,
+            ]);
+          });
+          if (scrollEl) {
+            requestAnimationFrame(() => {
+              const delta = scrollEl.scrollHeight - prevScrollHeight;
+              if (delta > 0) scrollEl.scrollTop = prevScrollTop + delta;
+            });
+          }
+        } else {
+          setThreadMessages(sortMessagesOldestFirst(incoming));
+        }
+        setNextMsgCursor(typeof body.nextCursor === "string" ? body.nextCursor : null);
+        setHasMoreMsgs(Boolean(body.hasMore && body.nextCursor));
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setMsgError({ code: null, text: messages.errors.network });
+        if (
+          activeAccountIdRef.current === accountId &&
+          activeConvIdRef.current === conversationId
+        ) {
+          setMsgError({ code: null, text: messages.errors.network });
+        }
       } finally {
         if (!controller.signal.aborted) {
-          setLoadingMsgs(false);
+          if (isLoadOlder) setLoadingOlderMsgs(false);
+          else setLoadingMsgs(false);
         }
       }
     },
@@ -230,19 +328,26 @@ export function InstadmInboxClient({
     e.preventDefault();
     if (!activeWsId || !selectedAccount || !activeConversation || !canReply) return;
     const trimmed = replyText.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || sendingRef.current) return;
 
+    const sentAccountId = selectedAccount.id;
+    const sentConvId = activeConversation.id;
+    const idempotencyKey = getOrCreateDraftKey(sentConvId, trimmed);
+
+    sendingRef.current = true;
     setSending(true);
     setSendError(null);
     try {
       const res = await fetch(
-        `/api/instagram/accounts/${encodeURIComponent(selectedAccount.id)}/conversations/${encodeURIComponent(activeConversation.id)}/messages`,
+        `/api/instagram/accounts/${encodeURIComponent(sentAccountId)}/conversations/${encodeURIComponent(sentConvId)}/messages`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": idempotencyKey,
+          },
           body: JSON.stringify({
             workspaceId: activeWsId,
-            recipientId: activeConversation.participant.id,
             text: trimmed,
           }),
         }
@@ -251,27 +356,42 @@ export function InstadmInboxClient({
         message?: InstagramConversationMessage;
       };
       if (!res.ok) {
-        setSendError(extractApiError(body, messages.errors.generic));
+        if (activeConvIdRef.current === sentConvId) {
+          setSendError(extractApiError(body, messages.errors.generic));
+        }
         return;
       }
 
+      draftKeyRef.current = null;
       const appended = body.message;
       if (appended) {
-        setThreadMessages((prev) => sortMessagesOldestFirst([...prev, appended]));
         setConversations((prev) =>
           prev.map((c) =>
-            c.id === activeConversation.id
+            c.id === sentConvId
               ? { ...c, lastMessage: appended.text, updatedAt: appended.createdAt }
               : c
           )
         );
+        if (activeConvIdRef.current === sentConvId) {
+          setThreadMessages((prev) => {
+            if (prev.some((m) => m.id === appended.id)) return prev;
+            return sortMessagesOldestFirst([...prev, appended]);
+          });
+        }
       }
-      setReplyText("");
-      await fetchMessages(selectedAccount.id, activeConversation.id);
-      threadListEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      if (activeConvIdRef.current === sentConvId) {
+        setReplyText("");
+        await fetchMessages(sentAccountId, sentConvId);
+        if (activeConvIdRef.current === sentConvId) {
+          threadListEndRef.current?.scrollIntoView({ behavior: "smooth" });
+        }
+      }
     } catch {
-      setSendError({ code: null, text: messages.errors.network });
+      if (activeConvIdRef.current === sentConvId) {
+        setSendError({ code: null, text: messages.errors.network });
+      }
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
@@ -492,39 +612,54 @@ export function InstadmInboxClient({
                     {messages.inbox.conversationsNoMatch}
                   </p>
                 ) : (
-                  visibleConversations.map((conv) => {
-                    const selected = conv.id === activeConvId;
-                    const displayHandle = conv.participant.username
-                      ? `@${conv.participant.username}`
-                      : `${messages.inbox.unknownContactPrefix} (${conv.participant.id.slice(0, 12)})`;
-                    return (
-                      <button
-                        key={conv.id}
-                        type="button"
-                        data-testid="inbox-conversation-item"
-                        data-conversation-id={conv.id}
-                        aria-current={selected ? "true" : undefined}
-                        onClick={() => handleSelectConversation(conv.id)}
-                        className={`w-full p-3.5 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#211b29] cursor-pointer ${
-                          selected
-                            ? "bg-[#fffdf8] border-l-2 border-l-[#f36b3f]"
-                            : "hover:bg-[#f5ede2]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-bold text-[#211b29]">
-                            {displayHandle}
-                          </span>
-                          <span className="shrink-0 text-[10px] tabular-nums text-[#615767]">
-                            {formatUtcDateTime(conv.updatedAt, locale)}
-                          </span>
-                        </div>
-                        <p className="mt-1 truncate text-[11px] text-[#615767]">
-                          {conv.lastMessage || messages.inbox.noTextFallback}
-                        </p>
-                      </button>
-                    );
-                  })
+                  <>
+                    {visibleConversations.map((conv) => {
+                      const selected = conv.id === activeConvId;
+                      const displayHandle = conv.participant.username
+                        ? `@${conv.participant.username}`
+                        : `${messages.inbox.unknownContactPrefix} (${conv.participant.id.slice(0, 12)})`;
+                      return (
+                        <button
+                          key={conv.id}
+                          type="button"
+                          data-testid="inbox-conversation-item"
+                          data-conversation-id={conv.id}
+                          aria-current={selected ? "true" : undefined}
+                          onClick={() => handleSelectConversation(conv.id)}
+                          className={`w-full p-3.5 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#211b29] cursor-pointer ${
+                            selected
+                              ? "bg-[#fffdf8] border-l-2 border-l-[#f36b3f]"
+                              : "hover:bg-[#f5ede2]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-bold text-[#211b29]">
+                              {displayHandle}
+                            </span>
+                            <span className="shrink-0 text-[10px] tabular-nums text-[#615767]">
+                              {formatUtcDateTime(conv.updatedAt, locale)}
+                            </span>
+                          </div>
+                          <p className="mt-1 truncate text-[11px] text-[#615767]">
+                            {conv.lastMessage || messages.inbox.noTextFallback}
+                          </p>
+                        </button>
+                      );
+                    })}
+                    {hasMoreConvs && nextConvCursor && selectedAccount && (
+                      <div className="p-3 text-center">
+                        <button
+                          type="button"
+                          data-testid="inbox-load-more-convs"
+                          disabled={loadingMoreConvs}
+                          onClick={() => void fetchConversations(selectedAccount.id, nextConvCursor)}
+                          className="min-h-9 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1.5 text-xs font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-50 cursor-pointer"
+                        >
+                          {loadingMoreConvs ? messages.common.loading : messages.common.loadMore}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </aside>
@@ -574,7 +709,29 @@ export function InstadmInboxClient({
                     </span>
                   </header>
 
-                  <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]">
+                  <div
+                    ref={msgScrollRef}
+                    className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]"
+                  >
+                    {hasMoreMsgs && nextMsgCursor && selectedAccount && activeConversation && (
+                      <div className="pb-2 text-center">
+                        <button
+                          type="button"
+                          data-testid="inbox-load-older-msgs"
+                          disabled={loadingOlderMsgs}
+                          onClick={() =>
+                            void fetchMessages(
+                              selectedAccount.id,
+                              activeConversation.id,
+                              nextMsgCursor
+                            )
+                          }
+                          className="min-h-8 rounded-lg border border-[#d6ccbe] bg-white px-3 py-1 text-[11px] font-bold text-[#211b29] hover:bg-[#f5ede2] disabled:opacity-50 cursor-pointer"
+                        >
+                          {loadingOlderMsgs ? messages.common.loading : messages.common.loadMore}
+                        </button>
+                      </div>
+                    )}
                     {loadingMsgs ? (
                       <p className="text-xs text-[#615767]">
                         {messages.inbox.loadingMessages}

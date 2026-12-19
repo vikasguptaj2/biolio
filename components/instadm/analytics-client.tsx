@@ -318,15 +318,27 @@ export function AnalyticsClient({
         </div>
       </div>
 
-      {errorText && (
+      {errorText ? (
         <div
           role="alert"
-          className="flex items-center gap-2 rounded-xl border border-[#efb4ae] bg-[#fce8df] px-4 py-3 text-xs font-semibold text-[#98251a]"
+          data-testid="analytics-error-state"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#efb4ae] bg-[#fce8df] px-4 py-4 text-xs font-semibold text-[#98251a]"
         >
-          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{errorText}</span>
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{errorText}</span>
+          </div>
+          <button
+            type="button"
+            disabled={!hydrated || loading}
+            onClick={() => void loadAnalytics(days, channelId)}
+            className="min-h-8 rounded-lg border border-[#efb4ae] bg-white px-3 py-1 text-xs font-bold text-[#98251a] hover:bg-[#fff5f3] disabled:opacity-60 cursor-pointer"
+          >
+            {messages.common.retry}
+          </button>
         </div>
-      )}
+      ) : (
+        <>
 
       {/* KPI Strip */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -685,6 +697,8 @@ export function AnalyticsClient({
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }

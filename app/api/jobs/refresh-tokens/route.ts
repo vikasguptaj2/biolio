@@ -42,10 +42,11 @@ async function handleRefreshCron(request: NextRequest) {
   );
 
   if (!taskResult.claimed) {
+    const isAlreadyRunning = taskResult.claimCode === "ALREADY_RUNNING";
     return NextResponse.json(
       {
-        ok: true,
-        status: taskResult.claimCode === "ALREADY_RUNNING" ? "already_running" : "skipped",
+        ok: !isAlreadyRunning,
+        status: isAlreadyRunning ? "already_running" : "skipped",
         scanned: 0,
         refreshed: 0,
         maintenance: {
@@ -53,7 +54,10 @@ async function handleRefreshCron(request: NextRequest) {
           nextEligibleAt: taskResult.nextEligibleAt,
         },
       },
-      { headers: { "Cache-Control": "no-store" } }
+      {
+        status: isAlreadyRunning ? 409 : 200,
+        headers: { "Cache-Control": "no-store" },
+      }
     );
   }
 
@@ -88,9 +92,12 @@ async function handleRefreshCron(request: NextRequest) {
     );
   }
 
+  const isFailed = taskResult.status === "failed";
+  const isPartial = taskResult.status === "partial_failure";
   return NextResponse.json(
     {
-      ok: taskResult.status !== "failed",
+      ok: !isFailed && !isPartial,
+      status: isFailed ? "failed" : isPartial ? "partial" : taskResult.status,
       ...taskResult.metrics,
       maintenance: {
         runId: taskResult.runId,
@@ -98,7 +105,10 @@ async function handleRefreshCron(request: NextRequest) {
         nextEligibleAt: taskResult.nextEligibleAt,
       },
     },
-    { status: taskResult.status === "failed" ? 500 : 200, headers: { "Cache-Control": "no-store" } }
+    {
+      status: isFailed ? 500 : isPartial ? 207 : 200,
+      headers: { "Cache-Control": "no-store" },
+    }
   );
 }
 

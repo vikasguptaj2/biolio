@@ -148,15 +148,25 @@ export async function GET(request: NextRequest) {
   };
 
   if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+    const overallStatus =
+      suite.failedTasks > 0
+        ? "failed"
+        : suite.partialTasks > 0 || !suite.ok
+          ? "partial"
+          : "succeeded";
+    const overallOk = overallStatus === "succeeded";
+    const httpStatus =
+      overallStatus === "failed" ? 500 : overallStatus === "partial" ? 207 : 200;
     return NextResponse.json({
-      ok: true,
+      ok: overallOk,
+      status: overallStatus,
       message: "Subscription expiry, account closure, and MFA recovery reconciliation were processed. Razorpay payment reconciliation was skipped because provider keys are not configured.",
       payment_reconciliation: "not_configured",
       subscription_expiry: expiry.data,
       deletion_reconciliation: deletionReconciliation,
       mfa_reconciliation: mfaReconciliation,
       instadm_maintenance: instadmMaintenance,
-    }, { headers: { "Cache-Control": "no-store" } });
+    }, { status: httpStatus, headers: { "Cache-Control": "no-store" } });
   }
 
   const now = Date.now();
@@ -249,8 +259,19 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const overallStatus =
+    suite.failedTasks > 0
+      ? "failed"
+      : suite.partialTasks > 0 || providerErrors > 0 || !suite.ok
+        ? "partial"
+        : "succeeded";
+  const overallOk = overallStatus === "succeeded";
+  const httpStatus =
+    overallStatus === "failed" ? 500 : overallStatus === "partial" ? 207 : 200;
+
   return NextResponse.json({
-    ok: true,
+    ok: overallOk,
+    status: overallStatus,
     scanned: pendingSessions?.length || 0,
     reconciled_captured: capturedCount,
     expired: expiredCount,
@@ -260,5 +281,5 @@ export async function GET(request: NextRequest) {
     mfa_reconciliation: mfaReconciliation,
     instadm_maintenance: instadmMaintenance,
     timestamp: new Date().toISOString(),
-  }, { headers: { "Cache-Control": "no-store" } });
+  }, { status: httpStatus, headers: { "Cache-Control": "no-store" } });
 }

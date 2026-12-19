@@ -228,10 +228,47 @@ export function InstadmAccountsClient({
   const [mediaItems, setMediaItems] = useState<InstagramMediaItem[]>([]);
   const [conversations, setConversations] = useState<InstagramConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const activeAccountRef = useRef<string | null>(initialAccounts[0]?.id ?? null);
+  useEffect(() => {
+    activeAccountRef.current = selectedAccount?.id ?? null;
+  }, [selectedAccount?.id]);
   const activeConvRef = useRef<string | null>(null);
   useEffect(() => {
     activeConvRef.current = activeConversationId;
   }, [activeConversationId]);
+  const sendingReplyRef = useRef(false);
+  const draftReplyKeyRef = useRef<{
+    accountId: string;
+    convId: string;
+    text: string;
+    key: string;
+  } | null>(null);
+
+  function getOrCreateReplyDraftKey(
+    accountId: string,
+    convId: string,
+    trimmedText: string
+  ): string {
+    if (
+      draftReplyKeyRef.current &&
+      draftReplyKeyRef.current.accountId === accountId &&
+      draftReplyKeyRef.current.convId === convId &&
+      draftReplyKeyRef.current.text === trimmedText
+    ) {
+      return draftReplyKeyRef.current.key;
+    }
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `dm_${crypto.randomUUID()}`
+        : `dm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    draftReplyKeyRef.current = {
+      accountId,
+      convId,
+      text: trimmedText,
+      key: generated,
+    };
+    return generated;
+  }
   const [messages, setMessages] = useState<InstagramConversationMessage[]>([]);
   const [replyText, setReplyText] = useState("");
   const [inboxError, setInboxError] = useState<string | null>(null);
@@ -453,6 +490,7 @@ export function InstadmAccountsClient({
     setSandboxLog([]);
     setInboxError(null);
     setSimResult(null);
+    draftReplyKeyRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -713,40 +751,68 @@ export function InstadmAccountsClient({
 
   async function handleSendReply(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedAccount || !activeConversationId || !replyText.trim()) return;
-    const conv = conversations.find((c) => c.id === activeConversationId);
+    const trimmed = replyText.trim();
+    if (!selectedAccount || !activeConversationId || !trimmed || sendingReplyRef.current) {
+      return;
+    }
+    const sentAccountId = selectedAccount.id;
+    const sentWorkspaceId = selectedAccount.workspaceId;
+    const sentConvId = activeConversationId;
+    const conv = conversations.find((c) => c.id === sentConvId);
     if (!conv) {
       setInboxError("Conversation is still loading — please retry.");
       return;
     }
 
+    const idempotencyKey = getOrCreateReplyDraftKey(
+      sentAccountId,
+      sentConvId,
+      trimmed
+    );
+
+    sendingReplyRef.current = true;
     setPendingAction("send_reply");
     setInboxError(null);
     try {
       const res = await fetch(
-        `/api/instagram/accounts/${selectedAccount.id}/conversations/${encodeURIComponent(
-          activeConversationId
+        `/api/instagram/accounts/${encodeURIComponent(sentAccountId)}/conversations/${encodeURIComponent(
+          sentConvId
         )}/messages`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": idempotencyKey,
+          },
           body: JSON.stringify({
-            recipientId: conv.participant.id,
-            text: replyText.trim(),
+            workspaceId: sentWorkspaceId,
+            text: trimmed,
           }),
         }
       );
-      const body = (await res.json()) as {
+      const body = (await res.json().catch(() => ({}))) as {
         providerMessageId?: string;
       };
       if (!res.ok) {
-        setInboxError(extractApiError(body, "Reply failed.").text);
+        if (
+          activeAccountRef.current === sentAccountId &&
+          activeConvRef.current === sentConvId
+        ) {
+          setInboxError(extractApiError(body, "Reply failed.").text);
+        }
         return;
       }
-      setReplyText("");
-      await loadMessages(selectedAccount.id, activeConversationId);
-      await loadConversations(selectedAccount.id, activeConversationId);
+      draftReplyKeyRef.current = null;
+      if (
+        activeAccountRef.current === sentAccountId &&
+        activeConvRef.current === sentConvId
+      ) {
+        setReplyText("");
+        await loadMessages(sentAccountId, sentConvId);
+        await loadConversations(sentAccountId, sentConvId);
+      }
     } finally {
+      sendingReplyRef.current = false;
       setPendingAction(null);
     }
   }

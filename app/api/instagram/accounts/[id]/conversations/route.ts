@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleRouteError } from "@/lib/server/http/guard";
 import { requireInstadmWorkspaceAccess } from "@/lib/server/instadm/access";
-import { listInstagramAccountConversations } from "@/lib/server/instadm/accounts/service";
+import { listInstagramAccountConversationsPage } from "@/lib/server/instadm/accounts/service";
 
 export async function GET(
   request: NextRequest,
@@ -11,6 +11,7 @@ export async function GET(
     const { id } = await context.params;
     const sp = request.nextUrl.searchParams;
     const workspaceId = sp.get("workspaceId")?.trim() || undefined;
+    const cursor = sp.get("cursor")?.trim() || undefined;
     const rawLimit = Number(sp.get("limit") || "25");
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 25;
 
@@ -19,9 +20,17 @@ export async function GET(
       permission: "inbox.read",
     });
 
-    const conversations = await listInstagramAccountConversations(ctx, id, limit);
+    const page = await listInstagramAccountConversationsPage(ctx, id, {
+      limit,
+      cursor,
+    });
     return NextResponse.json(
-      { ok: true, conversations },
+      {
+        ok: true,
+        conversations: page.items,
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore,
+      },
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (error) {

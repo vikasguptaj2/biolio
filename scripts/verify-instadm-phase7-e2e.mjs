@@ -235,23 +235,25 @@ async function run() {
     });
     assert.equal(unauthWorker.status, 401);
 
-    if (cronSecret) {
-      const liveBlocked = await fetch(`${appUrl}/api/jobs/instadm-worker`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-cron-secret": cronSecret,
-        },
-        body: JSON.stringify({ targetMode: "live" }),
-      });
-      assert.equal(liveBlocked.status, 409, "Live worker endpoint must remain fail-closed paused");
+    assert.ok(
+      cronSecret.length >= 16,
+      "BLOCKED_MISSING_ENV: E2E_CRON_SECRET / CRON_SECRET is required for Phase 7 worker verification (no silent skip)."
+    );
+    const liveBlocked = await fetch(`${appUrl}/api/jobs/instadm-worker`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-cron-secret": cronSecret,
+      },
+      body: JSON.stringify({ targetMode: "live" }),
+    });
+    assert.equal(liveBlocked.status, 409, "Live worker endpoint must remain fail-closed paused");
 
-      const drainCheck = await fetch(`${appUrl}/api/jobs/drain`, {
-        method: "POST",
-        headers: { "x-cron-secret": cronSecret },
-      });
-      assert.ok(drainCheck.status === 409 || drainCheck.status === 501);
-    }
+    const drainCheck = await fetch(`${appUrl}/api/jobs/drain`, {
+      method: "POST",
+      headers: { "x-cron-secret": cronSecret },
+    });
+    assert.ok(drainCheck.status === 409 || drainCheck.status === 501);
 
     // Trigger sandbox event in Simulator -> process via /api/jobs/instadm-worker or Sandbox Runner
     await pageA.goto(`${appUrl}/dashboard/automation/accounts`, { waitUntil: "networkidle" });
@@ -262,26 +264,17 @@ async function run() {
     await pageA.click('[data-testid="sim-submit-btn"]');
     await pageA.waitForSelector('text=p7_fan_one', { timeout: 20000 });
 
-    if (cronSecret) {
-      for (let i = 0; i < 3; i += 1) {
-        const wRes = await fetch(`${appUrl}/api/jobs/instadm-worker`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-cron-secret": cronSecret,
-          },
-          body: JSON.stringify({ targetMode: "sandbox", batchSize: 10 }),
-        });
-        assert.equal(wRes.status, 200);
-        await sleep(200);
-      }
-    } else {
-      await pageA.click('[data-testid="sim-run-workers-btn"]');
-      await pageA.waitForFunction(
-        () => /Processed\s+\d+\s+inbound/.test(document.body.textContent || ""),
-        null,
-        { timeout: 25000 }
-      );
+    for (let i = 0; i < 3; i += 1) {
+      const wRes = await fetch(`${appUrl}/api/jobs/instadm-worker`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-cron-secret": cronSecret,
+        },
+        body: JSON.stringify({ targetMode: "sandbox", batchSize: 10 }),
+      });
+      assert.equal(wRes.status, 200);
+      await sleep(200);
     }
 
     console.log("3. Verify human vs bot tracked clicks + Phase 7 Activity Inspector timelines...");
@@ -470,7 +463,11 @@ async function run() {
     assert.ok(reconciledRowText.includes("SENT"), `Expected reconciled row to display SENT, got: ${reconciledRowText}`);
 
     console.log("5. Verify Admin queues API diagnostics & RBAC/cross-tenant isolation on recovery endpoint...");
-    if (adminEmail && adminPassword) {
+    assert.ok(
+      adminEmail && adminPassword,
+      "BLOCKED_MISSING_ENV: E2E_ADMIN_EMAIL and E2E_ADMIN_PASSWORD are required for Phase 7 admin queue verification (no silent skip)."
+    );
+    {
       const adminCtx = await browser.newContext();
       const adminPage = await adminCtx.newPage();
       await adminPage.goto(`${appUrl}/admin/login`, { waitUntil: "networkidle" });

@@ -70,7 +70,11 @@ $requiredSqlFiles = @(
   "supabase/tests/instadm_phase6_automation_engine.sql",
   "supabase/tests/instadm_phase7_outbound_engine.sql",
   "supabase/tests/instadm_phase8_analytics.sql",
-  "supabase/tests/instadm_phase9_operations.sql"
+  "supabase/tests/instadm_phase9_operations.sql",
+  "supabase/tests/instadm_phase10_manual_dm.sql",
+  "supabase/tests/instadm_phase10_security_rls.sql",
+  "supabase/tests/instadm_phase10_analytics_utc.sql",
+  "supabase/tests/instadm_phase10_notification_retry.sql"
 )
 $discoveredSqlFiles = @(
   Get-ChildItem -LiteralPath (Join-Path $webRoot "supabase\tests") -Filter "*.sql" -File |
@@ -83,8 +87,8 @@ $discoveredSqlFiles = @(
       else { "9_" + $name }
     }
 )
-if ($discoveredSqlFiles.Count -lt 13) {
-  throw "SAFETY_ABORT: Expected at least 13 SQL fixtures in supabase/tests, found $($discoveredSqlFiles.Count)."
+if ($discoveredSqlFiles.Count -lt 17) {
+  throw "SAFETY_ABORT: Expected at least 17 SQL fixtures in supabase/tests, found $($discoveredSqlFiles.Count)."
 }
 foreach ($reqSql in $requiredSqlFiles) {
   if ($discoveredSqlFiles -notcontains $reqSql) {
@@ -121,7 +125,7 @@ if (-not $SkipConcurrency) {
     [Environment]::SetEnvironmentVariable($k, $overrides[$k], "Process")
   }
   try {
-    foreach ($concScript in @("scripts/verify-instadm-phase2-db.mjs", "scripts/verify-instadm-phase5-db.mjs")) {
+    foreach ($concScript in @("scripts/verify-instadm-phase2-db.mjs", "scripts/verify-instadm-phase5-db.mjs", "scripts/verify-instadm-phase10-db.mjs")) {
       Write-Host "Running independent-session DB concurrency verification [$concScript]..." -ForegroundColor Cyan
       & node $concScript
       if ($LASTEXITCODE -ne 0) {

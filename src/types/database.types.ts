@@ -5063,6 +5063,21 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_claim_manual_message_send: {
+        Args: {
+          p_actor_user_id: string
+          p_connection_id: string
+          p_conversation_id: string
+          p_idempotency_key: string
+          p_lease_seconds?: number
+          p_message_text: string
+          p_provider_mode: string
+          p_recipient_external_id: string
+          p_request_digest: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_claim_notification_delivery: {
         Args: {
           p_connection_id?: string
@@ -5499,6 +5514,20 @@ export type Database = {
           p_lease_token: string
           p_retryable?: boolean
           p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_finalize_manual_message_send: {
+        Args: {
+          p_connection_id: string
+          p_definitively_unsent?: boolean
+          p_error_code?: string
+          p_error_summary?: string
+          p_http_status?: number
+          p_provider_message_id?: string
+          p_send_id: string
+          p_status: string
+          p_workspace_id: string
         }
         Returns: Json
       }

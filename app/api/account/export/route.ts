@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
         .select("workspace_id, role, status, created_at")
         .eq("workspace_id", ctx.workspaceId)
         .eq("user_id", ctx.userId)
-        .limit(10),
+        .limit(11),
       db
         .from("bio_profiles")
         .select(
@@ -98,7 +98,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("position", { ascending: true })
-        .limit(500),
+        .limit(501),
       db
         .from("bio_gallery_items")
         .select(
@@ -106,7 +106,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("position", { ascending: true })
-        .limit(500),
+        .limit(501),
       db
         .from("bio_collaborations")
         .select(
@@ -114,7 +114,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("position", { ascending: true })
-        .limit(500),
+        .limit(501),
       db
         .from("bio_blog_posts")
         .select(
@@ -122,13 +122,13 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("bio_published_versions")
         .select("id, version_number, handle_at_publish, published_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("version_number", { ascending: false })
-        .limit(200),
+        .limit(201),
       db
         .from("media_assets")
         .select(
@@ -136,7 +136,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("bio_contact_submissions")
         .select(
@@ -144,38 +144,38 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("automation_rules")
         .select(
           "id, name, status, trigger_type, post_scope, match_mode, conversa_match_mode, keywords, target_scope, is_enabled, created_at, updated_at"
         )
         .eq("workspace_id", ctx.workspaceId)
-        .limit(200),
+        .limit(201),
       db
         .from("instadm_tracked_links")
         .select("id, rule_id, position, slug, label, destination_url, created_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instadm_rule_version_links")
         .select("id, rule_id, rule_version_id, position, slug, label, destination_url, is_active, created_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(1000),
+        .limit(1001),
       db
         .from("instadm_contacts")
         .select("id, connection_id, username, display_name, is_follower, interaction_count, first_seen_at, last_seen_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("last_seen_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instadm_deliveries")
         .select("id, rule_id, rule_version_id, connection_id, trigger_kind, status, stage, matched_keyword, attempt_count, delivery_confirmation, reconciled_at, created_at, sent_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instagram_connections")
         .select(
@@ -183,7 +183,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(50),
+        .limit(51),
       db
         .from("instadm_rule_versions")
         .select(
@@ -191,7 +191,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instadm_delivery_actions")
         .select(
@@ -199,7 +199,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(1000),
+        .limit(1001),
       db
         .from("instadm_link_clicks")
         .select(
@@ -207,7 +207,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("clicked_at", { ascending: false })
-        .limit(1000),
+        .limit(1001),
       db
         .from("instadm_inbound_events")
         .select(
@@ -215,7 +215,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("received_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instadm_sandbox_messages")
         .select(
@@ -223,13 +223,13 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instadm_audit_logs")
         .select("id, actor_user_id, action, target_type, target_id, metadata, created_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(501),
       db
         .from("instadm_buffer_integrations")
         .select("workspace_id, organization_id, organization_name, last_synced_at, created_at")
@@ -242,7 +242,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(100),
+        .limit(101),
       db
         .from("payments")
         .select(
@@ -250,19 +250,19 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(200),
+        .limit(201),
       db
         .from("checkout_sessions")
         .select("id, plan_id, status, amount_minor, currency, created_at, completed_at")
         .eq("workspace_id", ctx.workspaceId)
         .order("created_at", { ascending: false })
-        .limit(200),
+        .limit(201),
       db
         .from("data_requests")
         .select("id, request_type, status, requester_email, created_at, completed_at")
         .eq("user_id", ctx.userId)
         .order("created_at", { ascending: false })
-        .limit(50),
+        .limit(51),
       db
         .from("instadm_notification_preferences")
         .select(
@@ -270,7 +270,7 @@ export async function POST(request: NextRequest) {
         )
         .eq("workspace_id", ctx.workspaceId)
         .eq("user_id", ctx.userId)
-        .limit(10),
+        .limit(11),
     ]);
 
     const exportQueries = [
@@ -314,11 +314,116 @@ export async function POST(request: NextRequest) {
       throw new Error("Could not generate DPDP data export.");
     }
 
+    const EXPORT_LIMITS = {
+      workspace_members: 10,
+      bio_links: 500,
+      bio_gallery_items: 500,
+      bio_collaborations: 500,
+      bio_blog_posts: 500,
+      bio_published_versions: 200,
+      media_assets: 500,
+      bio_contact_submissions: 500,
+      automation_rules: 200,
+      instadm_tracked_links: 500,
+      instadm_rule_version_links: 1000,
+      instadm_contacts: 500,
+      instadm_deliveries: 500,
+      instagram_connections: 50,
+      instadm_rule_versions: 500,
+      instadm_delivery_actions: 1000,
+      instadm_link_clicks: 1000,
+      instadm_inbound_events: 500,
+      instadm_sandbox_messages: 500,
+      instadm_audit_logs: 500,
+      subscriptions: 100,
+      payments: 200,
+      checkout_sessions: 200,
+      data_requests: 50,
+      instadm_notification_preferences: 10,
+    } as const;
+
+    const truncateTracker = new Set<string>();
+    const boundedRows = <T>(
+      table: keyof typeof EXPORT_LIMITS,
+      rows: T[] | null | undefined
+    ): T[] => {
+      const list = Array.isArray(rows) ? rows : [];
+      const cap = EXPORT_LIMITS[table];
+      if (list.length > cap) {
+        truncateTracker.add(table);
+        return list.slice(0, cap);
+      }
+      return list;
+    };
+
     const profile = profileResult.data;
+    const memberships = boundedRows("workspace_members", membershipsResult.data);
+    const links = boundedRows("bio_links", linksResult.data);
+    const gallery = boundedRows("bio_gallery_items", galleryResult.data);
+    const collaborations = boundedRows("bio_collaborations", collaborationsResult.data);
+    const blogPosts = boundedRows("bio_blog_posts", blogPostsResult.data);
+    const publishedVersions = boundedRows("bio_published_versions", publishedVersionsResult.data);
+    const mediaAssets = boundedRows("media_assets", mediaAssetsResult.data);
+    const inquiries = boundedRows("bio_contact_submissions", inquiriesResult.data);
+    const rules = boundedRows("automation_rules", rulesResult.data);
+    const trackedLinks = boundedRows("instadm_tracked_links", trackedLinksResult.data);
+    const ruleVersionLinks = boundedRows("instadm_rule_version_links", ruleVersionLinksResult.data);
+    const contacts = boundedRows("instadm_contacts", contactsResult.data);
+    const deliveries = boundedRows("instadm_deliveries", deliveriesResult.data);
+    const connections = boundedRows("instagram_connections", connectionsResult.data);
+    const ruleVersions = boundedRows("instadm_rule_versions", ruleVersionsResult.data);
+    const deliveryActions = boundedRows("instadm_delivery_actions", deliveryActionsResult.data);
+    const linkClicks = boundedRows("instadm_link_clicks", linkClicksResult.data);
+    const inboundEvents = boundedRows("instadm_inbound_events", inboundEventsResult.data);
+    const sandboxMessages = boundedRows("instadm_sandbox_messages", sandboxMessagesResult.data);
+    const auditLogs = boundedRows("instadm_audit_logs", auditLogsResult.data);
+    const subscriptions = boundedRows("subscriptions", subscriptionsResult.data);
+    const payments = boundedRows("payments", paymentsResult.data);
+    const checkoutSessions = boundedRows("checkout_sessions", checkoutSessionsResult.data);
+    const dataRequests = boundedRows("data_requests", dataRequestsResult.data);
+    const notificationPreferences = boundedRows(
+      "instadm_notification_preferences",
+      notificationPreferencesResult.data
+    );
+    const truncatedTables = Array.from(truncateTracker).sort();
 
     const exportBundle = {
       export_version: "1.3",
       generated_at: new Date().toISOString(),
+      export_meta: {
+        workspace_id: ctx.workspaceId,
+        scope: "selected_workspace_and_user_profile",
+        complete: truncatedTables.length === 0,
+        truncated_tables: truncatedTables,
+        limits: EXPORT_LIMITS,
+        counts: {
+          workspace_members: memberships.length,
+          bio_links: links.length,
+          bio_gallery_items: gallery.length,
+          bio_collaborations: collaborations.length,
+          bio_blog_posts: blogPosts.length,
+          bio_published_versions: publishedVersions.length,
+          media_assets: mediaAssets.length,
+          bio_contact_submissions: inquiries.length,
+          automation_rules: rules.length,
+          instadm_tracked_links: trackedLinks.length,
+          instadm_rule_version_links: ruleVersionLinks.length,
+          instadm_contacts: contacts.length,
+          instadm_deliveries: deliveries.length,
+          instagram_connections: connections.length,
+          instadm_rule_versions: ruleVersions.length,
+          instadm_delivery_actions: deliveryActions.length,
+          instadm_link_clicks: linkClicks.length,
+          instadm_inbound_events: inboundEvents.length,
+          instadm_sandbox_messages: sandboxMessages.length,
+          instadm_audit_logs: auditLogs.length,
+          subscriptions: subscriptions.length,
+          payments: payments.length,
+          checkout_sessions: checkoutSessions.length,
+          data_requests: dataRequests.length,
+          instadm_notification_preferences: notificationPreferences.length,
+        },
+      },
       creator: {
         id: profile?.id ?? ctx.userId,
         email: profile?.email ?? ctx.userEmail,
@@ -332,40 +437,40 @@ export async function POST(request: NextRequest) {
         id: ctx.workspaceId,
         slug: ctx.workspaceSlug,
         name: ctx.workspaceName,
-        memberships: membershipsResult.data || [],
+        memberships,
       },
       bio_studio: {
         profile: bioProfileResult.data || null,
-        links: linksResult.data || [],
-        gallery: galleryResult.data || [],
-        collaborations: collaborationsResult.data || [],
-        blog_posts: blogPostsResult.data || [],
-        published_versions: publishedVersionsResult.data || [],
-        media_assets: mediaAssetsResult.data || [],
-        inquiries: inquiriesResult.data || [],
+        links,
+        gallery,
+        collaborations,
+        blog_posts: blogPosts,
+        published_versions: publishedVersions,
+        media_assets: mediaAssets,
+        inquiries,
       },
       automation: {
-        connections: connectionsResult.data || [],
-        rules: rulesResult.data || [],
-        rule_versions: ruleVersionsResult.data || [],
-        tracked_links: trackedLinksResult.data || [],
-        rule_version_links: ruleVersionLinksResult.data || [],
-        contacts: contactsResult.data || [],
-        deliveries: deliveriesResult.data || [],
-        delivery_actions: deliveryActionsResult.data || [],
-        link_clicks: linkClicksResult.data || [],
-        inbound_events: inboundEventsResult.data || [],
-        sandbox_messages: sandboxMessagesResult.data || [],
-        audit_logs: auditLogsResult.data || [],
+        connections,
+        rules,
+        rule_versions: ruleVersions,
+        tracked_links: trackedLinks,
+        rule_version_links: ruleVersionLinks,
+        contacts,
+        deliveries,
+        delivery_actions: deliveryActions,
+        link_clicks: linkClicks,
+        inbound_events: inboundEvents,
+        sandbox_messages: sandboxMessages,
+        audit_logs: auditLogs,
         buffer_integration: bufferIntegrationResult.data || null,
-        notification_preferences: notificationPreferencesResult.data || [],
+        notification_preferences: notificationPreferences,
       },
       billing: {
-        subscriptions: subscriptionsResult.data || [],
-        payments: paymentsResult.data || [],
-        checkout_sessions: checkoutSessionsResult.data || [],
+        subscriptions,
+        payments,
+        checkout_sessions: checkoutSessions,
       },
-      privacy_requests: dataRequestsResult.data || [],
+      privacy_requests: dataRequests,
     };
 
     return new NextResponse(JSON.stringify(exportBundle, null, 2), {

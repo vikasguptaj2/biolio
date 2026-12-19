@@ -245,13 +245,13 @@ async function run() {
     }, ownerA.workspaceId);
 
     assert.equal(mediaCheck.rejectStatus, 422, "InstaDM sign endpoint must reject Bio purposes");
-    if (mediaCheck.signStatus === 200) {
-      assert.match(mediaCheck.signBody.folder || "", /\/instadm\/instadm_card$/);
-      assert.ok(mediaCheck.signBody.signature);
-    } else {
-      assert.equal(mediaCheck.signStatus, 503);
-      assert.equal(mediaCheck.signBody?.error?.code, "PROVIDER_NOT_READY");
-    }
+    assert.equal(
+      mediaCheck.signStatus,
+      200,
+      `InstaDM Cloudinary sign endpoint must succeed (got ${mediaCheck.signStatus}: ${JSON.stringify(mediaCheck.signBody)}; 503 is not accepted as pass)`
+    );
+    assert.match(mediaCheck.signBody.folder || "", /\/instadm\/instadm_card$/);
+    assert.ok(mediaCheck.signBody.signature);
 
     // Reserve & finalize an isolated instadm_card asset via RPC and confirm Bio media library excludes it
     const resvIdRes = await adminDb.rpc("instadm_reserve_media_upload", {
@@ -412,7 +412,11 @@ async function run() {
       assert.equal(s, 401, `Creator session must receive 401 on admin routes (got ${s})`);
     }
 
-    if (adminEmail && adminPassword) {
+    assert.ok(
+      adminEmail && adminPassword,
+      "BLOCKED_MISSING_ENV: E2E_ADMIN_EMAIL and E2E_ADMIN_PASSWORD are required for Phase 9 admin verification (no silent skip)."
+    );
+    {
       const adminCtx = await browser.newContext();
       const adminPage = await adminCtx.newPage();
       await adminPage.goto(`${appUrl}/admin/login`, { waitUntil: "networkidle" });
@@ -478,24 +482,32 @@ async function run() {
     assert.equal(unauthReconcile.status, 401);
     const unauthPurge = await fetch(`${appUrl}/api/jobs/purge`);
     assert.equal(unauthPurge.status, 401);
-    if (cronSecret) {
-      const authReconcile = await fetch(`${appUrl}/api/jobs/reconcile`, {
-        headers: { Authorization: `Bearer ${cronSecret}` },
-      });
-      assert.equal(authReconcile.status, 200);
-      const authPurge = await fetch(`${appUrl}/api/jobs/purge`, {
-        headers: { Authorization: `Bearer ${cronSecret}` },
-      });
-      assert.equal(authPurge.status, 200);
-    }
+    assert.ok(
+      cronSecret.length >= 16,
+      "BLOCKED_MISSING_ENV: E2E_CRON_SECRET / CRON_SECRET is required for Phase 9 cron verification (no silent skip)."
+    );
+    const authReconcile = await fetch(`${appUrl}/api/jobs/reconcile`, {
+      headers: { Authorization: `Bearer ${cronSecret}` },
+    });
+    assert.equal(authReconcile.status, 200);
+    const authReconcileBody = await authReconcile.json();
+    assert.equal(authReconcileBody.ok, true);
+    const authPurge = await fetch(`${appUrl}/api/jobs/purge`, {
+      headers: { Authorization: `Bearer ${cronSecret}` },
+    });
+    assert.equal(authPurge.status, 200);
+    const authPurgeBody = await authPurge.json();
+    assert.equal(authPurgeBody.ok, true);
 
-    const { data: flags } = await adminDb
+    const { data: flags, error: flagsErr } = await adminDb
       .from("feature_flags")
       .select("key, is_enabled")
       .in("key", [
         "feature.instagram_automation_enabled",
         "feature.instagram_webhook_ingestion_enabled",
       ]);
+    assert.ifError(flagsErr);
+    assert.equal((flags || []).length, 2, "Both pilot safety feature flags must exist");
     for (const f of flags || []) {
       assert.equal(f.is_enabled, false, `Pilot flag ${f.key} must stay false`);
     }

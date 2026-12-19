@@ -67,9 +67,30 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (result.errorCode === "FLAGS_UNAVAILABLE") {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "FLAGS_UNAVAILABLE",
+          result,
+          error: {
+            code: "FLAGS_UNAVAILABLE",
+            message: "Feature flags could not be loaded safely.",
+          },
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const isFailed = result.claimed && result.status === "failed";
+    const isPartial = result.claimed && result.status === "partial_failure";
+
     return NextResponse.json(
-      { ok: true, result },
-      { headers: { "Cache-Control": "no-store" } }
+      { ok: !isFailed && !isPartial, result },
+      {
+        status: isFailed ? 500 : isPartial ? 207 : 200,
+        headers: { "Cache-Control": "no-store" },
+      }
     );
   } catch (error) {
     return adminErrorResponse(error);
