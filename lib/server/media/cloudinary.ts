@@ -16,6 +16,30 @@ export interface CloudinaryDestroyResult {
 const DEFAULT_CLOUDINARY_FOLDER_PREFIX = "biolio/workspaces";
 const SAFE_FOLDER_PREFIX = /^[a-z0-9][a-z0-9/_-]{1,120}$/i;
 
+export const BIO_MEDIA_PURPOSES = [
+  "avatar",
+  "cover",
+  "gallery",
+  "blog_cover",
+  "collab_logo",
+] as const;
+
+export const INSTADM_MEDIA_PURPOSES = [
+  "instadm_card",
+  "instadm_attachment",
+] as const;
+
+export type BioMediaPurpose = (typeof BIO_MEDIA_PURPOSES)[number];
+export type InstadmMediaPurpose = (typeof INSTADM_MEDIA_PURPOSES)[number];
+
+export function isBioMediaPurpose(value: string): value is BioMediaPurpose {
+  return (BIO_MEDIA_PURPOSES as readonly string[]).includes(value);
+}
+
+export function isInstadmMediaPurpose(value: string): value is InstadmMediaPurpose {
+  return (INSTADM_MEDIA_PURPOSES as readonly string[]).includes(value);
+}
+
 export function resolveCloudinaryFolderPrefix(
   env: Record<string, string | undefined> = process.env,
 ): string {
@@ -32,7 +56,11 @@ export function cloudinaryWorkspaceFolder(
   purpose: string,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return `${resolveCloudinaryFolderPrefix(env)}/${workspaceId}/${purpose}`;
+  const prefix = resolveCloudinaryFolderPrefix(env);
+  if (isInstadmMediaPurpose(purpose)) {
+    return `${prefix}/${workspaceId}/instadm/${purpose}`;
+  }
+  return `${prefix}/${workspaceId}/${purpose}`;
 }
 
 export function cloudinaryAssetPublicId(

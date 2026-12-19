@@ -166,7 +166,7 @@ export default function InstagramDataDeletionPage({
               <p>
                 Deauthorization callbacks and user data deletion webhooks use HMAC-SHA256{" "}
                 <code className="rounded bg-[#f4efe7] px-1.5 py-0.5 text-[#211b29]">signed_request</code>{" "}
-                verification and return a unique confirmation code linked directly to this page. Read the full{" "}
+                verification and return an idempotent confirmation code linked directly to this page. Disconnecting or closing an account immediately revokes encrypted credentials, scrubs account profile metadata, cancels unsent automation actions, and preserves only completed deletion receipts or in-flight reconciliation safeguards where required. Read the full{" "}
                 <Link href="/privacy" className="underline font-semibold text-[#211b29]">
                   Privacy Policy
                 </Link>.

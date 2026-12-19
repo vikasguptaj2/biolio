@@ -2,7 +2,7 @@ import { CREATOR_PILOT, pausedFeature } from "@/lib/creator-pilot";
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
-import { refreshExpiringInstagramTokens } from "@/lib/server/instadm/accounts/service";
+import { runMaintenanceTask } from "@/lib/server/instadm/maintenance/runner";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
@@ -16,9 +16,9 @@ function verifyCronAuth(request: NextRequest, envSecret?: string): boolean {
 /**
  * INSTAGRAM TOKEN REFRESH CRON WORKER (`GET / POST /api/jobs/refresh-tokens`)
  *
- * Refreshes long-lived Instagram tokens expiring within 10 days and rotates
- * encrypted credentials when key IDs change, using optimistic token versioning.
- * Keeps live Meta dispatch/token cron paused during the Bio pilot.
+ * Orchestrates durable token refresh & credential key-rotation batches using
+ * `instagram_token_refresh` lease locking and backoff. Keeps live Meta token
+ * refresh fail-closed paused during Creator Pilot and killswitches.
  */
 async function handleRefreshCron(request: NextRequest) {
   const env = getServerEnv();
@@ -31,34 +31,74 @@ async function handleRefreshCron(request: NextRequest) {
   if (CREATOR_PILOT.automationPaused) return pausedFeature("automation");
 
   const adminDb = createAdminClient();
-  const { data: flags, error: flagsErr } = await adminDb
-    .from("feature_flags")
-    .select("key, is_enabled")
-    .in("key", ["killswitch.instadm_global", "killswitch.automation_dispatch"]);
+  const taskResult = await runMaintenanceTask(
+    {
+      taskKey: "instagram_token_refresh",
+      triggerSource: "cron_refresh_tokens",
+      force: true,
+      deadlineMs: Date.now() + 20_000,
+    },
+    adminDb
+  );
 
-  if (flagsErr) {
+  if (!taskResult.claimed) {
     return NextResponse.json(
-      { ok: false, code: "FLAGS_UNAVAILABLE", message: "Feature flags could not be loaded." },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-
-  const killswitchActive = (flags || []).some((f) => Boolean(f.is_enabled));
-  if (killswitchActive) {
-    return NextResponse.json(
-      { ok: true, status: "paused_by_killswitch", scanned: 0, refreshed: 0 },
+      {
+        ok: true,
+        status: taskResult.claimCode === "ALREADY_RUNNING" ? "already_running" : "skipped",
+        scanned: 0,
+        refreshed: 0,
+        maintenance: {
+          claimCode: taskResult.claimCode,
+          nextEligibleAt: taskResult.nextEligibleAt,
+        },
+      },
       { headers: { "Cache-Control": "no-store" } }
     );
   }
 
-  const summary = await refreshExpiringInstagramTokens({
-    includeSandbox: false,
-    limit: 50,
-  });
+  if (taskResult.status === "paused") {
+    return NextResponse.json(
+      {
+        ok: true,
+        status:
+          taskResult.errorCode === "PAUSED_BY_KILLSWITCH"
+            ? "paused_by_killswitch"
+            : "paused",
+        scanned: 0,
+        refreshed: 0,
+        maintenance: {
+          runId: taskResult.runId,
+          status: taskResult.status,
+          nextEligibleAt: taskResult.nextEligibleAt,
+        },
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  if (taskResult.errorCode === "FLAGS_UNAVAILABLE") {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "FLAGS_UNAVAILABLE",
+        message: "Feature flags could not be loaded.",
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   return NextResponse.json(
-    { ok: true, ...summary },
-    { headers: { "Cache-Control": "no-store" } }
+    {
+      ok: taskResult.status !== "failed",
+      ...taskResult.metrics,
+      maintenance: {
+        runId: taskResult.runId,
+        status: taskResult.status,
+        nextEligibleAt: taskResult.nextEligibleAt,
+      },
+    },
+    { status: taskResult.status === "failed" ? 500 : 200, headers: { "Cache-Control": "no-store" } }
   );
 }
 

@@ -360,6 +360,55 @@ export function getPrimaryCredentialKeyId(
   }
 }
 
+export interface CredentialKeyRingHealth {
+  configured: boolean;
+  primaryKeyId: string | null;
+  previousKeyIds: string[];
+  hasLegacySharedFallback: boolean;
+  totalReadableKeys: number;
+  error: string | null;
+}
+
+/**
+ * Inspects configured credential encryption keyring IDs without exposing any secret material.
+ */
+export function inspectCredentialKeyRingHealth(
+  envMap: NodeJS.ProcessEnv = process.env
+): CredentialKeyRingHealth {
+  try {
+    const ring = resolveKeyRingFromEnv(envMap);
+    const previousKeyIds = ring.all
+      .map((mat) => mat.keyId)
+      .filter((id) => id !== ring.primary.keyId);
+    const primarySecret = (
+      envMap.INSTAGRAM_TOKEN_ENCRYPTION_KEY ||
+      envMap.TOKEN_ENCRYPTION_SECRET ||
+      ""
+    ).trim();
+    const sharedFallback = (envMap.TOKEN_ENCRYPTION_SECRET || "").trim();
+    const hasLegacySharedFallback =
+      sharedFallback.length >= MIN_SECRET_LENGTH && sharedFallback !== primarySecret;
+
+    return {
+      configured: true,
+      primaryKeyId: ring.primary.keyId,
+      previousKeyIds,
+      hasLegacySharedFallback,
+      totalReadableKeys: ring.all.length,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      configured: false,
+      primaryKeyId: null,
+      previousKeyIds: [],
+      hasLegacySharedFallback: false,
+      totalReadableKeys: 0,
+      error: err instanceof Error ? err.message : "Keyring configuration invalid.",
+    };
+  }
+}
+
 export function encryptInstagramCredentials(
   payload: InstagramStoredCredentialsPayload,
   envMap: NodeJS.ProcessEnv = process.env

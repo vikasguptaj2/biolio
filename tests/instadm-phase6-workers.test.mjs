@@ -112,8 +112,17 @@ test("Stage 6.11 worker, queue, and reconcile source contracts enforce live paus
     path.join(WEB_ROOT, "app/api/jobs/reconcile/route.ts"),
     "utf8"
   );
-  assert.match(recSrc, /reclaimExpiredWorkerLeasesRpc/);
-  assert.match(recSrc, /resolvePendingNextPostScopes/);
-  assert.match(recSrc, /resolveArmedBufferAutomations/);
-  assert.match(recSrc, /evaluateOutboundDispatchPolicy/);
+  assert.match(recSrc, /runMaintenanceSuite/);
+  assert.match(recSrc, /worker_lease_recovery/);
+  assert.match(recSrc, /next_post_scope_reconciliation/);
+  assert.match(recSrc, /buffer_post_reconciliation/);
+
+  const runnerSrc = fs.readFileSync(
+    path.join(WEB_ROOT, "lib/server/instadm/maintenance/runner.ts"),
+    "utf8"
+  );
+  assert.match(runnerSrc, /reclaimExpiredWorkerLeasesRpc/);
+  assert.match(runnerSrc, /resolvePendingNextPostScopes/);
+  assert.match(runnerSrc, /resolveArmedBufferAutomations/);
+  assert.match(runnerSrc, /evaluateOutboundDispatchPolicy/);
 });

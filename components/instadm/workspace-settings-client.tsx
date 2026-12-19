@@ -22,6 +22,7 @@ import type {
   AuditLogItemDto,
   AuditLogPageDto,
 } from "@/lib/server/instadm/audit/core";
+import type { InstadmNotificationPreferencesDto } from "@/lib/server/instadm/notifications/core";
 import { useIsHydrated } from "@/components/auth/use-is-hydrated";
 import { useInstadmI18n } from "@/components/instadm/i18n-context";
 import {
@@ -40,6 +41,8 @@ interface WorkspaceSettingsClientProps {
   bufferStatus: BufferStatusDto;
   canReadAudit: boolean;
   initialAuditPage: AuditLogPageDto;
+  initialNotificationPreferences?: InstadmNotificationPreferencesDto | null;
+  mailConfigured?: boolean;
 }
 
 const AUDIT_PREFIX_OPTIONS = [
@@ -57,6 +60,8 @@ export function WorkspaceSettingsClient({
   bufferStatus,
   canReadAudit,
   initialAuditPage,
+  initialNotificationPreferences = null,
+  mailConfigured = false,
 }: WorkspaceSettingsClientProps) {
   const router = useRouter();
   const hydrated = useIsHydrated();
@@ -79,6 +84,23 @@ export function WorkspaceSettingsClient({
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
+
+  const [notifLocale, setNotifLocale] = useState<"en" | "es">(
+    initialNotificationPreferences?.locale ?? (locale === "es" ? "es" : "en")
+  );
+  const [notifTokenExpiring, setNotifTokenExpiring] = useState<boolean>(
+    initialNotificationPreferences?.tokenExpiringEnabled ?? true
+  );
+  const [notifDisconnected, setNotifDisconnected] = useState<boolean>(
+    initialNotificationPreferences?.channelDisconnectedEnabled ?? true
+  );
+  const [notifCriticalFailure, setNotifCriticalFailure] = useState<boolean>(
+    initialNotificationPreferences?.criticalFailureEnabled ?? true
+  );
+  const [notifWeeklyDigest, setNotifWeeklyDigest] = useState<boolean>(
+    initialNotificationPreferences?.weeklyDigestEnabled ?? false
+  );
+  const [savingNotifications, setSavingNotifications] = useState(false);
 
   const [auditItems, setAuditItems] = useState<AuditLogItemDto[]>(
     initialAuditPage.items
@@ -198,6 +220,47 @@ export function WorkspaceSettingsClient({
         setLoadingAudit(false);
         setLoadingMoreAudit(false);
       }
+    }
+  }
+
+  async function handleSaveNotifications(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeWs || savingNotifications) return;
+    setSavingNotifications(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/instadm/settings/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: activeWs.id,
+          locale: notifLocale,
+          tokenExpiringEnabled: notifTokenExpiring,
+          channelDisconnectedEnabled: notifDisconnected,
+          criticalFailureEnabled: notifCriticalFailure,
+          weeklyDigestEnabled: notifWeeklyDigest,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback({
+          type: "error",
+          text: extractApiError(body, messages.errors.generic).text,
+        });
+        return;
+      }
+      setFeedback({
+        type: "success",
+        text: messages.settings.notificationsSavedSuccess,
+      });
+      if (canReadAudit) {
+        void fetchAuditLogs({ prefix: auditFilter, append: false });
+      }
+      router.refresh();
+    } catch {
+      setFeedback({ type: "error", text: messages.errors.network });
+    } finally {
+      setSavingNotifications(false);
     }
   }
 
@@ -498,6 +561,161 @@ export function WorkspaceSettingsClient({
           </section>
         </div>
       </div>
+
+      {/* Operational Email Notifications */}
+      <section
+        aria-labelledby="settings-notifications-heading"
+        className="min-w-0 rounded-2xl border border-[#e5dcd1] bg-[#fffdf8] p-6 space-y-4"
+      >
+        <div>
+          <h2
+            id="settings-notifications-heading"
+            className="font-editorial text-xl font-bold text-[#211b29]"
+          >
+            {messages.settings.notificationsTitle}
+          </h2>
+          <p className="mt-1 text-xs text-[#615767]">
+            {messages.settings.notificationsSubtitle}
+          </p>
+        </div>
+
+        <p className="rounded-xl border border-[#e5dcd1] bg-[#f7f3ec] px-3.5 py-2.5 text-xs text-[#5e5466]">
+          {mailConfigured
+            ? messages.settings.notificationsEmailConfiguredNote
+            : messages.settings.notificationsEmailUnconfiguredNote}
+        </p>
+
+        <form onSubmit={(e) => void handleSaveNotifications(e)} className="space-y-4">
+          <div className="max-w-xs">
+            <label
+              htmlFor="settings-notif-locale"
+              className="block text-xs font-bold text-[#211b29] mb-1.5"
+            >
+              {messages.settings.notificationsLanguageLabel}
+            </label>
+            <select
+              id="settings-notif-locale"
+              data-testid="settings-notif-locale-select"
+              value={notifLocale}
+              disabled={!hydrated || savingNotifications}
+              onChange={(e) =>
+                setNotifLocale(e.target.value === "es" ? "es" : "en")
+              }
+              className="min-h-10 w-full rounded-xl border border-[#d6ccbe] bg-white px-3 py-2 text-xs text-[#211b29] cursor-pointer disabled:opacity-60"
+            >
+              <option value="en">{messages.common.languageEnglish}</option>
+              <option value="es">{messages.common.languageSpanish}</option>
+            </select>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label
+              htmlFor="settings-notif-token-expiring"
+              className="flex items-start gap-2.5 rounded-xl border border-[#e5dcd1] bg-white p-3 text-xs cursor-pointer"
+            >
+              <input
+                id="settings-notif-token-expiring"
+                data-testid="settings-notif-token-expiring-toggle"
+                type="checkbox"
+                checked={notifTokenExpiring}
+                disabled={!hydrated || savingNotifications}
+                onChange={(e) => setNotifTokenExpiring(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[#d6ccbe] accent-[#211b29]"
+              />
+              <span>
+                <span className="block font-bold text-[#211b29]">
+                  {messages.settings.notificationsTokenExpiringLabel}
+                </span>
+                <span className="mt-0.5 block text-[#615767]">
+                  {messages.settings.notificationsTokenExpiringDesc}
+                </span>
+              </span>
+            </label>
+
+            <label
+              htmlFor="settings-notif-disconnected"
+              className="flex items-start gap-2.5 rounded-xl border border-[#e5dcd1] bg-white p-3 text-xs cursor-pointer"
+            >
+              <input
+                id="settings-notif-disconnected"
+                data-testid="settings-notif-disconnected-toggle"
+                type="checkbox"
+                checked={notifDisconnected}
+                disabled={!hydrated || savingNotifications}
+                onChange={(e) => setNotifDisconnected(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[#d6ccbe] accent-[#211b29]"
+              />
+              <span>
+                <span className="block font-bold text-[#211b29]">
+                  {messages.settings.notificationsChannelDisconnectedLabel}
+                </span>
+                <span className="mt-0.5 block text-[#615767]">
+                  {messages.settings.notificationsChannelDisconnectedDesc}
+                </span>
+              </span>
+            </label>
+
+            <label
+              htmlFor="settings-notif-critical"
+              className="flex items-start gap-2.5 rounded-xl border border-[#e5dcd1] bg-white p-3 text-xs cursor-pointer"
+            >
+              <input
+                id="settings-notif-critical"
+                data-testid="settings-notif-critical-toggle"
+                type="checkbox"
+                checked={notifCriticalFailure}
+                disabled={!hydrated || savingNotifications}
+                onChange={(e) => setNotifCriticalFailure(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[#d6ccbe] accent-[#211b29]"
+              />
+              <span>
+                <span className="block font-bold text-[#211b29]">
+                  {messages.settings.notificationsCriticalFailureLabel}
+                </span>
+                <span className="mt-0.5 block text-[#615767]">
+                  {messages.settings.notificationsCriticalFailureDesc}
+                </span>
+              </span>
+            </label>
+
+            <label
+              htmlFor="settings-notif-digest"
+              className="flex items-start gap-2.5 rounded-xl border border-[#e5dcd1] bg-white p-3 text-xs cursor-pointer"
+            >
+              <input
+                id="settings-notif-digest"
+                data-testid="settings-notif-digest-toggle"
+                type="checkbox"
+                checked={notifWeeklyDigest}
+                disabled={!hydrated || savingNotifications}
+                onChange={(e) => setNotifWeeklyDigest(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[#d6ccbe] accent-[#211b29]"
+              />
+              <span>
+                <span className="block font-bold text-[#211b29]">
+                  {messages.settings.notificationsWeeklyDigestLabel}
+                </span>
+                <span className="mt-0.5 block text-[#615767]">
+                  {messages.settings.notificationsWeeklyDigestDesc}
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div>
+            <button
+              type="submit"
+              data-testid="settings-notif-save-btn"
+              disabled={!hydrated || savingNotifications}
+              className="inline-flex min-h-10 items-center rounded-xl bg-[#211b29] px-4 py-2 text-xs font-bold text-white hover:bg-[#3a3040] disabled:opacity-50 cursor-pointer"
+            >
+              {savingNotifications
+                ? messages.common.saving
+                : messages.settings.notificationsSaveButton}
+            </button>
+          </div>
+        </form>
+      </section>
 
       {/* RBAC-Gated Workspace Audit Log */}
       <section

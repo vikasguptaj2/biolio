@@ -313,9 +313,14 @@ test("AUTH-02, Settings, Export & Reconcile structural security invariants", () 
   assert.match(exportTs, /\.from\(["']checkout_sessions["']\)/);
   assert.match(exportTs, /\.from\(["']data_requests["']\)/);
 
-  // Reconcile cron repairs stalled deletions alongside expiry
+  // Reconcile cron repairs stalled deletions alongside expiry via durable maintenance suite
   const reconcileRoute = readRel("app/api/jobs/reconcile/route.ts");
-  assert.match(reconcileRoute, /reconcileStalledAccountDeletions/);
+  assert.match(reconcileRoute, /runMaintenanceSuite/);
+  assert.match(reconcileRoute, /account_deletion_reconciliation/);
+  assert.match(
+    readRel("lib/server/instadm/maintenance/runner.ts"),
+    /reconcileStalledAccountDeletions/
+  );
 
   // Settings & Password UI accessibility + zero /admin links
   const settingsForm = readRel("app/dashboard/settings/settings-form.tsx");
@@ -557,7 +562,7 @@ test("DPDP account export column projections match database.types.ts schema pari
   // Extract every `.from("table") ... .select("col1, col2, ...")` in app/api/account/export/route.ts
   const queryPattern = /\.from\(\s*"([a-z0-9_]+)"\s*\)\s*\.select\(\s*"([^"]+)"\s*\)/g;
   const matches = Array.from(exportTs.matchAll(queryPattern));
-  assert.equal(matches.length, 20, `Expected 20 export table queries, found ${matches.length}`);
+  assert.equal(matches.length, 28, `Expected 28 export table queries, found ${matches.length}`);
 
   for (const [, tableName, selectList] of matches) {
     const tableBlockPattern = new RegExp(

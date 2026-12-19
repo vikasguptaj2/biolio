@@ -144,6 +144,7 @@ const KNOWN_ACTION_SUMMARY_KEYS: Record<string, string> = {
   "workspace.renamed": "workspaceRenamed",
   "workspace.closed": "workspaceClosed",
   "workspace.ownership_transferred": "ownershipTransferred",
+  "workspace.notifications_updated": "notificationsUpdated",
   "member.invited": "memberInvited",
   "member.invitation_resent": "invitationResent",
   "member.invitation_revoked": "invitationRevoked",

@@ -59,11 +59,19 @@ export async function POST(request: NextRequest) {
       ruleVersionLinksResult,
       contactsResult,
       deliveriesResult,
+      connectionsResult,
+      ruleVersionsResult,
+      deliveryActionsResult,
+      linkClicksResult,
+      inboundEventsResult,
+      sandboxMessagesResult,
+      auditLogsResult,
       bufferIntegrationResult,
       subscriptionsResult,
       paymentsResult,
       checkoutSessionsResult,
       dataRequestsResult,
+      notificationPreferencesResult,
     ] = await Promise.all([
       db
         .from("user_profiles")
@@ -169,6 +177,60 @@ export async function POST(request: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(500),
       db
+        .from("instagram_connections")
+        .select(
+          "id, channel_type, provider_mode, login_product, ig_user_id, ig_username, display_name, account_type, granted_scopes, status, is_paused, webhook_subscribed, hourly_ceiling, connected_at, disconnected_at, created_at, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(50),
+      db
+        .from("instadm_rule_versions")
+        .select(
+          "id, rule_id, version_number, trigger_type, post_scope, media_ids, buffer_post_id, match_mode, keywords, whole_word, once_per_contact, response_config, created_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(500),
+      db
+        .from("instadm_delivery_actions")
+        .select(
+          "id, delivery_id, attempt_number, action_kind, action_state, depends_on_action_id, step_tag, outcome, http_status, provider_error_code, response_summary, created_at, completed_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(1000),
+      db
+        .from("instadm_link_clicks")
+        .select(
+          "id, link_id, version_link_id, delivery_id, action_id, click_attribution_kind, is_bot_suspected, clicked_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("clicked_at", { ascending: false })
+        .limit(1000),
+      db
+        .from("instadm_inbound_events")
+        .select(
+          "id, connection_id, channel_type, provider_mode, event_kind, external_event_id, correlation_id, signature_verified, status, ignore_reason, payload_summary, event_occurred_at, received_at, processed_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("received_at", { ascending: false })
+        .limit(500),
+      db
+        .from("instadm_sandbox_messages")
+        .select(
+          "id, connection_id, direction, kind, recipient_username, conversation_id, message_text, buttons, metadata, created_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(500),
+      db
+        .from("instadm_audit_logs")
+        .select("id, actor_user_id, action, target_type, target_id, metadata, created_at")
+        .eq("workspace_id", ctx.workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(500),
+      db
         .from("instadm_buffer_integrations")
         .select("workspace_id, organization_id, organization_name, last_synced_at, created_at")
         .eq("workspace_id", ctx.workspaceId)
@@ -201,6 +263,14 @@ export async function POST(request: NextRequest) {
         .eq("user_id", ctx.userId)
         .order("created_at", { ascending: false })
         .limit(50),
+      db
+        .from("instadm_notification_preferences")
+        .select(
+          "id, workspace_id, user_id, locale, token_expiring_enabled, channel_disconnected_enabled, critical_failure_enabled, weekly_digest_enabled, updated_at"
+        )
+        .eq("workspace_id", ctx.workspaceId)
+        .eq("user_id", ctx.userId)
+        .limit(10),
     ]);
 
     const exportQueries = [
@@ -219,11 +289,19 @@ export async function POST(request: NextRequest) {
       ["instadm_rule_version_links", ruleVersionLinksResult],
       ["instadm_contacts", contactsResult],
       ["instadm_deliveries", deliveriesResult],
+      ["instagram_connections", connectionsResult],
+      ["instadm_rule_versions", ruleVersionsResult],
+      ["instadm_delivery_actions", deliveryActionsResult],
+      ["instadm_link_clicks", linkClicksResult],
+      ["instadm_inbound_events", inboundEventsResult],
+      ["instadm_sandbox_messages", sandboxMessagesResult],
+      ["instadm_audit_logs", auditLogsResult],
       ["instadm_buffer_integrations", bufferIntegrationResult],
       ["subscriptions", subscriptionsResult],
       ["payments", paymentsResult],
       ["checkout_sessions", checkoutSessionsResult],
       ["data_requests", dataRequestsResult],
+      ["instadm_notification_preferences", notificationPreferencesResult],
     ] as const;
 
     const failedQuery = exportQueries.find(([, result]) => result.error);
@@ -239,7 +317,7 @@ export async function POST(request: NextRequest) {
     const profile = profileResult.data;
 
     const exportBundle = {
-      export_version: "1.2",
+      export_version: "1.3",
       generated_at: new Date().toISOString(),
       creator: {
         id: profile?.id ?? ctx.userId,
@@ -267,12 +345,20 @@ export async function POST(request: NextRequest) {
         inquiries: inquiriesResult.data || [],
       },
       automation: {
+        connections: connectionsResult.data || [],
         rules: rulesResult.data || [],
+        rule_versions: ruleVersionsResult.data || [],
         tracked_links: trackedLinksResult.data || [],
         rule_version_links: ruleVersionLinksResult.data || [],
         contacts: contactsResult.data || [],
         deliveries: deliveriesResult.data || [],
+        delivery_actions: deliveryActionsResult.data || [],
+        link_clicks: linkClicksResult.data || [],
+        inbound_events: inboundEventsResult.data || [],
+        sandbox_messages: sandboxMessagesResult.data || [],
+        audit_logs: auditLogsResult.data || [],
         buffer_integration: bufferIntegrationResult.data || null,
+        notification_preferences: notificationPreferencesResult.data || [],
       },
       billing: {
         subscriptions: subscriptionsResult.data || [],

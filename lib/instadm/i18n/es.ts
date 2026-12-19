@@ -482,6 +482,7 @@ export const INSTADM_MESSAGES_ES: InstadmMessages = {
       workspaceRenamed: "Renombró el espacio",
       workspaceClosed: "Cerró el espacio de equipo",
       ownershipTransferred: "Transfirió la propiedad principal",
+      notificationsUpdated: "Actualizó preferencias de notificaciones operativas",
       memberInvited: "Invitó a un colaborador",
       invitationResent: "Rotó y reenvió la invitación",
       invitationRevoked: "Revocó invitación pendiente",
@@ -512,6 +513,28 @@ export const INSTADM_MESSAGES_ES: InstadmMessages = {
       deliveryActionCanceled: "Canceló acción pendiente antes de enviar",
       generic: "Actividad de espacio registrada",
     },
+    notificationsTitle: "Notificaciones operativas por correo",
+    notificationsSubtitle:
+      "Elige qué alertas críticas del espacio y de tus canales de Instagram deseas recibir por correo y su idioma preferido.",
+    notificationsLanguageLabel: "Idioma de los correos",
+    notificationsEmailConfiguredNote:
+      "El envío de correos transaccionales está activo. Los avisos repetidos para un mismo incidente se filtran automáticamente.",
+    notificationsEmailUnconfiguredNote:
+      "El proveedor de correo (Resend) no está configurado en este entorno local. Tus preferencias se guardan y la deduplicación se ejecuta sin enviar correos reales.",
+    notificationsTokenExpiringLabel: "Alertas de expiración y reconexión de token",
+    notificationsTokenExpiringDesc:
+      "Avísame cuando un token de Instagram esté por vencer o requiera reconexión manual.",
+    notificationsChannelDisconnectedLabel: "Alertas de desconexión y revocación de Meta",
+    notificationsChannelDisconnectedDesc:
+      "Avísame si un canal de Instagram se desconecta o es revocado desde Meta.",
+    notificationsCriticalFailureLabel: "Alertas de fallos críticos de entrega",
+    notificationsCriticalFailureDesc:
+      "Avísame cuando una automatización requiera revisión manual en el historial de actividad.",
+    notificationsWeeklyDigestLabel: "Resumen semanal de operación",
+    notificationsWeeklyDigestDesc:
+      "Recibe un resumen semanal con el estado de tus canales, automatizaciones y clics rastreados.",
+    notificationsSaveButton: "Guardar preferencias",
+    notificationsSavedSuccess: "Preferencias de notificaciones guardadas.",
     dangerTitle: "Membresía y ciclo de vida",
     dangerBodyTeam:
       "Puedes salir de un espacio de equipo en cualquier momento (si existe otro Propietario) o cerrarlo sin afectar tu BioLink personal.",

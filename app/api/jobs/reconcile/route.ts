@@ -1,15 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
-import { CREATOR_PILOT } from "@/lib/creator-pilot";
-import { parseConfiguredEnvMode } from "@/lib/instadm/policy-core";
-import { reconcileStalledAccountDeletions } from "@/lib/server/account/reconcile";
 import { getServerEnv } from "@/lib/server/config/env";
-import { resolveArmedBufferAutomations } from "@/lib/server/instadm/buffer/service";
-import { resolvePendingNextPostScopes } from "@/lib/server/instadm/engine/scope-resolver";
-import { reconcileInterruptedMfaRecoveries } from "@/lib/server/instadm/mfa-reconcile";
-import { reclaimExpiredWorkerLeasesRpc } from "@/lib/server/instadm/queue/repository";
-import { loadWebhookIngressFlags } from "@/lib/server/instadm/webhooks/ingestion";
-import { evaluateOutboundDispatchPolicy } from "@/lib/server/instadm/webhooks/policy";
+import { runMaintenanceSuite } from "@/lib/server/instadm/maintenance/runner";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 interface RazorpayPayment {
@@ -61,74 +53,6 @@ async function getOrCreateReconciliationEvent(
   return existing.data.id;
 }
 
-async function runInstadmMaintenance(
-  db: ReturnType<typeof createAdminClient>
-) {
-  let reclaimedLeases = null;
-  try {
-    reclaimedLeases = await reclaimExpiredWorkerLeasesRpc(db);
-  } catch {
-    reclaimedLeases = { ok: false };
-  }
-
-  const nodeEnv = (process.env.NODE_ENV || "development").trim().toLowerCase();
-  const configuredEnv = parseConfiguredEnvMode(
-    process.env.INSTADM_MODE,
-    nodeEnv
-  );
-  const flagsRes = await loadWebhookIngressFlags(db);
-  const liveEnabledEnv =
-    (process.env.LIVE_AUTOMATION_ENABLED || "").trim().toLowerCase() === "true";
-
-  const allowedModes: Array<"sandbox" | "live"> = [];
-  if (configuredEnv.valid && configuredEnv.mode === "SANDBOX" && nodeEnv !== "production") {
-    const sbxPolicy = evaluateOutboundDispatchPolicy({
-      flagsLoaded: flagsRes.flagsLoaded,
-      flags: flagsRes.flags,
-      nodeEnv,
-      automationPaused: CREATOR_PILOT.automationPaused,
-      instadmModeRaw: (process.env.INSTADM_MODE || "").trim().toLowerCase(),
-      liveAutomationEnabled: liveEnabledEnv,
-      targetMode: "sandbox",
-    });
-    if (sbxPolicy.allowed) allowedModes.push("sandbox");
-  } else if (configuredEnv.valid && configuredEnv.mode === "LIVE") {
-    const livePolicy = evaluateOutboundDispatchPolicy({
-      flagsLoaded: flagsRes.flagsLoaded,
-      flags: flagsRes.flags,
-      nodeEnv,
-      automationPaused: CREATOR_PILOT.automationPaused,
-      instadmModeRaw: (process.env.INSTADM_MODE || "").trim().toLowerCase(),
-      liveAutomationEnabled: liveEnabledEnv,
-      targetMode: "live",
-    });
-    if (livePolicy.allowed) allowedModes.push("live");
-  }
-
-  let scopeReconciliation = { checkedRules: 0, checkedChannels: 0, boundCount: 0, errors: 0 };
-  let bufferReconciliation = { checkedRules: 0, boundCount: 0, rateLimited: false, errors: 0 };
-
-  if (allowedModes.length > 0) {
-    try {
-      scopeReconciliation = await resolvePendingNextPostScopes({ allowedModes });
-    } catch {
-      scopeReconciliation = { checkedRules: 0, checkedChannels: 0, boundCount: 0, errors: 1 };
-    }
-    try {
-      bufferReconciliation = await resolveArmedBufferAutomations({ allowedModes });
-    } catch {
-      bufferReconciliation = { checkedRules: 0, boundCount: 0, rateLimited: false, errors: 1 };
-    }
-  }
-
-  return {
-    reclaimed_leases: reclaimedLeases,
-    allowed_scope_modes: allowedModes,
-    scope_reconciliation: scopeReconciliation,
-    buffer_reconciliation: bufferReconciliation,
-  };
-}
-
 export async function GET(request: NextRequest) {
   const env = getServerEnv();
   if (!verifyCronAuth(request, env.CRON_SECRET)) {
@@ -147,32 +71,81 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  let deletionReconciliation;
-  try {
-    deletionReconciliation = await reconcileStalledAccountDeletions(db);
-  } catch {
+  const suite = await runMaintenanceSuite(
+    {
+      taskKeys: [
+        "account_deletion_reconciliation",
+        "mfa_recovery_reconciliation",
+        "worker_lease_recovery",
+        "next_post_scope_reconciliation",
+        "buffer_post_reconciliation",
+        "meta_data_deletion_reconciliation",
+        "credential_encryption_rotation",
+      ],
+      triggerSource: "cron_reconcile",
+      force: true,
+      budgetMs: 25_000,
+    },
+    db
+  );
+
+  const deletionTask = suite.results.account_deletion_reconciliation;
+  if (deletionTask?.claimed && deletionTask.status === "failed") {
     return NextResponse.json(
       { error: { code: "DELETION_RECONCILIATION_FAILED", message: "Stalled account deletions could not be reconciled." } },
       { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
+  const deletionReconciliation = deletionTask?.claimed
+    ? deletionTask.metrics
+    : { skipped: true, code: deletionTask?.claimCode ?? "SKIPPED" };
 
-  let mfaReconciliation;
-  try {
-    mfaReconciliation = await reconcileInterruptedMfaRecoveries(db);
-  } catch {
+  const mfaTask = suite.results.mfa_recovery_reconciliation;
+  if (mfaTask?.claimed && mfaTask.status === "failed") {
     return NextResponse.json(
       { error: { code: "MFA_RECONCILIATION_FAILED", message: "Interrupted MFA recoveries could not be reconciled." } },
       { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
+  const mfaReconciliation = mfaTask?.claimed
+    ? mfaTask.metrics
+    : { skipped: true, code: mfaTask?.claimCode ?? "SKIPPED" };
 
-  let instadmMaintenance;
-  try {
-    instadmMaintenance = await runInstadmMaintenance(db);
-  } catch {
-    instadmMaintenance = { error: "instadm_maintenance_failed" };
-  }
+  const leaseTask = suite.results.worker_lease_recovery;
+  const scopeTask = suite.results.next_post_scope_reconciliation;
+  const bufferTask = suite.results.buffer_post_reconciliation;
+  const metaDeletionTask = suite.results.meta_data_deletion_reconciliation;
+  const rotationTask = suite.results.credential_encryption_rotation;
+
+  const instadmMaintenance = {
+    reclaimed_leases: leaseTask?.claimed ? leaseTask.metrics : { ok: false, skipped: true },
+    allowed_scope_modes: Array.isArray(scopeTask?.metrics?.allowedModes)
+      ? scopeTask.metrics.allowedModes
+      : [],
+    scope_reconciliation: scopeTask?.metrics ?? {
+      checkedRules: 0,
+      checkedChannels: 0,
+      boundCount: 0,
+      errors: 0,
+    },
+    buffer_reconciliation: bufferTask?.metrics ?? {
+      checkedRules: 0,
+      boundCount: 0,
+      rateLimited: false,
+      errors: 0,
+    },
+    meta_data_deletion_reconciliation: metaDeletionTask?.metrics ?? { skipped: true },
+    credential_rotation: rotationTask?.metrics ?? { skipped: true },
+    orchestrator_summary: {
+      ok: suite.ok,
+      budgetExceeded: suite.budgetExceeded,
+      completedTasks: suite.completedTasks,
+      partialTasks: suite.partialTasks,
+      failedTasks: suite.failedTasks,
+      skippedTasks: suite.skippedTasks,
+      reclaimedStaleLeases: suite.reclaimedStaleLeases,
+    },
+  };
 
   if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
     return NextResponse.json({
