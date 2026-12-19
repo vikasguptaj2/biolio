@@ -1,8 +1,11 @@
 export {
+  evaluateDisabledModeBypass,
   evaluateInstadmAccess,
   operatingModeToProviderModeStrict,
   parseConfiguredEnvMode,
   parseStrictProviderMode,
+  type DisabledModeBypassDecision,
+  type DisabledModeBypassInput,
   type InstadmOperatingMode,
   type InstadmProviderModeStrict,
   type InstadmFlagsSnapshot,

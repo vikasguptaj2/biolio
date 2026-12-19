@@ -421,7 +421,11 @@ async function run() {
       assert.ok(s === 403 || s === 404, `Cross-tenant endpoint must reject cleanly (got ${s})`);
     }
 
-    if (adminEmail && adminPassword) {
+    assert.ok(
+      adminEmail && adminPassword,
+      "BLOCKED_MISSING_ENV: E2E_ADMIN_EMAIL and E2E_ADMIN_PASSWORD are required for Phase 5 admin queue verification (no silent skip)."
+    );
+    {
       const ctxAdmin = await browser.newContext();
       const pageAdmin = await ctxAdmin.newPage();
       await pageAdmin.goto(`${appUrl}/admin/login`, { waitUntil: "networkidle" });

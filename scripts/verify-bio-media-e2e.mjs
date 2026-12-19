@@ -479,14 +479,16 @@ async function run() {
     await page.waitForURL((url) => url.pathname === "/dashboard/billing", { timeout: 20000 });
     await page.waitForSelector('h1:has-text("Payment history")', { timeout: 15000 });
 
-    if (process.env.CRON_SECRET) {
-      const purgeRes = await fetch(`${appUrl}/api/jobs/purge`, {
-        headers: { "x-cron-secret": process.env.CRON_SECRET },
-      });
-      assert.equal(purgeRes.status, 200, "Cron purge endpoint must execute cleanly");
-      const purgeJson = await purgeRes.json();
-      assert.equal(purgeJson.ok, true);
-    }
+    assert.ok(
+      process.env.CRON_SECRET,
+      "BLOCKED_MISSING_ENV: CRON_SECRET is required to verify /api/jobs/purge (no silent skip)."
+    );
+    const purgeRes = await fetch(`${appUrl}/api/jobs/purge`, {
+      headers: { "x-cron-secret": process.env.CRON_SECRET },
+    });
+    assert.equal(purgeRes.status, 200, "Cron purge endpoint must execute cleanly");
+    const purgeJson = await purgeRes.json();
+    assert.equal(purgeJson.ok, true);
 
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors: ${runtimeErrors.join(" | ")}`);
     console.log("ALL_BIO_MEDIA_E2E_SCENARIOS_PASSED");

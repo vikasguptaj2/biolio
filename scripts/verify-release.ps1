@@ -157,7 +157,7 @@ function Assert-ExternalHostsReachable([string[]]$hosts, [string]$reason) {
   }
 }
 
-$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e", "instadm_phase6_db", "instadm_phase6_e2e", "instadm_phase7_db", "instadm_phase7_e2e", "instadm_phase8_e2e", "instadm_phase9_e2e")
+$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e", "instadm_phase6_db", "instadm_phase6_e2e", "instadm_phase7_db", "instadm_phase7_e2e", "instadm_phase8_e2e", "instadm_phase9_e2e", "instadm_phase10_db")
 $suiteScriptMap = @{
   data_api = "scripts\verify-data-api.mjs"
   auth_e2e = "scripts\verify-auth-e2e.mjs"
@@ -174,6 +174,7 @@ $suiteScriptMap = @{
   instadm_phase7_e2e = "scripts\verify-instadm-phase7-e2e.mjs"
   instadm_phase8_e2e = "scripts\verify-instadm-phase8-e2e.mjs"
   instadm_phase9_e2e = "scripts\verify-instadm-phase9-e2e.mjs"
+  instadm_phase10_db = "scripts\verify-instadm-phase10-db.mjs"
 }
 
 if ($StaticOnly) {

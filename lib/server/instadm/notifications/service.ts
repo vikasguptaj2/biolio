@@ -271,13 +271,28 @@ export async function dispatchOperationalNotification(
         ? "skipped_unconfigured"
         : "failed";
 
-    await db.rpc("instadm_finalize_notification_delivery", {
-      p_delivery_id: deliveryId,
-      p_status: finalStatus,
-      p_provider: mailRes.provider,
-      p_provider_message_id: mailRes.providerMessageId ?? undefined,
-      p_reason: mailRes.reason ?? undefined,
-    });
+    const { data: finData, error: finError } = await db.rpc(
+      "instadm_finalize_notification_delivery",
+      {
+        p_delivery_id: deliveryId,
+        p_status: finalStatus,
+        p_provider: mailRes.provider,
+        p_provider_message_id: mailRes.providerMessageId ?? undefined,
+        p_reason: mailRes.reason ?? undefined,
+      }
+    );
+    const finObj = asObject(finData);
+    if (finError || finObj.ok !== true) {
+      return {
+        ok: false,
+        status: "failed",
+        provider: mailRes.provider,
+        reason: "finalize_rpc_failed",
+        dedupKey,
+        deliveryId,
+        providerMessageId: mailRes.providerMessageId,
+      };
+    }
 
     return {
       ok: mailRes.delivered || finalStatus === "skipped_unconfigured",

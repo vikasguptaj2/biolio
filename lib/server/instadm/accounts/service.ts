@@ -36,14 +36,12 @@ import {
   takeOutboundRateSlotV2,
 } from "@/lib/server/instadm/engine/send-rate-limiter";
 import {
-  getActiveAccountCooldownSeconds,
-  mapInboxDispatchFailure,
-  validateInboxReplyInput,
+  executeDurableManualMessageSend,
+  InboxOperationError,
+  type ClaimManualMessageResult,
+  type ManualMessageSendRecord,
 } from "@/lib/server/instadm/inbox/core";
-import {
-  dispatchOutboundViaProvider,
-  isDefinitivelyUnsentOutcome,
-} from "@/lib/server/instadm/providers/dispatch";
+import { dispatchOutboundViaProvider } from "@/lib/server/instadm/providers/dispatch";
 import { CONVERSA_CHANNEL_CAPABILITIES } from "@/lib/server/instagram/conversa-core";
 import type {
   AppCredentialsCheckStatus,
@@ -1459,15 +1457,31 @@ export async function listInstagramAccountMedia(
   }
 }
 
-export async function listInstagramAccountConversations(
+export async function listInstagramAccountConversationsPage(
   ctx: InstadmAuthorizedContext,
   rawConnectionId: string,
-  limit = 25
-): Promise<InstagramConversationSummary[]> {
+  options?: { limit?: number; cursor?: string | null }
+): Promise<{
+  items: InstagramConversationSummary[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}> {
   const { session, provider } = await resolveActiveChannelSession(ctx, rawConnectionId);
+  const limit = Math.min(Math.max(Math.trunc(options?.limit ?? 25), 1), 50);
   try {
-    const items = await provider.listConversations(session, limit);
-    const missingIds = items
+    const page =
+      provider instanceof SandboxInstagramProvider
+        ? await provider.listConversationsPage(session, {
+            limit,
+            cursor: options?.cursor ?? null,
+          })
+        : {
+            items: await provider.listConversations(session, limit),
+            nextCursor: null,
+            hasMore: false,
+          };
+
+    const missingIds = page.items
       .filter((c) => !c.participant.username && c.participant.id)
       .map((c) => c.participant.id);
     if (missingIds.length > 0) {
@@ -1481,13 +1495,54 @@ export async function listInstagramAccountConversations(
       const map = new Map(
         (contacts || []).map((c) => [c.external_user_id, c.username])
       );
-      for (const item of items) {
+      for (const item of page.items) {
         if (!item.participant.username && map.has(item.participant.id)) {
           item.participant.username = map.get(item.participant.id) ?? null;
         }
       }
     }
-    return items;
+    return page;
+  } catch (err) {
+    handleProviderRouteError(err);
+  }
+}
+
+export async function listInstagramAccountConversations(
+  ctx: InstadmAuthorizedContext,
+  rawConnectionId: string,
+  limit = 25
+): Promise<InstagramConversationSummary[]> {
+  const page = await listInstagramAccountConversationsPage(ctx, rawConnectionId, {
+    limit,
+  });
+  return page.items;
+}
+
+export async function listInstagramConversationMessagesPage(
+  ctx: InstadmAuthorizedContext,
+  rawConnectionId: string,
+  conversationId: string,
+  options?: { limit?: number; before?: string | null }
+): Promise<{
+  items: InstagramConversationMessage[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}> {
+  const cleanConvId = conversationId.trim();
+  if (!cleanConvId || cleanConvId.length > 128) {
+    throw new RouteAccessError(400, "VALIDATION_FAILED", "Invalid conversation ID.");
+  }
+  const limit = Math.min(Math.max(Math.trunc(options?.limit ?? 50), 1), 100);
+  const { session, provider } = await resolveActiveChannelSession(ctx, rawConnectionId);
+  try {
+    if (provider instanceof SandboxInstagramProvider) {
+      return await provider.listMessagesPage(session, cleanConvId, {
+        limit,
+        beforeCursor: options?.before ?? null,
+      });
+    }
+    const items = await provider.listMessages(session, cleanConvId);
+    return { items, nextCursor: null, hasMore: false };
   } catch (err) {
     handleProviderRouteError(err);
   }
@@ -1498,177 +1553,415 @@ export async function listInstagramConversationMessages(
   rawConnectionId: string,
   conversationId: string
 ): Promise<InstagramConversationMessage[]> {
-  const cleanConvId = conversationId.trim();
-  if (!cleanConvId || cleanConvId.length > 128) {
-    throw new RouteAccessError(400, "VALIDATION_FAILED", "Invalid conversation ID.");
+  const page = await listInstagramConversationMessagesPage(
+    ctx,
+    rawConnectionId,
+    conversationId,
+    { limit: 100 }
+  );
+  return page.items;
+}
+
+function parseManualSendRecord(raw: unknown): ManualMessageSendRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === "string" ? r.id : "";
+  const status = r.status;
+  if (
+    !id ||
+    (status !== "sending" &&
+      status !== "sent" &&
+      status !== "failed_unsent" &&
+      status !== "outcome_unknown")
+  ) {
+    return null;
   }
-  const { session, provider } = await resolveActiveChannelSession(ctx, rawConnectionId);
+  return {
+    id,
+    status,
+    attemptCount: typeof r.attemptCount === "number" ? r.attemptCount : 1,
+    providerMessageId:
+      typeof r.providerMessageId === "string" ? r.providerMessageId : null,
+    sentAt: typeof r.sentAt === "string" ? r.sentAt : null,
+    errorCode: typeof r.errorCode === "string" ? r.errorCode : null,
+    errorSummary: typeof r.errorSummary === "string" ? r.errorSummary : null,
+    createdAt:
+      typeof r.createdAt === "string" ? r.createdAt : new Date().toISOString(),
+  };
+}
+
+async function resolveAuthorizedConversationForSend(
+  adminDb: ReturnType<typeof createAdminClient>,
+  ctx: InstadmAuthorizedContext,
+  row: ConnectionRow,
+  session: ChannelSession,
+  provider: ChannelProvider,
+  conversationId: string
+): Promise<{
+  conversationId: string;
+  participantId: string;
+  latestInboundAt: string | null;
+} | null> {
+  if (row.provider_mode === "sandbox") {
+    // Use parameterized equality queries (never interpolate untrusted IDs into `.or()`).
+    const { data: exactRow, error: exactErr } = await adminDb
+      .from("instadm_sandbox_messages")
+      .select("conversation_id, recipient_external_id")
+      .eq("workspace_id", ctx.workspaceId)
+      .eq("connection_id", row.id)
+      .eq("conversation_id", conversationId)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (exactErr) {
+      throw new RouteAccessError(
+        503,
+        "CONVERSATION_LOOKUP_FAILED",
+        "Could not verify conversation ownership."
+      );
+    }
+
+    let resolvedRow = exactRow;
+    const strippedRecipient = conversationId.startsWith("sbx_conv_")
+      ? conversationId.slice("sbx_conv_".length).trim()
+      : "";
+    if (!resolvedRow && strippedRecipient) {
+      const { data: fallbackRow, error: fallbackErr } = await adminDb
+        .from("instadm_sandbox_messages")
+        .select("conversation_id, recipient_external_id")
+        .eq("workspace_id", ctx.workspaceId)
+        .eq("connection_id", row.id)
+        .eq("recipient_external_id", strippedRecipient)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (fallbackErr) {
+        throw new RouteAccessError(
+          503,
+          "CONVERSATION_LOOKUP_FAILED",
+          "Could not verify conversation ownership."
+        );
+      }
+      resolvedRow = fallbackRow;
+    }
+
+    if (!resolvedRow || !resolvedRow.recipient_external_id) {
+      return null;
+    }
+
+    const inboundQuery = exactRow
+      ? adminDb
+          .from("instadm_sandbox_messages")
+          .select("created_at")
+          .eq("workspace_id", ctx.workspaceId)
+          .eq("connection_id", row.id)
+          .eq("conversation_id", conversationId)
+          .eq("direction", "inbound")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      : adminDb
+          .from("instadm_sandbox_messages")
+          .select("created_at")
+          .eq("workspace_id", ctx.workspaceId)
+          .eq("connection_id", row.id)
+          .eq("recipient_external_id", resolvedRow.recipient_external_id)
+          .eq("direction", "inbound")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+    const { data: latestInbound, error: inboundErr } = await inboundQuery;
+    if (inboundErr) {
+      throw new RouteAccessError(
+        503,
+        "CONVERSATION_LOOKUP_FAILED",
+        "Could not verify messaging window."
+      );
+    }
+
+    return {
+      conversationId,
+      participantId: resolvedRow.recipient_external_id,
+      latestInboundAt: latestInbound?.created_at ?? null,
+    };
+  }
+
+  let convs: InstagramConversationSummary[];
   try {
-    return await provider.listMessages(session, cleanConvId);
+    convs = await provider.listConversations(session, 50);
   } catch (err) {
     handleProviderRouteError(err);
   }
+  const match = convs.find((c) => c.id === conversationId);
+  if (!match || !match.participant?.id) {
+    return null;
+  }
+
+  let msgs: InstagramConversationMessage[];
+  try {
+    msgs = await provider.listMessages(session, conversationId);
+  } catch (err) {
+    handleProviderRouteError(err);
+  }
+  let latestInboundMs = -Infinity;
+  let latestInboundAt: string | null = null;
+  for (const m of msgs) {
+    if (m.fromSelf) continue;
+    const ms = Date.parse(m.createdAt || "");
+    if (Number.isFinite(ms) && ms > latestInboundMs) {
+      latestInboundMs = ms;
+      latestInboundAt = m.createdAt;
+    }
+  }
+  return {
+    conversationId,
+    participantId: match.participant.id,
+    latestInboundAt,
+  };
 }
 
 export async function sendInstagramConversationMessage(
   ctx: InstadmAuthorizedContext,
   rawConnectionId: string,
   conversationId: string,
-  input: { recipientId: string; text: string }
+  input: { recipientId?: string; idempotencyKey?: string; text: string }
 ): Promise<{
   providerMessageId: string;
+  replayed: boolean;
+  sendIntentId: string;
   message: InstagramConversationMessage;
 }> {
-  const validated = validateInboxReplyInput({
-    conversationId,
-    recipientId: input.recipientId,
-    text: input.text,
-  });
-  if (!validated.ok) {
-    throw new RouteAccessError(
-      400,
-      validated.code,
-      validated.message,
-      validated.fields
-    );
-  }
-
   const { row, session, provider } = await resolveActiveChannelSession(
     ctx,
     rawConnectionId
   );
-  if (row.is_paused) {
-    throw new RouteAccessError(
-      409,
-      "CHANNEL_PAUSED",
-      "Resume this Instagram account before sending messages."
-    );
-  }
+  const adminDb = createAdminClient();
+  const providerModeStrict = row.provider_mode === "live" ? "live" : "sandbox";
 
-  const activeCooldown = getActiveAccountCooldownSeconds(row.cooldown_until);
-  if (activeCooldown !== null) {
-    throw new RouteAccessError(
-      429,
-      "ACCOUNT_COOLDOWN_ACTIVE",
-      `Instagram account is cooling down. Try again in ${activeCooldown}s.`
-    );
-  }
-
-  const rateSlot = await takeOutboundRateSlotV2({
-    connectionId: row.id,
-    scopeKind: "direct_message",
-  });
-  if (!rateSlot.allowed) {
-    if (rateSlot.code === "AUTOMATION_DISABLED") {
-      throw new RouteAccessError(
-        423,
-        "AUTOMATION_DISABLED",
-        "Live outbound Instagram messaging is paused in this environment."
-      );
-    }
-    if (rateSlot.code === "DISPATCH_KILLSWITCH_ACTIVE") {
-      throw new RouteAccessError(
-        503,
-        "DISPATCH_KILLSWITCH_ACTIVE",
-        "Instagram outbound dispatch is temporarily paused."
-      );
-    }
-    if (rateSlot.code === "CONNECTION_NOT_ELIGIBLE") {
-      throw new RouteAccessError(
-        409,
-        "CHANNEL_NOT_CONNECTED",
-        "Instagram channel is disconnected, paused, or requires reauthentication."
-      );
-    }
-    if (rateSlot.code === "ACCOUNT_COOLDOWN_ACTIVE") {
-      throw new RouteAccessError(
-        429,
-        "ACCOUNT_COOLDOWN_ACTIVE",
-        `Instagram account is cooling down. Try again in ${rateSlot.retryAfterSeconds}s.`
-      );
-    }
-    throw new RouteAccessError(
-      429,
-      "RATE_LIMITED",
-      `Hourly DM limit reached (${rateSlot.used}/${rateSlot.ceiling}). Retry in ${rateSlot.retryAfterSeconds}s.`
-    );
-  }
-
-  const dispatchRes = await dispatchOutboundViaProvider(provider, session, {
-    actionKind: "direct_message",
-    targetId: validated.recipientId,
-    stepTag: "inbox_reply",
-    message: { text: validated.text },
-  });
-
-  if (!dispatchRes.ok) {
-    if (isDefinitivelyUnsentOutcome(dispatchRes.outcome) && rateSlot.slotId) {
-      await releaseOutboundRateSlotV2({
-        slotId: rateSlot.slotId,
-        connectionId: row.id,
-        definitivelyUnsent: true,
-      }).catch(() => false);
-    }
-
-    if (dispatchRes.outcome === "auth_failure") {
-      await markConnectionNeedsReauth({
+  try {
+    return await executeDurableManualMessageSend(
+      {
         workspaceId: ctx.workspaceId,
         connectionId: row.id,
-        errorCode: dispatchRes.errorCode ?? "CHANNEL_NEEDS_REAUTH",
-        errorMessage: dispatchRes.sanitizedSummary,
-        actorUserId: ctx.userId,
-      }).catch(() => {});
-    } else if (
-      dispatchRes.outcome === "rate_limited" &&
-      dispatchRes.cooldownSeconds
-    ) {
-      const adminDbCooldown = createAdminClient();
-      const untilIso = new Date(
-        Date.now() + dispatchRes.cooldownSeconds * 1000
-      ).toISOString();
-      await adminDbCooldown
-        .from("instagram_connections")
-        .update({
-          cooldown_until: untilIso,
-          cooldown_reason: dispatchRes.errorCode || "RATE_LIMITED",
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", row.id)
-        .eq("workspace_id", ctx.workspaceId);
+        providerMode: providerModeStrict,
+        isPaused: Boolean(row.is_paused),
+        status: row.status,
+        cooldownUntilIso: row.cooldown_until,
+        sha256Hex: (canonical) =>
+          crypto.createHash("sha256").update(canonical, "utf8").digest("hex"),
+        resolveConversation: (convId) =>
+          resolveAuthorizedConversationForSend(
+            adminDb,
+            ctx,
+            row,
+            session,
+            provider,
+            convId
+          ),
+        claimSend: async (intent): Promise<ClaimManualMessageResult> => {
+          const { data, error } = await adminDb.rpc(
+            "instadm_claim_manual_message_send",
+            {
+              p_workspace_id: ctx.workspaceId,
+              p_connection_id: row.id,
+              p_actor_user_id: ctx.userId,
+              p_provider_mode: providerModeStrict,
+              p_conversation_id: intent.conversationId,
+              p_recipient_external_id: intent.recipientId,
+              p_idempotency_key: intent.idempotencyKey,
+              p_request_digest: intent.requestDigest,
+              p_message_text: intent.text,
+              p_lease_seconds: 45,
+            }
+          );
+          if (error) {
+            return {
+              ok: false,
+              status: 503,
+              code: "SEND_INTENT_UNAVAILABLE",
+              message: "Could not reserve durable message send intent.",
+            };
+          }
+          const raw =
+            data && typeof data === "object" && !Array.isArray(data)
+              ? (data as Record<string, unknown>)
+              : null;
+          if (!raw || raw.ok !== true) {
+            return {
+              ok: false,
+              status: typeof raw?.status === "number" ? raw.status : 409,
+              code:
+                typeof raw?.code === "string"
+                  ? raw.code
+                  : "SEND_INTENT_REJECTED",
+              message:
+                typeof raw?.message === "string"
+                  ? raw.message
+                  : "Message send intent was rejected.",
+            };
+          }
+          const action = raw.action;
+          const send = parseManualSendRecord(raw.send);
+          if (
+            !send ||
+            (action !== "dispatch" &&
+              action !== "replay_sent" &&
+              action !== "replay_unknown" &&
+              action !== "in_flight")
+          ) {
+            return {
+              ok: false,
+              status: 500,
+              code: "INVALID_SEND_INTENT_STATE",
+              message: "Unexpected manual send intent state.",
+            };
+          }
+          return { ok: true, action, send };
+        },
+        finalizeSend: async (update) => {
+          try {
+            const { data, error } = await adminDb.rpc(
+              "instadm_finalize_manual_message_send",
+              {
+                p_send_id: update.sendId,
+                p_workspace_id: ctx.workspaceId,
+                p_connection_id: row.id,
+                p_status: update.status,
+                p_provider_message_id: update.providerMessageId ?? undefined,
+                p_http_status: update.httpStatus ?? undefined,
+                p_error_code: update.errorCode ?? undefined,
+                p_error_summary: update.errorSummary ?? undefined,
+                p_definitively_unsent: update.definitivelyUnsent ?? undefined,
+              }
+            );
+            if (error) {
+              console.error("[instadm/inbox] finalize RPC failed", {
+                code: error.code,
+                sendId: update.sendId,
+              });
+              return { ok: false, message: error.message };
+            }
+            const raw =
+              data && typeof data === "object" && !Array.isArray(data)
+                ? (data as Record<string, unknown>)
+                : null;
+            const send = parseManualSendRecord(raw?.send);
+            if (!raw || raw.ok !== true || !send) {
+              return {
+                ok: false,
+                message: "Finalize RPC returned an invalid response.",
+              };
+            }
+            return { ok: true, send };
+          } catch (err) {
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : "Finalize error.",
+            };
+          }
+        },
+        takeRateSlot: async () => {
+          const res = await takeOutboundRateSlotV2({
+            connectionId: row.id,
+            scopeKind: "direct_message",
+          });
+          if (res.allowed) {
+            return {
+              allowed: true,
+              code: null,
+              slotId: String(res.slotId),
+              used: res.used,
+              ceiling: res.ceiling,
+            };
+          }
+          return {
+            allowed: false,
+            code: res.code,
+            used: res.used,
+            ceiling: res.ceiling,
+            retryAfterSeconds: res.retryAfterSeconds,
+          };
+        },
+        releaseRateSlot: async (slotId) => {
+          const numericSlotId = Number(slotId);
+          if (!Number.isSafeInteger(numericSlotId) || numericSlotId <= 0) {
+            return;
+          }
+          try {
+            await releaseOutboundRateSlotV2({
+              slotId: numericSlotId,
+              connectionId: row.id,
+              definitivelyUnsent: true,
+            });
+          } catch {
+            console.error("[instadm/inbox] releaseOutboundRateSlotV2 failed", {
+              connectionId: row.id,
+              slotId: numericSlotId,
+            });
+          }
+        },
+        dispatchOutbound: ({ recipientId, text }) =>
+          dispatchOutboundViaProvider(provider, session, {
+            actionKind: "direct_message",
+            targetId: recipientId,
+            stepTag: "inbox_reply",
+            message: { text },
+          }),
+        onAuthFailure: async (dispatchRes) => {
+          try {
+            await markConnectionNeedsReauth({
+              workspaceId: ctx.workspaceId,
+              connectionId: row.id,
+              errorCode: dispatchRes.errorCode ?? "CHANNEL_NEEDS_REAUTH",
+              errorMessage: dispatchRes.sanitizedSummary,
+              actorUserId: ctx.userId,
+            });
+          } catch {
+            console.error("[instadm/inbox] markConnectionNeedsReauth failed", {
+              connectionId: row.id,
+            });
+          }
+        },
+        onRateLimited: async (dispatchRes) => {
+          if (!dispatchRes.cooldownSeconds) return;
+          const untilIso = new Date(
+            Date.now() + dispatchRes.cooldownSeconds * 1000
+          ).toISOString();
+          const { error: cdErr } = await adminDb
+            .from("instagram_connections")
+            .update({
+              cooldown_until: untilIso,
+              cooldown_reason: dispatchRes.errorCode || "RATE_LIMITED",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", row.id)
+            .eq("workspace_id", ctx.workspaceId);
+          if (cdErr) {
+            console.error("[instadm/inbox] cooldown update failed", {
+              connectionId: row.id,
+              code: cdErr.code,
+            });
+          }
+        },
+      },
+      {
+        conversationId,
+        recipientId: input.recipientId,
+        idempotencyKey: input.idempotencyKey,
+        text: input.text,
+      }
+    );
+  } catch (err) {
+    if (err instanceof InboxOperationError) {
+      throw new RouteAccessError(err.status, err.code, err.message, err.fields);
     }
-
-    const mapped = mapInboxDispatchFailure(dispatchRes);
-    throw new RouteAccessError(mapped.status, mapped.code, mapped.message);
+    throw err;
   }
-
-  const nowIso = new Date().toISOString();
-  const providerMessageId =
-    dispatchRes.providerMessageId || `msg_${Date.now()}`;
-
-  const adminDb = createAdminClient();
-  await adminDb.from("instadm_audit_logs").insert({
-    workspace_id: ctx.workspaceId,
-    actor_user_id: ctx.userId,
-    action: "inbox.message_sent",
-    target_type: "instagram_connection",
-    target_id: row.id,
-    metadata: {
-      provider_mode: row.provider_mode,
-      conversation_id: validated.conversationId,
-      recipient_id: validated.recipientId,
-      provider_message_id: providerMessageId,
-    },
-  });
-
-  return {
-    providerMessageId,
-    message: {
-      id: providerMessageId,
-      text: validated.text,
-      fromSelf: true,
-      createdAt: nowIso,
-    },
-  };
 }
 
 export async function simulateSandboxAccountEvent(

@@ -3,7 +3,7 @@ import { readBoundedJson } from "@/lib/server/http/bounded-body";
 import { handleRouteError, verifySameOrigin } from "@/lib/server/http/guard";
 import { requireInstadmWorkspaceAccess } from "@/lib/server/instadm/access";
 import {
-  listInstagramConversationMessages,
+  listInstagramConversationMessagesPage,
   sendInstagramConversationMessage,
 } from "@/lib/server/instadm/accounts/service";
 
@@ -13,15 +13,30 @@ export async function GET(
 ) {
   try {
     const { id, conversationId } = await context.params;
-    const workspaceId =
-      request.nextUrl.searchParams.get("workspaceId")?.trim() || undefined;
+    const sp = request.nextUrl.searchParams;
+    const workspaceId = sp.get("workspaceId")?.trim() || undefined;
+    const before = sp.get("before")?.trim() || undefined;
+    const rawLimit = Number(sp.get("limit") || "50");
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 100)
+      : 50;
     const ctx = await requireInstadmWorkspaceAccess({
       workspaceId,
       permission: "inbox.read",
     });
-    const messages = await listInstagramConversationMessages(ctx, id, conversationId);
+    const page = await listInstagramConversationMessagesPage(
+      ctx,
+      id,
+      conversationId,
+      { limit, before }
+    );
     return NextResponse.json(
-      { ok: true, messages },
+      {
+        ok: true,
+        messages: page.items,
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore,
+      },
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (error) {
@@ -46,7 +61,15 @@ export async function POST(
         ? body.workspaceId.trim()
         : undefined;
     const recipientId =
-      typeof body.recipientId === "string" ? body.recipientId : "";
+      typeof body.recipientId === "string" && body.recipientId.trim()
+        ? body.recipientId.trim()
+        : undefined;
+    const headerKey = request.headers.get("idempotency-key")?.trim();
+    const bodyKey =
+      typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim()
+        : undefined;
+    const idempotencyKey = headerKey || bodyKey;
     const text = typeof body.text === "string" ? body.text : "";
 
     const ctx = await requireInstadmWorkspaceAccess({
@@ -56,11 +79,15 @@ export async function POST(
 
     const result = await sendInstagramConversationMessage(ctx, id, conversationId, {
       recipientId,
+      idempotencyKey,
       text,
     });
     return NextResponse.json(
       { ok: true, ...result },
-      { status: 201, headers: { "Cache-Control": "private, no-store" } }
+      {
+        status: result.replayed ? 200 : 201,
+        headers: { "Cache-Control": "private, no-store" },
+      }
     );
   } catch (error) {
     return handleRouteError(error);

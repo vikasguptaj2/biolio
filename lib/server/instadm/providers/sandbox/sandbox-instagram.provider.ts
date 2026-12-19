@@ -1,6 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
-import type { Database, Json } from "@/src/types/database.types";
+import type { Json } from "@/src/types/database.types";
 import { CONVERSA_LIMITS } from "@/lib/server/instagram/conversa-core";
 import { INSTAGRAM_PROVIDER_CAPABILITIES } from "@/lib/server/instadm/providers/instagram/core";
 import { ProviderError } from "@/lib/server/instadm/providers/errors";
@@ -32,7 +32,6 @@ import type {
 import { createAdminClient } from "@/lib/supabase/admin";
 
 type AdminDbClient = ReturnType<typeof createAdminClient>;
-type SandboxMessageRow = Database["public"]["Tables"]["instadm_sandbox_messages"]["Row"];
 
 /**
  * Stateful PostgreSQL-backed Sandbox Instagram Provider (`provider_mode = 'sandbox'`).
@@ -280,65 +279,192 @@ export class SandboxInstagramProvider implements ChannelProvider {
     });
   }
 
+  private encodeSandboxCursor(createdAt: string, id: string): string {
+    return Buffer.from(JSON.stringify({ t: createdAt, i: id }), "utf8").toString(
+      "base64url"
+    );
+  }
+
+  private decodeSandboxCursor(
+    raw: string | null | undefined
+  ): { createdAt: string; id: string } | null {
+    if (!raw || typeof raw !== "string") return null;
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(raw.trim(), "base64url").toString("utf8")
+      ) as { t?: unknown; i?: unknown };
+      if (typeof parsed.t !== "string" || typeof parsed.i !== "string") {
+        return null;
+      }
+      if (!Number.isFinite(Date.parse(parsed.t))) return null;
+      if (!/^[0-9a-f-]{36}$/i.test(parsed.i)) return null;
+      return { createdAt: parsed.t, id: parsed.i };
+    } catch {
+      return null;
+    }
+  }
+
+  public async listConversationsPage(
+    session: ChannelSession,
+    options?: { limit?: number; cursor?: string | null }
+  ): Promise<{
+    items: InstagramConversationSummary[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const limit = Math.min(Math.max(Math.trunc(options?.limit ?? 25), 1), 50);
+    const decoded = this.decodeSandboxCursor(options?.cursor);
+    const byConv = new Map<string, InstagramConversationSummary>();
+    let lastAnchor: { createdAt: string; id: string } | null = decoded;
+    let rawCursor = decoded;
+    let exhausted = false;
+    const rawPageSize = 250;
+    let scannedRows = 0;
+    const maxScanRows = 2000;
+
+    while (byConv.size < limit + 1 && scannedRows < maxScanRows && !exhausted) {
+      let query = this.adminDb
+        .from("instadm_sandbox_messages")
+        .select(
+          "id, conversation_id, recipient_external_id, recipient_username, message_text, created_at"
+        )
+        .eq("connection_id", session.connectionId)
+        .eq("workspace_id", session.workspaceId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(rawPageSize);
+
+      if (rawCursor) {
+        // Strict ISO timestamp + UUID validated above before constructing filter.
+        query = query.or(
+          `created_at.lt.${rawCursor.createdAt},and(created_at.eq.${rawCursor.createdAt},id.lt.${rawCursor.id})`
+        );
+      }
+
+      const { data: rows, error } = await query;
+      if (error || !rows || rows.length === 0) {
+        exhausted = true;
+        break;
+      }
+
+      scannedRows += rows.length;
+      for (const row of rows) {
+        rawCursor = { createdAt: row.created_at, id: row.id };
+        const convId =
+          row.conversation_id || `sbx_conv_${row.recipient_external_id}`;
+        if (byConv.has(convId)) continue;
+        byConv.set(convId, {
+          id: convId,
+          participant: {
+            id: row.recipient_external_id,
+            username: row.recipient_username || null,
+          },
+          lastMessage: row.message_text || null,
+          updatedAt: row.created_at,
+        });
+        if (byConv.size <= limit) {
+          lastAnchor = { createdAt: row.created_at, id: row.id };
+        }
+        if (byConv.size >= limit + 1) break;
+      }
+
+      if (rows.length < rawPageSize) {
+        exhausted = true;
+      }
+    }
+
+    const all = Array.from(byConv.values());
+    const hasMore = all.length > limit;
+    const items = all.slice(0, limit);
+    return {
+      items,
+      nextCursor:
+        hasMore && lastAnchor
+          ? this.encodeSandboxCursor(lastAnchor.createdAt, lastAnchor.id)
+          : null,
+      hasMore,
+    };
+  }
+
   public async listConversations(
     session: ChannelSession,
     limit = 25
   ): Promise<InstagramConversationSummary[]> {
-    const { data: rows, error } = await this.adminDb
-      .from("instadm_sandbox_messages")
-      .select("*")
-      .eq("connection_id", session.connectionId)
-      .eq("workspace_id", session.workspaceId)
-      .order("created_at", { ascending: false })
-      .limit(200);
+    const page = await this.listConversationsPage(session, { limit });
+    return page.items;
+  }
 
-    if (error || !rows) return [];
+  public async listMessagesPage(
+    session: ChannelSession,
+    conversationId: string,
+    options?: { limit?: number; beforeCursor?: string | null }
+  ): Promise<{
+    items: InstagramConversationMessage[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const limit = Math.min(Math.max(Math.trunc(options?.limit ?? 50), 1), 100);
+    const decoded = this.decodeSandboxCursor(options?.beforeCursor);
+    const recipientFromConv = conversationId.startsWith("sbx_conv_")
+      ? conversationId.slice("sbx_conv_".length)
+      : "";
 
-    const byConv = new Map<string, InstagramConversationSummary>();
-    for (const row of rows as SandboxMessageRow[]) {
-      const convId =
-        row.conversation_id || `sbx_conv_${row.recipient_external_id}`;
-      if (byConv.has(convId)) continue;
-      byConv.set(convId, {
-        id: convId,
-        participant: {
-          id: row.recipient_external_id,
-          username: row.recipient_username || null,
-        },
-        lastMessage: row.message_text || null,
-        updatedAt: row.created_at,
-      });
-      if (byConv.size >= limit) break;
+    const buildQuery = (filterByRecipient: boolean) => {
+      let q = this.adminDb
+        .from("instadm_sandbox_messages")
+        .select("id, provider_message_id, message_text, direction, created_at")
+        .eq("connection_id", session.connectionId)
+        .eq("workspace_id", session.workspaceId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(limit + 1);
+      q = filterByRecipient
+        ? q.eq("recipient_external_id", recipientFromConv)
+        : q.eq("conversation_id", conversationId);
+      if (decoded) {
+        q = q.or(
+          `created_at.lt.${decoded.createdAt},and(created_at.eq.${decoded.createdAt},id.lt.${decoded.id})`
+        );
+      }
+      return q;
+    };
+
+    const { data: exactRows, error: exactErr } = await buildQuery(false);
+    if (exactErr) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+    let rows = exactRows || [];
+    if (rows.length === 0 && recipientFromConv) {
+      const { data: fallbackRows } = await buildQuery(true);
+      rows = fallbackRows || [];
     }
 
-    return Array.from(byConv.values());
+    const hasMore = rows.length > limit;
+    const pageRowsDesc = rows.slice(0, limit);
+    const oldest = pageRowsDesc.at(-1);
+    const items = [...pageRowsDesc].reverse().map((row) => ({
+      id: row.provider_message_id || row.id,
+      text: row.message_text,
+      fromSelf: row.direction === "outbound",
+      createdAt: row.created_at,
+    }));
+
+    return {
+      items,
+      nextCursor:
+        hasMore && oldest
+          ? this.encodeSandboxCursor(oldest.created_at, oldest.id)
+          : null,
+      hasMore,
+    };
   }
 
   public async listMessages(
     session: ChannelSession,
     conversationId: string
   ): Promise<InstagramConversationMessage[]> {
-    const recipientFromConv = conversationId.startsWith("sbx_conv_")
-      ? conversationId.slice("sbx_conv_".length)
-      : conversationId;
-
-    const { data: rows } = await this.adminDb
-      .from("instadm_sandbox_messages")
-      .select("*")
-      .eq("connection_id", session.connectionId)
-      .eq("workspace_id", session.workspaceId)
-      .or(
-        `conversation_id.eq.${conversationId},recipient_external_id.eq.${recipientFromConv}`
-      )
-      .order("created_at", { ascending: true })
-      .limit(100);
-
-    return (rows || []).map((row) => ({
-      id: row.provider_message_id || row.id,
-      text: row.message_text,
-      fromSelf: row.direction === "outbound",
-      createdAt: row.created_at,
-    }));
+    const page = await this.listMessagesPage(session, conversationId, { limit: 100 });
+    return page.items;
   }
 
   public async sendPrivateReply(

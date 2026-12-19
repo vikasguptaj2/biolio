@@ -121,6 +121,17 @@ export async function GET(request: NextRequest) {
     results.deleted_maintenance_runs = Number(authCleanupTask?.metrics.deletedMaintenanceRuns ?? 0);
   }
 
+  const assetCleanupTask = maintSuite.results.abandoned_instadm_asset_cleanup;
+  if (assetCleanupTask?.claimed && assetCleanupTask.status === "failed") {
+    console.error("[jobs/purge] abandoned_instadm_asset_cleanup failed", { code: assetCleanupTask.errorCode });
+    failedSteps.push("abandoned_instadm_asset_cleanup");
+  }
+  const skippedMaintenanceTasks = [
+    privacyTask && !privacyTask.claimed ? "privacy_retention_cleanup" : null,
+    authCleanupTask && !authCleanupTask.claimed ? "expired_invite_oauth_cleanup" : null,
+    assetCleanupTask && !assetCleanupTask.claimed ? "abandoned_instadm_asset_cleanup" : null,
+  ].filter((v): v is string => v !== null);
+
   // 2. Purge expired raw analytics events via authoritative DB RPC (retention_expires_at < now())
   const analyticsPurge = await db.rpc("purge_expired_analytics");
   if (analyticsPurge.error) {
@@ -290,6 +301,7 @@ export async function GET(request: NextRequest) {
     completedTasks: maintSuite.completedTasks,
     failedTasks: maintSuite.failedTasks,
     skippedTasks: maintSuite.skippedTasks,
+    skippedTaskKeys: skippedMaintenanceTasks,
     budgetExceeded: maintSuite.budgetExceeded,
   };
 

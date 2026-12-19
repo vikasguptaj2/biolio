@@ -3,6 +3,7 @@ import { cache } from "react";
 import { CREATOR_PILOT } from "@/lib/creator-pilot";
 import type { WorkspaceMemberRole } from "@/lib/creator-auth-state";
 import {
+  evaluateDisabledModeBypass,
   evaluateInstadmAccess,
   type EvaluatedInstadmAccess,
   type InstadmFlagsSnapshot,
@@ -167,19 +168,22 @@ async function loadInstadmFlagsUncached(): Promise<{
     for (const row of data) {
       byKey.set(row.key, Boolean(row.is_enabled));
     }
+    if (INSTADM_FLAG_KEYS.some((key) => !byKey.has(key))) {
+      return { loaded: false, flags: emptyFlags };
+    }
 
     return {
       loaded: true,
       flags: {
-        instadmGlobalKillswitch: byKey.get("killswitch.instadm_global") ?? false,
+        instadmGlobalKillswitch: byKey.get("killswitch.instadm_global") === true,
         automationDispatchKillswitch:
-          byKey.get("killswitch.automation_dispatch") ?? false,
+          byKey.get("killswitch.automation_dispatch") === true,
         instagramWebhooksKillswitch:
-          byKey.get("killswitch.instagram_webhooks") ?? false,
+          byKey.get("killswitch.instagram_webhooks") === true,
         instadmSandboxEnabled:
-          byKey.get("feature.instadm_sandbox_enabled") ?? false,
+          byKey.get("feature.instadm_sandbox_enabled") === true,
         instagramAutomationEnabled:
-          byKey.get("feature.instagram_automation_enabled") ?? false,
+          byKey.get("feature.instagram_automation_enabled") === true,
       },
     };
   } catch {
@@ -378,23 +382,33 @@ export async function requireInstadmWorkspaceAccess(options?: {
   });
 
   if (!snapshot.allowed) {
-    // Global/platform killswitch and invalid configuration must NEVER be bypassed.
-    const canBypassDisabledMode =
-      Boolean(options?.allowInDisabledMode) &&
-      !snapshot.killswitchActive &&
-      (snapshot.denialCode === "INSTADM_DISABLED" ||
-        snapshot.denialCode === "SANDBOX_DISABLED" ||
-        snapshot.denialCode === "LIVE_MODE_LOCKED") &&
-      Boolean(snapshot.activeWorkspace) &&
-      snapshot.emailConfirmed &&
-      !snapshot.mfaRequired &&
-      snapshot.accountStatus === "active";
+    // Global/platform killswitch, invalid config, lifecycle status, and RBAC must NEVER be bypassed.
+    const bypassDecision = evaluateDisabledModeBypass({
+      allowInDisabledMode: Boolean(options?.allowInDisabledMode),
+      killswitchActive: snapshot.killswitchActive,
+      denialCode: snapshot.denialCode,
+      denialStatus: snapshot.denialStatus,
+      denialReason: snapshot.denialReason,
+      emailConfirmed: snapshot.emailConfirmed,
+      mfaRequired: snapshot.mfaRequired,
+      accountStatus: snapshot.accountStatus,
+      invalidWorkspaceSelection: snapshot.invalidWorkspaceSelection,
+      workspaceSelectionRequired: snapshot.workspaceSelectionRequired,
+      workspace: snapshot.activeWorkspace
+        ? {
+            status: snapshot.activeWorkspace.status,
+            instadmPaused: snapshot.activeWorkspace.instadmPaused,
+            role: snapshot.activeWorkspace.role,
+          }
+        : null,
+      requiredPermission: options?.permission,
+    });
 
-    if (!canBypassDisabledMode) {
+    if (!bypassDecision.allowed) {
       throw new RouteAccessError(
-        snapshot.denialStatus ?? 403,
-        snapshot.denialCode ?? "FORBIDDEN",
-        snapshot.denialReason ?? "InstaDM access denied."
+        bypassDecision.status,
+        bypassDecision.code,
+        bypassDecision.reason
       );
     }
   }

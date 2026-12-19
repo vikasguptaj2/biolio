@@ -501,9 +501,11 @@ test("3. Operating mode matrix fails closed for unknown modes, sandbox in prod, 
   assert.equal(parseStrictProviderMode("LIVE"), null);
   assert.equal(parseStrictProviderMode(""), null);
 
-  // access.ts must never bypass KILLSWITCH_ACTIVE via allowInDisabledMode
+  // access.ts must delegate disabled-mode bypass to policy-core, which never bypasses killswitchActive
   const accessSrc = readRel("lib/server/instadm/access.ts");
-  assert.match(accessSrc, /!snapshot\.killswitchActive/);
+  const policyCoreSrc = readRel("lib/instadm/policy-core.ts");
+  assert.match(accessSrc, /evaluateDisabledModeBypass\(/);
+  assert.match(policyCoreSrc, /!input\.allowInDisabledMode \|\| input\.killswitchActive/);
 });
 
 test("5. MFA recovery uses dedicated secret without admin/service fallback, checks current-session AMR & handles partial failures safely", async () => {

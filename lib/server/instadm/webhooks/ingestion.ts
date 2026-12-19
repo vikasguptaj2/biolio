@@ -74,21 +74,24 @@ export async function loadWebhookIngressFlags(
     for (const row of data) {
       byKey.set(row.key, Boolean(row.is_enabled));
     }
+    if (INGRESS_FLAG_KEYS.some((key) => !byKey.has(key))) {
+      return { flagsLoaded: false, flags: empty };
+    }
 
     return {
       flagsLoaded: true,
       flags: {
-        instadmGlobalKillswitch: byKey.get("killswitch.instadm_global") ?? false,
+        instadmGlobalKillswitch: byKey.get("killswitch.instadm_global") === true,
         automationDispatchKillswitch:
-          byKey.get("killswitch.automation_dispatch") ?? false,
+          byKey.get("killswitch.automation_dispatch") === true,
         instagramWebhooksKillswitch:
-          byKey.get("killswitch.instagram_webhooks") ?? false,
+          byKey.get("killswitch.instagram_webhooks") === true,
         instadmSandboxEnabled:
-          byKey.get("feature.instadm_sandbox_enabled") ?? false,
+          byKey.get("feature.instadm_sandbox_enabled") === true,
         instagramAutomationEnabled:
-          byKey.get("feature.instagram_automation_enabled") ?? false,
+          byKey.get("feature.instagram_automation_enabled") === true,
         instagramWebhookIngestionEnabled:
-          byKey.get("feature.instagram_webhook_ingestion_enabled") ?? false,
+          byKey.get("feature.instagram_webhook_ingestion_enabled") === true,
       },
     };
   } catch {

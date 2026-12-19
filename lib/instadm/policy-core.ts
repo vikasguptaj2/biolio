@@ -428,6 +428,127 @@ export function evaluateInstadmAccess(
   };
 }
 
+export interface DisabledModeBypassInput {
+  allowInDisabledMode: boolean;
+  killswitchActive: boolean;
+  denialCode: string | null;
+  denialStatus: number | null;
+  denialReason: string | null;
+  emailConfirmed: boolean;
+  mfaRequired: boolean;
+  accountStatus: string | null;
+  invalidWorkspaceSelection: boolean;
+  workspaceSelectionRequired: boolean;
+  workspace: {
+    status: string;
+    instadmPaused: boolean;
+    role: WorkspaceMemberRole;
+  } | null;
+  requiredPermission?: InstadmPermission;
+}
+
+export type DisabledModeBypassDecision =
+  | { allowed: true }
+  | { allowed: false; status: number; code: string; reason: string };
+
+/**
+ * Enforces non-mode identity, workspace-status, pause, and RBAC checks whenever
+ * a route opts into `allowInDisabledMode`. Operating-mode locks must NEVER
+ * bypass authorization or workspace lifecycle boundaries.
+ */
+export function evaluateDisabledModeBypass(
+  input: DisabledModeBypassInput
+): DisabledModeBypassDecision {
+  const fallback: DisabledModeBypassDecision = {
+    allowed: false,
+    status: input.denialStatus ?? 403,
+    code: input.denialCode ?? "FORBIDDEN",
+    reason: input.denialReason ?? "InstaDM access denied.",
+  };
+
+  if (!input.allowInDisabledMode || input.killswitchActive) {
+    return fallback;
+  }
+
+  const isModeLockOnly =
+    input.denialCode === "INSTADM_DISABLED" ||
+    input.denialCode === "SANDBOX_DISABLED" ||
+    input.denialCode === "LIVE_MODE_LOCKED";
+  if (!isModeLockOnly) {
+    return fallback;
+  }
+
+  if (!input.emailConfirmed) {
+    return {
+      allowed: false,
+      status: 403,
+      code: "EMAIL_UNVERIFIED",
+      reason: "Confirm your account email before accessing InstaDM.",
+    };
+  }
+  if (input.accountStatus !== "active") {
+    return {
+      allowed: false,
+      status: 403,
+      code: "ACCOUNT_SUSPENDED",
+      reason: "Your creator account is suspended or closed.",
+    };
+  }
+  if (input.mfaRequired) {
+    return {
+      allowed: false,
+      status: 403,
+      code: "MFA_REQUIRED",
+      reason: "Complete two-factor authenticator verification before continuing.",
+    };
+  }
+  if (input.invalidWorkspaceSelection) {
+    return {
+      allowed: false,
+      status: 403,
+      code: "WORKSPACE_ACCESS_DENIED",
+      reason: "Your selected workspace is no longer accessible. Select an authorized workspace.",
+    };
+  }
+  if (input.workspaceSelectionRequired || !input.workspace) {
+    return {
+      allowed: false,
+      status: 409,
+      code: "WORKSPACE_SELECTION_REQUIRED",
+      reason: "Select an active workspace before performing this operation.",
+    };
+  }
+  if (!["active", "past_due"].includes(input.workspace.status)) {
+    return {
+      allowed: false,
+      status: 403,
+      code: "WORKSPACE_SUSPENDED",
+      reason: "This workspace is currently suspended or closed.",
+    };
+  }
+  if (input.workspace.instadmPaused) {
+    return {
+      allowed: false,
+      status: 403,
+      code: "WORKSPACE_INSTADM_PAUSED",
+      reason: "InstaDM operations are paused for this workspace.",
+    };
+  }
+  if (
+    input.requiredPermission &&
+    !hasInstadmPermission(input.workspace.role, input.requiredPermission)
+  ) {
+    return {
+      allowed: false,
+      status: 403,
+      code: "FORBIDDEN",
+      reason: `Missing workspace permission: ${input.requiredPermission}.`,
+    };
+  }
+
+  return { allowed: true };
+}
+
 export interface WebhookIngestionFlagsSnapshot extends InstadmFlagsSnapshot {
   instagramWebhookIngestionEnabled: boolean;
 }
