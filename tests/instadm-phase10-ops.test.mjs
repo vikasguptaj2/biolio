@@ -7,13 +7,14 @@ import { fileURLToPath } from "node:url";
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(WEB_ROOT, rel), "utf8");
 
-test("Phase 10.8 DPDP export detects silent truncation explicitly via limit+1 and export_meta", () => {
+test("Phase 10.8 DPDP export uses bounded <=500 pagination with exact counts and export_meta", () => {
   const src = read("app/api/account/export/route.ts");
   assert.match(src, /export_meta:/);
   assert.match(src, /truncated_tables:\s*truncatedTables/);
   assert.match(src, /complete:\s*truncatedTables\.length === 0/);
-  assert.match(src, /\.limit\(501\)/);
-  assert.match(src, /\.limit\(1001\)/);
+  assert.match(src, /fetchBoundedExportPages/);
+  assert.match(src, /instadm_export_manual_message_sends/);
+  assert.equal(/\.limit\(1001\)/.test(src), false);
   assert.equal(/\.limit\(500\)/.test(src), false);
   assert.equal(/\.limit\(1000\)/.test(src), false);
 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { assertLocalSupabaseEnv } from "./lib/local-env-guard.mjs";
+import { fetchBoundedExportPages } from "../lib/server/account/export-core.ts";
 
 const require = createRequire(import.meta.url);
 const { createClient } = require("@supabase/supabase-js");
@@ -349,6 +350,108 @@ async function run() {
     });
     assert.ifError(reacquired.error);
     assert.equal(reacquired.data?.allowed, true, "Releasing 1 unsent slot must reopen strictly 1 slot");
+
+    console.log("5. Real PostgREST max_rows=1000 export completeness check (999, 1000, 1001, 1250 rows)...");
+    const { data: ruleRes, error: ruleErr } = await adminDb.rpc("instadm_save_automation_rule", {
+      p_workspace_id: ownerA.workspaceId,
+      p_actor_user_id: ownerA.userId,
+      p_connection_id: connRow.id,
+      p_name: "P10R Export Rule",
+      p_status: "ACTIVE",
+      p_trigger_type: "COMMENT",
+      p_post_scope: "ANY",
+      p_media_ids: [],
+      p_match_mode: "KEYWORDS",
+      p_keywords: ["EXP"],
+      p_whole_word: true,
+      p_once_per_contact: false,
+      p_response_config: {
+        publicReply: { enabled: false, variants: [] },
+        message: { text: "Hi", buttons: [{ label: "Open", url: "https://biolio.site/p10r" }] },
+        opening: { enabled: false, text: "", buttonLabel: "" },
+        followGate: { enabled: false, text: "", buttonLabel: "" },
+      },
+      p_tracked_links: [
+        {
+          position: 0,
+          slug: `P${stamp.replace(/[^a-zA-Z0-9]/g, "").slice(0, 7)}`,
+          label: "Open",
+          destination_url: "https://biolio.site/p10r",
+        },
+      ],
+      p_priority: 100,
+    });
+    assert.ifError(ruleErr);
+    const linkId = ruleRes?.tracked_links?.[0]?.id;
+    assert.ok(linkId, "Tracked link id required for export completeness check");
+
+    const seedClicks = async (count) => {
+      const batch = Array.from({ length: count }, (_, idx) => ({
+        workspace_id: ownerA.workspaceId,
+        link_id: linkId,
+        visitor_hash: `vh_${stamp}_${idx}_${crypto.randomBytes(2).toString("hex")}`,
+        clicked_at: new Date(Date.now() - idx * 1000).toISOString(),
+      }));
+      for (let i = 0; i < batch.length; i += 250) {
+        const { error: insErr } = await adminDb
+          .from("instadm_link_clicks")
+          .insert(batch.slice(i, i + 250));
+        assert.ifError(insErr);
+      }
+    };
+
+    const checkExportCounts = async (expectedTotal, expectedTruncated) => {
+      const res = await fetchBoundedExportPages({
+        cap: 1000,
+        fetchPage: (from, to, wantCount) =>
+          adminDb
+            .from("instadm_link_clicks")
+            .select(
+              "id, link_id, version_link_id, delivery_id, action_id, click_attribution_kind, is_bot_suspected, clicked_at",
+              wantCount ? { count: "exact" } : undefined
+            )
+            .eq("workspace_id", ownerA.workspaceId)
+            .order("clicked_at", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, to),
+      });
+      assert.ifError(res.error);
+      assert.equal(res.totalCount, expectedTotal, `Expected totalCount=${expectedTotal}`);
+      assert.equal(
+        res.data.length,
+        Math.min(expectedTotal, 1000),
+        `Expected ${Math.min(expectedTotal, 1000)} exported rows for total=${expectedTotal}`
+      );
+      assert.equal(
+        res.truncated,
+        expectedTruncated,
+        `Expected truncated=${expectedTruncated} for total=${expectedTotal}`
+      );
+      assert.equal(new Set(res.data.map((r) => r.id)).size, res.data.length);
+    };
+
+    await seedClicks(999);
+    await checkExportCounts(999, false);
+    await seedClicks(1); // 1000
+    await checkExportCounts(1000, false);
+    await seedClicks(1); // 1001 (previously silently reported complete=true under max_rows=1000!)
+    await checkExportCounts(1001, true);
+    await seedClicks(249); // 1250
+    await checkExportCounts(1250, true);
+
+    // Also verify manual message export RPC scopes strictly to ownerA and omits secrets
+    const { data: expRpc, error: expRpcErr } = await adminDb.rpc(
+      "instadm_export_manual_message_sends",
+      { p_workspace_id: ownerA.workspaceId, p_limit: 500, p_offset: 0 }
+    );
+    assert.ifError(expRpcErr);
+    assert.equal(expRpc?.ok, true);
+    assert.equal(expRpc?.total_count, 1);
+    const exportedSend = expRpc?.rows?.[0];
+    assert.ok(exportedSend);
+    assert.equal("idempotency_key" in exportedSend, false);
+    assert.equal("request_digest" in exportedSend, false);
+    assert.equal("recipient_external_id" in exportedSend, false);
 
     console.log("ALL_INSTADM_PHASE10_DB_CONCURRENCY_CHECKS_PASSED");
   } finally {
