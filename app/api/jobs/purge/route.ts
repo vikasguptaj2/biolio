@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { getServerEnv } from "@/lib/server/config/env";
-import { purgeExpiredInboundWebhookEvents } from "@/lib/server/instadm/webhooks/repository";
+import { runMaintenanceSuite } from "@/lib/server/instadm/maintenance/runner";
 import {
   cloudinaryAssetPublicId,
   destroyCloudinaryAuthenticatedAsset,
@@ -67,18 +67,25 @@ export async function GET(request: NextRequest) {
   const results: Record<string, number | null> = {};
   const failedSteps: string[] = [];
 
-  // 1. Purge Instagram webhook events where retention has expired (legacy + Phase 5 instadm_inbound_events)
-  const [webhookPurge, instadmInboundPurgeRes] = await Promise.all([
+  // 1. Purge Instagram webhook events & orchestrate InstaDM retention/cleanup tasks
+  const [webhookPurge, maintSuite] = await Promise.all([
     db
       .from("instagram_webhook_events")
       .delete({ count: "exact" })
       .lte("retention_expires_at", nowIso),
-    purgeExpiredInboundWebhookEvents(500, db)
-      .then((deleted) => ({ ok: true as const, deleted }))
-      .catch((err: unknown) => ({
-        ok: false as const,
-        code: err instanceof Error ? err.message : "PURGE_FAILED",
-      })),
+    runMaintenanceSuite(
+      {
+        taskKeys: [
+          "privacy_retention_cleanup",
+          "expired_invite_oauth_cleanup",
+          "abandoned_instadm_asset_cleanup",
+        ],
+        triggerSource: "cron_purge",
+        force: true,
+        budgetMs: 12_000,
+      },
+      db
+    ),
   ]);
   if (webhookPurge.error) {
     console.error("[jobs/purge] instagram_webhook_events failed", { code: webhookPurge.error.code });
@@ -87,12 +94,31 @@ export async function GET(request: NextRequest) {
   } else {
     results.purged_webhook_events = webhookPurge.count ?? 0;
   }
-  if (!instadmInboundPurgeRes.ok) {
-    console.error("[jobs/purge] instadm_inbound_events failed", { code: instadmInboundPurgeRes.code });
+
+  const privacyTask = maintSuite.results.privacy_retention_cleanup;
+  if (!privacyTask || (privacyTask.claimed && privacyTask.status === "failed")) {
+    console.error("[jobs/purge] instadm_inbound_events failed", { code: privacyTask?.errorCode ?? "PURGE_FAILED" });
     failedSteps.push("purged_instadm_inbound_events");
     results.purged_instadm_inbound_events = null;
   } else {
-    results.purged_instadm_inbound_events = instadmInboundPurgeRes.deleted;
+    results.purged_instadm_inbound_events = Number(
+      privacyTask.metrics.purged_instadm_inbound_events ?? 0
+    );
+  }
+
+  const authCleanupTask = maintSuite.results.expired_invite_oauth_cleanup;
+  if (authCleanupTask?.claimed && authCleanupTask.status === "failed") {
+    console.error("[jobs/purge] expired_invite_oauth_cleanup failed", { code: authCleanupTask.errorCode });
+    failedSteps.push("purged_expired_auth_and_invites");
+    results.deleted_oauth_nonces = null;
+    results.deleted_mfa_used_codes = null;
+    results.deleted_invitations = null;
+    results.deleted_maintenance_runs = null;
+  } else {
+    results.deleted_oauth_nonces = Number(authCleanupTask?.metrics.deletedOauthNonces ?? 0);
+    results.deleted_mfa_used_codes = Number(authCleanupTask?.metrics.deletedMfaUsedCodes ?? 0);
+    results.deleted_invitations = Number(authCleanupTask?.metrics.deletedInvitations ?? 0);
+    results.deleted_maintenance_runs = Number(authCleanupTask?.metrics.deletedMaintenanceRuns ?? 0);
   }
 
   // 2. Purge expired raw analytics events via authoritative DB RPC (retention_expires_at < now())
@@ -254,8 +280,18 @@ export async function GET(request: NextRequest) {
     results.purged_rate_limits = rateLimitsPurge.count ?? 0;
   }
 
-  const budgetExceeded = intentCleanup.deadlineExceeded || pendingDeleteRetry.deadlineExceeded;
+  const budgetExceeded =
+    intentCleanup.deadlineExceeded ||
+    pendingDeleteRetry.deadlineExceeded ||
+    maintSuite.budgetExceeded;
   const moreWorkLikely = intentCleanup.moreWorkLikely || pendingDeleteRetry.moreWorkLikely;
+  const maintenanceSummary = {
+    ok: maintSuite.ok,
+    completedTasks: maintSuite.completedTasks,
+    failedTasks: maintSuite.failedTasks,
+    skippedTasks: maintSuite.skippedTasks,
+    budgetExceeded: maintSuite.budgetExceeded,
+  };
 
   if (failedSteps.length > 0) {
     return NextResponse.json(
@@ -267,6 +303,7 @@ export async function GET(request: NextRequest) {
           ...pendingDeleteRetry.providerFailureReasons,
         ],
         purged: results,
+        maintenance: maintenanceSummary,
         budgetExceeded,
         moreWorkLikely,
         completed_at: new Date().toISOString(),
@@ -279,6 +316,7 @@ export async function GET(request: NextRequest) {
     {
       ok: true,
       purged: results,
+      maintenance: maintenanceSummary,
       budgetExceeded,
       moreWorkLikely,
       completed_at: new Date().toISOString(),

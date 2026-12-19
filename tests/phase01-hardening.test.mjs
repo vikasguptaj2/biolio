@@ -204,7 +204,12 @@ test("Public handle routes, analytics blogPostId, account export/delete, and Ins
   assert.match(igDisconnect, /disconnectInstagramAccount/);
 
   const igRefresh = readRel("app/api/jobs/refresh-tokens/route.ts");
-  assert.match(igRefresh, /refreshExpiringInstagramTokens/);
+  assert.match(igRefresh, /runMaintenanceTask/);
+  assert.match(igRefresh, /instagram_token_refresh/);
+  assert.match(
+    readRel("lib/server/instadm/maintenance/runner.ts"),
+    /refreshExpiringInstagramTokens/
+  );
 });
 
 test("App Router error/not-found boundaries and form label accessibility", () => {

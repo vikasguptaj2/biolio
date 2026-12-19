@@ -157,7 +157,7 @@ function Assert-ExternalHostsReachable([string[]]$hosts, [string]$reason) {
   }
 }
 
-$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e", "instadm_phase6_db", "instadm_phase6_e2e", "instadm_phase7_db", "instadm_phase7_e2e", "instadm_phase8_e2e")
+$allSuites = @("data_api", "auth_e2e", "bio_media_e2e", "media_concurrency", "batch02_product_e2e", "instadm_phase3_e2e", "instadm_phase4_e2e", "instadm_phase5_db", "instadm_phase5_e2e", "instadm_phase6_db", "instadm_phase6_e2e", "instadm_phase7_db", "instadm_phase7_e2e", "instadm_phase8_e2e", "instadm_phase9_e2e")
 $suiteScriptMap = @{
   data_api = "scripts\verify-data-api.mjs"
   auth_e2e = "scripts\verify-auth-e2e.mjs"
@@ -173,6 +173,7 @@ $suiteScriptMap = @{
   instadm_phase7_db = "scripts\verify-instadm-phase7-db.mjs"
   instadm_phase7_e2e = "scripts\verify-instadm-phase7-e2e.mjs"
   instadm_phase8_e2e = "scripts\verify-instadm-phase8-e2e.mjs"
+  instadm_phase9_e2e = "scripts\verify-instadm-phase9-e2e.mjs"
 }
 
 if ($StaticOnly) {
@@ -888,6 +889,16 @@ try {
                 "/api/instagram/accounts/00000000-0000-4000-8000-000000000000/webhook-status",
                 "/api/instagram/accounts/00000000-0000-4000-8000-000000000000/diagnostics",
                 "/l/warmtest"
+              )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
+            }
+            "instadm_phase9_e2e" {
+              foreach ($p in @(
+                "/signin", "/auth/continue", "/dashboard", "/dashboard/bio",
+                "/dashboard/automation", "/dashboard/automation/settings",
+                "/admin/login", "/admin/instadm", "/admin/settings",
+                "/privacy", "/privacy/data-deletion",
+                "/api/instadm/settings/notifications", "/api/admin/instadm/overview",
+                "/api/admin/settings/diagnostics"
               )) { if (-not $warmPaths.Contains($p)) { $warmPaths.Add($p) } }
             }
             "bio_media_e2e" {

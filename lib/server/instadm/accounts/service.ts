@@ -1,4 +1,5 @@
 import "server-only";
+import crypto from "node:crypto";
 import type { Database, Json } from "@/src/types/database.types";
 import { constantTimeCompare } from "@/lib/admin-auth";
 import { parseStrictProviderMode } from "@/lib/instadm/access-policy";
@@ -28,6 +29,8 @@ import {
   type SandboxSimulatedEventKind,
 } from "@/lib/server/instadm/webhooks/sandbox-fixtures";
 import { createPostbackToken } from "@/lib/server/instadm/engine/postback-token";
+import { executeTokenRefreshCandidateCore } from "@/lib/server/instadm/accounts/refresh-core";
+import { notifyWorkspaceAdminsBestEffort } from "@/lib/server/instadm/notifications/service";
 import {
   releaseOutboundRateSlotV2,
   takeOutboundRateSlotV2,
@@ -146,6 +149,7 @@ export interface TokenRefreshBatchResult {
   reencrypted: number;
   expired: number;
   conflicts: number;
+  backedOff?: number;
   failed: number;
   timestamp: string;
 }
@@ -1004,7 +1008,12 @@ export async function disconnectInstagramAccount(
   ctx: InstadmAuthorizedContext,
   rawConnectionId: string,
   reason = "creator_disconnected"
-): Promise<{ connectionId: string; pausedRulesCount: number }> {
+): Promise<{
+  connectionId: string;
+  pausedRulesCount: number;
+  canceledDeliveriesCount: number;
+  canceledJobsCount: number;
+}> {
   const connectionId = assertUuid(rawConnectionId);
   const adminDb = createAdminClient();
 
@@ -1028,6 +1037,10 @@ export async function disconnectInstagramAccount(
   return {
     connectionId,
     pausedRulesCount: Number(parsed.paused_rules_count || 0),
+    canceledDeliveriesCount: Number(parsed.canceled_deliveries || 0),
+    canceledJobsCount:
+      Number(parsed.canceled_outbound_jobs || 0) +
+      Number(parsed.canceled_inbound_jobs || 0),
   };
 }
 
@@ -1938,172 +1951,207 @@ export async function simulateSandboxAccountTap(
 
 /**
  * Concurrency-safe token refresh & key-rotation batch runner.
- * Excludes disconnected accounts, validates optimistic `token_version`,
- * re-encrypts keys when `INSTAGRAM_TOKEN_ENCRYPTION_KEY` rotated, and
- * marks expired/revoked tokens cleanly on `ProviderError('auth')`.
+ * Atomically claims per-account refresh leases, enforces optimistic `token_version`
+ * against revocation/reconnect races, re-encrypts keys when `INSTAGRAM_TOKEN_ENCRYPTION_KEY`
+ * rotated, marks auth failures `expired`, and backs off transient failures.
  */
 export async function refreshExpiringInstagramTokens(options?: {
   includeSandbox?: boolean;
+  rotationOnly?: boolean;
   limit?: number;
+  workerId?: string;
   liveProviderOverride?: ChannelProvider;
   sandboxProviderOverride?: ChannelProvider;
 }): Promise<TokenRefreshBatchResult> {
   const adminDb = createAdminClient();
   const limit = Math.min(Math.max(options?.limit ?? 50, 1), 100);
   const tenDaysIso = new Date(Date.now() + EXPIRING_SOON_MS).toISOString();
-
   const primaryKeyId = getPrimaryCredentialKeyId();
-  const expiryOrRotationFilters = [
-    `token_expires_at.lte.${tenDaysIso}`,
-    "token_expires_at.is.null",
-    "credential_key_id.is.null",
-  ];
-  if (primaryKeyId && /^[0-9a-f]{8}$/i.test(primaryKeyId)) {
-    expiryOrRotationFilters.push(`credential_key_id.neq.${primaryKeyId}`);
+  const workerId =
+    options?.workerId ||
+    `token-refresh-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+
+  const { data: claimData, error: claimError } = await adminDb.rpc(
+    "instadm_claim_token_refresh_candidates",
+    {
+      p_worker_id: workerId,
+      p_include_sandbox: Boolean(options?.includeSandbox),
+      p_primary_key_id: primaryKeyId ?? undefined,
+      p_expiring_before: tenDaysIso,
+      p_limit: limit,
+      p_lease_seconds: 120,
+      p_rotation_only: Boolean(options?.rotationOnly),
+    }
+  );
+
+  if (claimError) {
+    throw new RouteAccessError(
+      500,
+      "QUERY_FAILED",
+      "Failed to claim expiring Instagram token refresh candidates."
+    );
   }
 
-  let query = adminDb
-    .from("instagram_connections")
-    .select("*")
-    .eq("status", "connected")
-    .is("disconnected_at", null)
-    .or(expiryOrRotationFilters.join(","))
-    .limit(limit);
-
-  if (!options?.includeSandbox) {
-    query = query.eq("provider_mode", "live");
-  }
-
-  const { data: candidates, error } = await query;
-  if (error) {
-    throw new RouteAccessError(500, "QUERY_FAILED", "Failed to scan expiring Instagram tokens.");
-  }
+  const claimObj =
+    claimData && typeof claimData === "object" && !Array.isArray(claimData)
+      ? (claimData as Record<string, unknown>)
+      : {};
+  const candidates = Array.isArray(claimObj.claimed)
+    ? (claimObj.claimed as Array<Record<string, unknown>>)
+    : [];
 
   let refreshed = 0;
   let reencrypted = 0;
   let expired = 0;
   let conflicts = 0;
+  let backedOff = 0;
   let failed = 0;
 
-  for (const conn of candidates || []) {
+  const nodeEnv = getInstadmProviderEnv().nodeEnv;
+
+  for (const claimed of candidates) {
+    const connId = typeof claimed.id === "string" ? claimed.id : "";
+    const claimedVersion =
+      typeof claimed.token_version === "number" ? claimed.token_version : 0;
+    const consecutiveFailures =
+      typeof claimed.token_refresh_failures === "number"
+        ? claimed.token_refresh_failures
+        : 0;
+    if (!connId) continue;
+
     try {
-      const loaded = await fetchConnectionAndCredentials(conn.id);
-      if (
-        loaded.row.disconnected_at !== null ||
-        loaded.row.status !== "connected" ||
-        !loaded.hasCredentials
-      ) {
-        continue;
-      }
-
-      const unwrapped = decryptInstagramCredentials({
-        credentialsCiphertext: loaded.credentialsCiphertext,
-        legacyEncryptedBase64: loaded.legacyEncryptedBase64,
-      });
-
-      const isExpiring =
-        loaded.row.token_expires_at !== null &&
-        Date.parse(loaded.row.token_expires_at) <= Date.now() + EXPIRING_SOON_MS;
-
-      if (!isExpiring && !unwrapped.needsReencryption) {
-        continue;
-      }
-
-      const rowMode = parseStrictProviderMode(loaded.row.provider_mode);
-      if (!rowMode) {
-        failed += 1;
-        continue;
-      }
-      if (
-        rowMode === "sandbox" &&
-        getInstadmProviderEnv().nodeEnv === "production"
-      ) {
-        failed += 1;
-        continue;
-      }
-
-      const provider =
-        rowMode === "sandbox"
-          ? options?.sandboxProviderOverride ?? new SandboxInstagramProvider({ adminDb })
-          : options?.liveProviderOverride ?? createLiveInstagramProvider();
-
-      let nextAccessToken = unwrapped.payload.accessToken;
-      let nextExpiresAt = loaded.row.token_expires_at
-        ? new Date(loaded.row.token_expires_at)
-        : null;
-      let didProviderRefresh = false;
-
-      if (isExpiring) {
-        try {
-          const refreshedRes = await provider.refreshCredentials(unwrapped.payload);
-          nextAccessToken = refreshedRes.credentials.accessToken;
-          nextExpiresAt = refreshedRes.expiresAt;
-          didProviderRefresh = true;
-        } catch (err) {
-          if (err instanceof ProviderError && err.kind === "auth") {
-            await adminDb.rpc("instadm_update_connection_diagnostics", {
-              p_workspace_id: loaded.row.workspace_id,
-              p_connection_id: loaded.row.id,
-              p_status: "expired",
-              p_last_error_code: err.code,
-              p_last_error_category: "auth",
-              p_last_error_message: err.message,
-              p_audit_action: "channel.token_expired",
-            });
-            expired += 1;
-            continue;
-          }
-          failed += 1;
-          continue;
-        }
-      }
-
-      const nextEnvelope = encryptInstagramCredentials({
-        accessToken: nextAccessToken,
-        refreshToken: unwrapped.payload.refreshToken ?? null,
-        grantedScopes: unwrapped.payload.grantedScopes ?? loaded.row.granted_scopes,
-      });
-
-      const { data: rotateRes, error: rotateErr } = await adminDb.rpc(
-        "instadm_rotate_instagram_credentials",
+      const loaded = await fetchConnectionAndCredentials(connId);
+      const result = await executeTokenRefreshCandidateCore(
         {
-          p_connection_id: loaded.row.id,
-          p_expected_token_version: loaded.row.token_version,
-          p_credentials_ciphertext: nextEnvelope.ciphertext,
-          p_key_id: nextEnvelope.keyId,
-          p_key_version: nextEnvelope.keyVersion,
-          p_token_expires_at: nextExpiresAt?.toISOString() ?? undefined,
-          p_mark_refreshed: didProviderRefresh,
+          id: loaded.row.id,
+          workspaceId: loaded.row.workspace_id,
+          providerMode: loaded.row.provider_mode,
+          status: loaded.row.status,
+          disconnectedAt: loaded.row.disconnected_at,
+          hasCredentials: loaded.hasCredentials,
+          credentialsCiphertext: loaded.credentialsCiphertext,
+          legacyEncryptedBase64: loaded.legacyEncryptedBase64,
+          tokenExpiresAt: loaded.row.token_expires_at,
+          tokenVersion: claimedVersion || loaded.row.token_version,
+          grantedScopes: loaded.row.granted_scopes,
+          consecutiveFailures,
+        },
+        {
+          nodeEnv,
+          rotationOnly: options?.rotationOnly,
+          decryptCredentials: decryptInstagramCredentials,
+          encryptCredentials: encryptInstagramCredentials,
+          getProvider: (mode) =>
+            mode === "sandbox"
+              ? options?.sandboxProviderOverride ??
+                new SandboxInstagramProvider({ adminDb })
+              : options?.liveProviderOverride ?? createLiveInstagramProvider(),
+          rotateCredentials: async (params) => {
+            const { data: rotateRes, error: rotateErr } = await adminDb.rpc(
+              "instadm_rotate_instagram_credentials",
+              {
+                p_connection_id: params.connectionId,
+                p_expected_token_version: params.expectedTokenVersion,
+                p_credentials_ciphertext: params.ciphertext,
+                p_key_id: params.keyId,
+                p_key_version: params.keyVersion,
+                p_token_expires_at: params.tokenExpiresAt ?? undefined,
+                p_mark_refreshed: params.markRefreshed,
+              }
+            );
+            if (rotateErr) {
+              return { ok: false, code: rotateErr.code || "ROTATE_RPC_ERROR" };
+            }
+            const parsed =
+              rotateRes && typeof rotateRes === "object" && !Array.isArray(rotateRes)
+                ? (rotateRes as Record<string, unknown>)
+                : null;
+            return {
+              ok: parsed?.ok === true,
+              code: typeof parsed?.code === "string" ? parsed.code : null,
+            };
+          },
+          recordFailure: async (params) => {
+            const { data: failRes, error: failErr } = await adminDb.rpc(
+              "instadm_record_token_refresh_failure",
+              {
+                p_connection_id: params.connectionId,
+                p_expected_token_version: params.expectedTokenVersion,
+                p_error_code: params.errorCode,
+                p_error_category: params.errorCategory,
+                p_error_message: params.errorMessage,
+                p_is_auth_failure: params.isAuthFailure,
+                p_retry_after_seconds: params.retryAfterSeconds ?? undefined,
+              }
+            );
+            if (failErr) {
+              return { ok: false, code: failErr.code || "RECORD_FAILURE_ERROR" };
+            }
+            const parsed =
+              failRes && typeof failRes === "object" && !Array.isArray(failRes)
+                ? (failRes as Record<string, unknown>)
+                : null;
+            return {
+              ok: parsed?.ok === true,
+              code: typeof parsed?.code === "string" ? parsed.code : null,
+            };
+          },
         }
       );
 
-      if (rotateErr) {
-        failed += 1;
-        continue;
-      }
-      const parsedRotate = rotateRes as Record<string, unknown> | null;
-      if (!parsedRotate || parsedRotate.ok !== true) {
-        if (parsedRotate?.code === "VERSION_CONFLICT") {
-          conflicts += 1;
-        } else {
+      switch (result.outcome) {
+        case "rotated":
+          if (result.refreshed) refreshed += 1;
+          if (result.reencrypted) reencrypted += 1;
+          break;
+        case "expired":
+          expired += 1;
+          await notifyWorkspaceAdminsBestEffort(
+            {
+              workspaceId: loaded.row.workspace_id,
+              kind: "reauth_required",
+              connectionId: loaded.row.id,
+              handle: loaded.row.ig_username,
+              reason: "token_refresh_expired",
+            },
+            adminDb
+          );
+          break;
+        case "backed_off":
+          backedOff += 1;
           failed += 1;
-        }
-        continue;
+          break;
+        case "conflict":
+          conflicts += 1;
+          break;
+        case "failed":
+          failed += 1;
+          break;
+        case "skipped":
+        default:
+          // Release held claim cleanly without marking failure if not eligible
+          await adminDb
+            .from("instagram_connections")
+            .update({
+              token_refresh_lease_owner: null,
+              token_refresh_lease_expires_at: null,
+            })
+            .eq("id", connId)
+            .eq("token_refresh_lease_owner", workerId);
+          break;
       }
-
-      if (didProviderRefresh) refreshed += 1;
-      if (unwrapped.needsReencryption) reencrypted += 1;
     } catch {
       failed += 1;
     }
   }
 
   return {
-    scanned: (candidates || []).length,
+    scanned: candidates.length,
     refreshed,
     reencrypted,
     expired,
     conflicts,
+    backedOff,
     failed,
     timestamp: new Date().toISOString(),
   };
@@ -2112,6 +2160,8 @@ export async function refreshExpiringInstagramTokens(options?: {
 export async function handleMetaDeauthorizeSignedRequest(signedRequest: string): Promise<{
   ok: true;
   connectionsRevoked: number;
+  canceledDeliveries: number;
+  canceledJobs: number;
 }> {
   const env = getInstadmProviderEnv();
   if (!env.instagramAppSecret) {
@@ -2137,6 +2187,10 @@ export async function handleMetaDeauthorizeSignedRequest(signedRequest: string):
   return {
     ok: true,
     connectionsRevoked: Number(parsed?.connections_revoked || 0),
+    canceledDeliveries: Number(parsed?.canceled_deliveries || 0),
+    canceledJobs:
+      Number(parsed?.canceled_outbound_jobs || 0) +
+      Number(parsed?.canceled_inbound_jobs || 0),
   };
 }
 
@@ -2147,6 +2201,7 @@ export async function handleMetaDataDeletionSignedRequest(
   url: string;
   confirmation_code: string;
   connectionsRevoked: number;
+  duplicate: boolean;
 }> {
   const env = getInstadmProviderEnv();
   if (!env.instagramAppSecret) {
@@ -2177,9 +2232,14 @@ export async function handleMetaDataDeletionSignedRequest(
 
   const origin = publicSiteOrigin(requestOrigin);
   const parsed = data as Record<string, unknown> | null;
+  const resolvedCode =
+    typeof parsed?.confirmation_code === "string" && parsed.confirmation_code
+      ? parsed.confirmation_code
+      : confirmationCode;
   return {
-    url: `${origin}/privacy/data-deletion?code=${encodeURIComponent(confirmationCode)}`,
-    confirmation_code: confirmationCode,
+    url: `${origin}/privacy/data-deletion?code=${encodeURIComponent(resolvedCode)}`,
+    confirmation_code: resolvedCode,
     connectionsRevoked: Number(parsed?.connections_revoked || 0),
+    duplicate: parsed?.duplicate === true,
   };
 }

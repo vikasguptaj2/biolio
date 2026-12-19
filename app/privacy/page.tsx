@@ -26,7 +26,7 @@ export default function PrivacyPolicyPage() {
               Privacy Policy
             </h1>
             <p className="mt-4 text-sm sm:text-base text-[#776d79] leading-relaxed">
-              Last updated: November 6, 2026 &bull; Effective immediately for all Biolio users, visitors, and connected accounts.
+              Last updated: December 18, 2026 &bull; Effective immediately for all Biolio users, visitors, and connected accounts.
             </p>
           </div>
         </section>
@@ -123,7 +123,10 @@ export default function PrivacyPolicyPage() {
                   Public visitors can view only images included in your currently published portfolio snapshot. Unpublishing your website or removing an unused image revokes public access immediately.
                 </li>
                 <li>
-                  Optional Instagram webhook integrations are currently paused; any legacy webhook retention tables remain scheduled for automatic 30-day purge.
+                  <strong className="text-[#211b29]">Purpose-Isolated Media Storage:</strong> BioLink portfolio images (<code className="bg-[#f4efe7] px-1.5 py-0.5 rounded text-xs">biolio/workspaces/&lt;id&gt;/&lt;purpose&gt;</code>) and InstaDM assets (<code className="bg-[#f4efe7] px-1.5 py-0.5 rounded text-xs">biolio/workspaces/&lt;id&gt;/instadm/&lt;purpose&gt;</code>) are strictly isolated with dedicated upload reservations and automatic cleanup of expired unfinalized uploads.
+                </li>
+                <li>
+                  <strong className="text-[#211b29]">Bounded Retention &amp; Operational Alerts:</strong> Optional live Instagram integrations remain paused during pilot; webhook event payloads, completed queue rows, tracked link analytics, and notification deduplication hashes (SHA-256 without plaintext recipient logs) are automatically purged on bounded 30-to-90-day schedules, while statutory uncertain-delivery audit entries are safely retained for reconciliation.
                 </li>
                 <li>
                   We never sell creator content, visitor messages, or analytics data to third parties or train external models on private drafts.
@@ -141,7 +144,10 @@ export default function PrivacyPolicyPage() {
               </p>
               <ul className="list-disc pl-5 space-y-2 text-xs sm:text-sm">
                 <li>
-                  <strong className="text-[#211b29]">Portable JSON Export:</strong> Visit <Link href="/dashboard/settings" className="text-[#f36b3f] underline">Dashboard &rarr; Settings</Link> to download a complete JSON archive of your profile, portfolio content, articles, inquiries, and historical billing summary.
+                  <strong className="text-[#211b29]">Portable JSON Export:</strong> Visit <Link href="/dashboard/settings" className="text-[#f36b3f] underline">Dashboard &rarr; Settings</Link> to download a complete JSON archive of your profile, portfolio content, articles, inquiries, InstaDM workspace resources, and historical billing summary.
+                </li>
+                <li>
+                  <strong className="text-[#211b29]">Operational Notification Opt-Out:</strong> Configure alert categories and email language (<code className="bg-[#f4efe7] px-1.5 py-0.5 rounded text-xs">EN</code> / <code className="bg-[#f4efe7] px-1.5 py-0.5 rounded text-xs">ES</code>) per workspace inside Biolio&apos;s workspace settings, or manage your creator account via <Link href="/dashboard/settings" className="text-[#f36b3f] underline">Dashboard &rarr; Settings</Link>.
                 </li>
                 <li>
                   <strong className="text-[#211b29]">Full Account Closure:</strong> Initiate immediate workspace closure in Account Settings or email our Data Protection Officer at <a href="mailto:privacy@biolio.site" className="text-[#f36b3f] underline">privacy@biolio.site</a>. Closure unpublishes your public portfolio, revokes stored integration credentials, and anonymizes personal profile identifiers while preserving statutory audit and ledger records where required by law.

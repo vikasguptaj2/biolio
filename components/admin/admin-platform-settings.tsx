@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Save } from "lucide-react";
+import { Activity, Loader2, RefreshCw, Save, ShieldCheck } from "lucide-react";
+import { formatAdminUtc } from "@/lib/server/admin/instadm-control-core";
+import type { AdminSettingsDiagnosticsSnapshot } from "@/lib/server/admin/settings-diagnostics-core";
 
 interface SettingRow { key: string; value: unknown; version: number; updated_at: string }
 interface SettingsValue { enabled: boolean; message?: string }
@@ -17,6 +19,19 @@ async function fetchPlatformSettings(): Promise<SettingRow[]> {
   return payload.settings as SettingRow[];
 }
 
+async function fetchSettingsDiagnostics(): Promise<AdminSettingsDiagnosticsSnapshot> {
+  const response = await fetch("/api/admin/settings/diagnostics", {
+    cache: "no-store",
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload.diagnostics) {
+    throw new Error(
+      payload?.error?.message || "Integration diagnostics could not be loaded."
+    );
+  }
+  return payload.diagnostics as AdminSettingsDiagnosticsSnapshot;
+}
+
 export function AdminPlatformSettings() {
   const [settings, setSettings] = useState<SettingRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -24,6 +39,26 @@ export function AdminPlatformSettings() {
   const [reason, setReason] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Record<string, string>>({});
+  const [diagnostics, setDiagnostics] =
+    useState<AdminSettingsDiagnosticsSnapshot | null>(null);
+  const [diagLoading, setDiagLoading] = useState(true);
+  const [diagError, setDiagError] = useState<string | null>(null);
+
+  const loadDiagnostics = useCallback(async () => {
+    setDiagLoading(true);
+    setDiagError(null);
+    try {
+      setDiagnostics(await fetchSettingsDiagnostics());
+    } catch (caught) {
+      setDiagError(
+        caught instanceof Error
+          ? caught.message
+          : "Integration diagnostics could not be loaded."
+      );
+    } finally {
+      setDiagLoading(false);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -47,6 +82,21 @@ export function AdminPlatformSettings() {
       if (!cancelled) setError(caught instanceof Error ? caught.message : "Platform settings could not be loaded.");
     }).finally(() => {
       if (!cancelled) setLoading(false);
+    });
+    fetchSettingsDiagnostics().then((snap) => {
+      if (cancelled) return;
+      setDiagError(null);
+      setDiagnostics(snap);
+    }).catch((caught: unknown) => {
+      if (!cancelled) {
+        setDiagError(
+          caught instanceof Error
+            ? caught.message
+            : "Integration diagnostics could not be loaded."
+        );
+      }
+    }).finally(() => {
+      if (!cancelled) setDiagLoading(false);
     });
     return () => { cancelled = true; };
   }, []);
@@ -92,5 +142,84 @@ export function AdminPlatformSettings() {
       </section>;
     })}
     {!settings.length ? <p className="rounded-lg border border-dashed border-[#e5dcd1] bg-[#fffdf8] p-8 text-center text-xs text-[#7c727e]">No editable platform settings are configured.</p> : null}
+
+    <section className="space-y-4 rounded-lg border border-[#e5dcd1] bg-[#fffdf8] p-5 shadow-[0_8px_28px_rgba(33,27,41,0.055)]">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-[#b84a27]">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Non-Secret Configuration &amp; Provider Diagnostics
+          </div>
+          <h2 className="mt-1 text-base font-bold text-[#211b29]">
+            Integration &amp; platform readiness
+          </h2>
+          <p className="mt-0.5 text-xs text-[#5e5563]">
+            Verifies environment readiness and database connectivity without exposing secrets, keys, or tokens.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadDiagnostics()}
+          disabled={diagLoading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#ded5ca] bg-white px-3 py-1.5 text-[11px] font-bold text-[#211b29] hover:border-[#f36b3f] disabled:opacity-50"
+        >
+          {diagLoading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5 text-[#f36b3f]" />
+          )}
+          Recheck readiness
+        </button>
+      </div>
+
+      {diagError ? (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+          {diagError}
+        </div>
+      ) : diagnostics ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#eee8e0] bg-[#faf6f0] px-3 py-2 text-[11px] text-[#514754]">
+            <span className="inline-flex items-center gap-1.5 font-bold text-[#211b29]">
+              <Activity className="h-3.5 w-3.5 text-[#f36b3f]" />
+              Overall posture: {diagnostics.overallPosture}
+            </span>
+            <span>Observed {formatAdminUtc(diagnostics.observedAt)}</span>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {diagnostics.cards.map((card) => (
+              <div
+                key={card.id}
+                className="rounded-lg border border-[#eee8e0] bg-[#faf6f0] p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#5e5563]">
+                      {card.category}
+                    </div>
+                    <h3 className="mt-0.5 text-xs font-bold text-[#211b29]">
+                      {card.title}
+                    </h3>
+                  </div>
+                  <span className="shrink-0 rounded-full border border-[#ded5ca] bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#211b29]">
+                    {card.status}
+                  </span>
+                </div>
+                <p className="mt-2 text-[11px] text-[#514754]">{card.summary}</p>
+                <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 border-t border-[#e5dcd1] pt-2 text-[10px]">
+                  {Object.entries(card.details).map(([k, v]) => (
+                    <div key={k} className="truncate">
+                      <dt className="inline text-[#5e5563]">{k}: </dt>
+                      <dd className="inline font-mono font-semibold text-[#211b29]">
+                        {v === null ? "—" : String(v)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </section>
   </div>;
 }

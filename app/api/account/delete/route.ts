@@ -255,7 +255,14 @@ export async function POST(request: NextRequest) {
               }
               continue;
             }
-            // Solo secondary workspace owned only by this user: revoke IG creds, pause rules, close workspace.
+            // Solo secondary workspace owned only by this user: atomic DB InstaDM cleanup + preserve OUTCOME_UNKNOWN, then close workspace.
+            const { error: wsCleanupErr } = await db.rpc("instadm_cleanup_closed_workspace", {
+              p_workspace_id: row.workspace_id,
+              p_reason: "WORKSPACE_CLOSED",
+            });
+            if (wsCleanupErr) {
+              throw new Error("Could not clean up secondary workspace automation resources.");
+            }
             const { data: conns, error: connErr } = await db
               .from("instagram_connections")
               .select("id")
@@ -297,7 +304,7 @@ export async function POST(request: NextRequest) {
                 updated_at: nowIso,
               })
               .eq("workspace_id", row.workspace_id)
-              .in("status", ["PLANNED", "QUEUED", "PROCESSING", "AWAITING_RESPONSE"]);
+              .in("status", ["PLANNED", "QUEUED"]);
             await db
               .from("instadm_buffer_integrations")
               .delete()
@@ -360,6 +367,13 @@ export async function POST(request: NextRequest) {
           }
         },
         async disableAutomationRules(targetWorkspaceId, nowIso) {
+          const { error: wsCleanupErr } = await db.rpc("instadm_cleanup_closed_workspace", {
+            p_workspace_id: targetWorkspaceId,
+            p_reason: "WORKSPACE_CLOSED",
+          });
+          if (wsCleanupErr) {
+            throw new Error("Could not finalize InstaDM workspace closure cleanup.");
+          }
           const { error } = await db
             .from("automation_rules")
             .update({
@@ -385,7 +399,7 @@ export async function POST(request: NextRequest) {
               updated_at: nowIso,
             })
             .eq("workspace_id", targetWorkspaceId)
-            .in("status", ["PLANNED", "QUEUED", "PROCESSING", "AWAITING_RESPONSE"]);
+            .in("status", ["PLANNED", "QUEUED"]);
           await db
             .from("instadm_buffer_integrations")
             .delete()

@@ -2702,6 +2702,114 @@ export type Database = {
           }
         ]
       }
+      instadm_media_upload_intents: {
+        Row: {
+          actor_id: string
+          cleanup_claimed_at: string | null
+          created_at: string
+          id: string
+          purpose: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          actor_id: string
+          cleanup_claimed_at?: string | null
+          created_at?: string
+          id?: string
+          purpose: string
+          workspace_id: string
+        }
+        Update: {
+          actor_id?: string
+          cleanup_claimed_at?: string | null
+          created_at?: string
+          id?: string
+          purpose?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instadm_media_upload_intents_actor_id_fkey"
+            columns: ["actor_id"]
+            isOneToOne: false
+            referencedRelation: "user_profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instadm_media_upload_intents_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+      instadm_notification_preferences: {
+        Row: {
+          channel_disconnected_enabled: boolean
+          created_at: string
+          critical_failure_enabled: boolean
+          id: string
+          locale: string
+          token_expiring_enabled: boolean
+          updated_at: string
+          updated_by: string | null
+          user_id: string
+          weekly_digest_enabled: boolean
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          channel_disconnected_enabled?: boolean
+          created_at?: string
+          critical_failure_enabled?: boolean
+          id?: string
+          locale?: string
+          token_expiring_enabled?: boolean
+          updated_at?: string
+          updated_by?: string | null
+          user_id: string
+          weekly_digest_enabled?: boolean
+          workspace_id: string
+        }
+        Update: {
+          channel_disconnected_enabled?: boolean
+          created_at?: string
+          critical_failure_enabled?: boolean
+          id?: string
+          locale?: string
+          token_expiring_enabled?: boolean
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string
+          weekly_digest_enabled?: boolean
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "instadm_notification_preferences_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "user_profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instadm_notification_preferences_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "user_profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "instadm_notification_preferences_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
       instadm_once_per_contact: {
         Row: {
           contact_id: string
@@ -3168,11 +3276,15 @@ export type Database = {
           last_webhook_error_at: string | null
           last_webhook_received_at: string | null
           login_product: string
+          next_token_refresh_at: string | null
           profile_picture_url: string | null
           provider_mode: string
           status: Database["public"]['Enums']["ig_connection_status"]
           token_expires_at: string | null
           token_refresh_attempted_at: string | null
+          token_refresh_failures: number
+          token_refresh_lease_expires_at: string | null
+          token_refresh_lease_owner: string | null
           token_version: number
           updated_at: string
           webhook_duplicates_suppressed: number
@@ -3215,11 +3327,15 @@ export type Database = {
           last_webhook_error_at?: string | null
           last_webhook_received_at?: string | null
           login_product?: string
+          next_token_refresh_at?: string | null
           profile_picture_url?: string | null
           provider_mode?: string
           status?: Database["public"]['Enums']["ig_connection_status"]
           token_expires_at?: string | null
           token_refresh_attempted_at?: string | null
+          token_refresh_failures?: number
+          token_refresh_lease_expires_at?: string | null
+          token_refresh_lease_owner?: string | null
           token_version?: number
           updated_at?: string
           webhook_duplicates_suppressed?: number
@@ -3261,11 +3377,15 @@ export type Database = {
           last_webhook_error_at?: string | null
           last_webhook_received_at?: string | null
           login_product?: string
+          next_token_refresh_at?: string | null
           profile_picture_url?: string | null
           provider_mode?: string
           status?: Database["public"]['Enums']["ig_connection_status"]
           token_expires_at?: string | null
           token_refresh_attempted_at?: string | null
+          token_refresh_failures?: number
+          token_refresh_lease_expires_at?: string | null
+          token_refresh_lease_owner?: string | null
           token_version?: number
           updated_at?: string
           webhook_duplicates_suppressed?: number
@@ -4932,6 +5052,30 @@ export type Database = {
           workspace_id: string
         }[]
       }
+      instadm_claim_maintenance_task: {
+        Args: {
+          p_force?: boolean
+          p_lease_seconds?: number
+          p_task_key: string
+          p_trigger_source?: string
+          p_triggered_by_user_id?: string
+          p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_claim_notification_delivery: {
+        Args: {
+          p_connection_id?: string
+          p_dedup_key: string
+          p_locale: string
+          p_metadata?: Json
+          p_notification_kind: string
+          p_recipient_email_hash: string
+          p_user_id?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_claim_outbound_jobs: {
         Args: {
           p_batch_size?: number
@@ -5029,6 +5173,44 @@ export type Database = {
           workspace_id: string
         }[]
       }
+      instadm_claim_stale_media_upload_intents: {
+        Args: {
+          p_limit?: number
+          p_older_than: string
+        }
+        Returns: {
+          has_media_asset: boolean
+          id: string
+          purpose: string
+          workspace_id: string
+        }[]
+      }
+      instadm_claim_token_refresh_candidates: {
+        Args: {
+          p_expiring_before?: string
+          p_include_sandbox?: boolean
+          p_lease_seconds?: number
+          p_limit?: number
+          p_primary_key_id?: string
+          p_rotation_only?: boolean
+          p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_cleanup_closed_workspace: {
+        Args: {
+          p_reason?: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_cleanup_expired_auth_and_invites: {
+        Args: {
+          p_batch_limit?: number
+          p_run_retention_days?: number
+        }
+        Returns: Json
+      }
       instadm_close_team_workspace: {
         Args: {
           p_actor_user_id: string
@@ -5053,6 +5235,25 @@ export type Database = {
           p_ignore_reason?: string
           p_job_id: string
           p_lease_token: string
+          p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_complete_maintenance_task: {
+        Args: {
+          p_error_code?: string
+          p_error_summary?: string
+          p_failure_class?: string
+          p_fence_token: number
+          p_items_failed?: number
+          p_items_processed?: number
+          p_items_scanned?: number
+          p_lease_token: string
+          p_metrics?: Json
+          p_next_eligible_delay_seconds?: number
+          p_run_id: string
+          p_status: string
+          p_task_key: string
           p_worker_id: string
         }
         Returns: Json
@@ -5140,6 +5341,12 @@ export type Database = {
           p_workspace_id: string
         }
         Returns: Json
+      }
+      instadm_delete_media_upload_intents: {
+        Args: {
+          p_ids: (string)[]
+        }
+        Returns: number
       }
       instadm_disable_mfa: {
         Args: {
@@ -5295,11 +5502,38 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_finalize_media_upload: {
+        Args: {
+          p_actor_id: string
+          p_alt_text: string
+          p_bytes: number
+          p_cloudinary_asset_id: string
+          p_cloudinary_public_id: string
+          p_format: string
+          p_height: number
+          p_id: string
+          p_purpose: string
+          p_secure_url: string
+          p_width: number
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_finalize_mfa_recovery: {
         Args: {
           p_code_hash: string
           p_lease_id: string
           p_user_id: string
+        }
+        Returns: Json
+      }
+      instadm_finalize_notification_delivery: {
+        Args: {
+          p_delivery_id: string
+          p_provider: string
+          p_provider_message_id?: string
+          p_reason?: string
+          p_status: string
         }
         Returns: Json
       }
@@ -5361,6 +5595,22 @@ export type Database = {
       instadm_get_instagram_credentials: {
         Args: {
           p_connection_id: string
+        }
+        Returns: Json
+      }
+      instadm_get_keyring_rotation_status: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_primary_key_id?: string
+        }
+        Returns: Json
+      }
+      instadm_get_or_init_notification_preferences: {
+        Args: {
+          p_default_locale?: string
+          p_user_id: string
+          p_workspace_id: string
         }
         Returns: Json
       }
@@ -5456,6 +5706,13 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_list_and_claim_buffer_rotation: {
+        Args: {
+          p_limit?: number
+          p_primary_key_id: string
+        }
+        Returns: Json
+      }
       instadm_list_interrupted_mfa_recoveries: {
         Args: {
           p_limit?: number
@@ -5468,6 +5725,14 @@ export type Database = {
           recovery_stage: string
           user_id: string
         }[]
+      }
+      instadm_list_maintenance_overview: {
+        Args: {
+          p_actor_role_id: string
+          p_actor_user_id: string
+          p_run_limit?: number
+        }
+        Returns: Json
       }
       instadm_mark_dispatch_started: {
         Args: {
@@ -5548,6 +5813,13 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_purge_old_notification_deliveries: {
+        Args: {
+          p_batch_limit?: number
+          p_retention_days?: number
+        }
+        Returns: Json
+      }
       instadm_reclaim_expired_leases: {
         Args: Record<PropertyKey, never>
         Returns: Json
@@ -5558,6 +5830,16 @@ export type Database = {
       }
       instadm_reclaim_expired_leases_v3: {
         Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      instadm_reclaim_expired_maintenance_leases: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      instadm_reconcile_meta_data_deletion_requests: {
+        Args: {
+          p_limit?: number
+        }
         Returns: Json
       }
       instadm_reconcile_mfa_recovery: {
@@ -5629,6 +5911,18 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_record_token_refresh_failure: {
+        Args: {
+          p_connection_id: string
+          p_error_category?: string
+          p_error_code: string
+          p_error_message?: string
+          p_expected_token_version: number
+          p_is_auth_failure?: boolean
+          p_retry_after_seconds?: number
+        }
+        Returns: Json
+      }
       instadm_record_webhook_status: {
         Args: {
           p_channel_type?: string
@@ -5679,6 +5973,12 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_release_failed_media_upload_intents: {
+        Args: {
+          p_ids: (string)[]
+        }
+        Returns: undefined
+      }
       instadm_release_once_per_contact: {
         Args: {
           p_contact_id: string
@@ -5701,6 +6001,17 @@ export type Database = {
           p_fence_token: number
           p_job_id: string
           p_lease_token: string
+          p_worker_id: string
+        }
+        Returns: Json
+      }
+      instadm_renew_maintenance_lease: {
+        Args: {
+          p_fence_token: number
+          p_lease_seconds?: number
+          p_lease_token: string
+          p_run_id: string
+          p_task_key: string
           p_worker_id: string
         }
         Returns: Json
@@ -5778,6 +6089,14 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_reserve_media_upload: {
+        Args: {
+          p_actor_id: string
+          p_purpose: string
+          p_workspace_id: string
+        }
+        Returns: string
+      }
       instadm_reserve_outbound_dispatch: {
         Args: {
           p_action_kind: string
@@ -5810,6 +6129,16 @@ export type Database = {
         }
         Returns: Json
       }
+      instadm_rotate_buffer_credential: {
+        Args: {
+          p_expected_ciphertext: string
+          p_new_ciphertext: string
+          p_new_key_id: string
+          p_new_key_version?: number
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       instadm_rotate_instagram_credentials: {
         Args: {
           p_connection_id: string
@@ -5819,6 +6148,12 @@ export type Database = {
           p_key_version?: number
           p_mark_refreshed?: boolean
           p_token_expires_at?: string
+        }
+        Returns: Json
+      }
+      instadm_run_privacy_retention_cleanup: {
+        Args: {
+          p_batch_limit?: number
         }
         Returns: Json
       }
@@ -5979,6 +6314,19 @@ export type Database = {
           p_token_expires_at: string
           p_webhook_subscribed: boolean
           p_webhook_subscription_error: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      instadm_upsert_notification_preferences: {
+        Args: {
+          p_actor_id: string
+          p_channel_disconnected_enabled?: boolean
+          p_critical_failure_enabled?: boolean
+          p_locale?: string
+          p_token_expiring_enabled?: boolean
+          p_user_id: string
+          p_weekly_digest_enabled?: boolean
           p_workspace_id: string
         }
         Returns: Json

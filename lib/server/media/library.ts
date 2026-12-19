@@ -1,7 +1,10 @@
 import "server-only";
 import { articleImageIds } from "@/lib/blog-media";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { destroyCloudinaryAuthenticatedAsset } from "./cloudinary";
+import {
+  BIO_MEDIA_PURPOSES,
+  destroyCloudinaryAuthenticatedAsset,
+} from "./cloudinary";
 import { retireWorkspaceMediaAsset, type BeginMediaRetirementOutcome } from "./retire";
 
 type Item = Record<string, unknown>;
@@ -65,6 +68,7 @@ export async function getMediaLibrary(workspaceId: string, offset = 0, assetId?:
   const db = createAdminClient();
   let assetQuery = db.from("media_assets").select("id,purpose,secure_url,format,width,height,alt_text,resource_type,bytes,created_at")
       .eq("workspace_id",workspaceId).eq("resource_type","image").in("lifecycle_state",["finalized","published"])
+      .in("purpose", [...BIO_MEDIA_PURPOSES])
       .order("created_at",{ascending:false}).order("id").range(offset,offset+99);
   if (assetId) assetQuery = assetQuery.eq("id", assetId);
   const [assets, refs] = await Promise.all([

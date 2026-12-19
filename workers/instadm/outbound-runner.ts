@@ -3,6 +3,7 @@ import os from "node:os";
 import { CREATOR_PILOT } from "@/lib/creator-pilot";
 import { resolveArmedBufferAutomations } from "@/lib/server/instadm/buffer/service";
 import { resolvePendingNextPostScopes } from "@/lib/server/instadm/engine/scope-resolver";
+import { reclaimExpiredMaintenanceLeasesRpc } from "@/lib/server/instadm/maintenance/repository";
 import { runInboundEngineBatch } from "@/lib/server/instadm/queue/inbound-worker";
 import {
   reclaimExpiredWorkerLeases,
@@ -94,6 +95,7 @@ export async function runWorkerIteration(params: {
     null;
   if (params.includeReclaim) {
     reclaimed = await reclaimExpiredWorkerLeases(adminDb);
+    await reclaimExpiredMaintenanceLeasesRpc(adminDb).catch(() => null);
   }
 
   if (!safety.allowed || params.signal?.aborted) {

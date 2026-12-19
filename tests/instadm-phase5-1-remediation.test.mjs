@@ -1103,5 +1103,11 @@ test("10 & 11. Session verification relies exclusively on verified claims and MF
   ]) {
     assert.match(readRel(rel), /assertNoActiveMfaRecovery/, `${rel} must guard against concurrent recovery lock`);
   }
-  assert.match(readRel("app/api/jobs/reconcile/route.ts"), /reconcileInterruptedMfaRecoveries/);
+  const reconcileSrc = readRel("app/api/jobs/reconcile/route.ts");
+  assert.match(reconcileSrc, /runMaintenanceSuite/);
+  assert.match(reconcileSrc, /mfa_recovery_reconciliation/);
+  assert.match(
+    readRel("lib/server/instadm/maintenance/runner.ts"),
+    /reconcileInterruptedMfaRecoveries/
+  );
 });

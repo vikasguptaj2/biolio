@@ -15,6 +15,7 @@ import {
   Activity,
   BadgeDollarSign,
   BookOpenCheck,
+  Bot,
   FileSearch,
   Flag,
   KeyRound,
@@ -34,6 +35,7 @@ const coreAdminNavigation = [
   { href: "/admin/moderation", label: "Website moderation", permission: "bio.moderate", icon: BookOpenCheck },
   { href: "/admin/flags", label: "Feature flags", permission: "flags.manage", icon: Flag },
   { href: "/admin/settings", label: "Platform settings", permission: "settings.manage", icon: Settings2 },
+  { href: "/admin/instadm", label: "InstaDM control", permission: "automation.read", icon: Bot },
   { href: "/admin/health", label: "System health", permission: "system.health.read", icon: Activity },
   { href: "/admin/audit", label: "Audit & security", permission: "audit.read", icon: FileSearch },
 ];

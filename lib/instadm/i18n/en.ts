@@ -479,6 +479,7 @@ export const INSTADM_MESSAGES_EN: InstadmMessages = {
       workspaceRenamed: "Renamed workspace",
       workspaceClosed: "Closed team workspace",
       ownershipTransferred: "Transferred primary ownership",
+      notificationsUpdated: "Updated operational notification settings",
       memberInvited: "Invited workspace collaborator",
       invitationResent: "Rotated and resent workspace invite",
       invitationRevoked: "Revoked pending workspace invite",
@@ -509,6 +510,28 @@ export const INSTADM_MESSAGES_EN: InstadmMessages = {
       deliveryActionCanceled: "Canceled unsent delivery action",
       generic: "Recorded workspace activity",
     },
+    notificationsTitle: "Operational email notifications",
+    notificationsSubtitle:
+      "Configure which critical workspace and Instagram channel alerts you receive by email and choose your preferred email language.",
+    notificationsLanguageLabel: "Notification email language",
+    notificationsEmailConfiguredNote:
+      "Transactional email delivery is active for this Biolio instance. Duplicate alerts for the same channel event are automatically suppressed.",
+    notificationsEmailUnconfiguredNote:
+      "Email transport (Resend) is not configured in this local environment. Alert preferences are saved and deduplication checks run safely without sending real emails.",
+    notificationsTokenExpiringLabel: "Token expiration & reconnection alerts",
+    notificationsTokenExpiringDesc:
+      "Notify me when a connected Instagram token is nearing expiration or fails automatic renewal.",
+    notificationsChannelDisconnectedLabel: "Channel disconnect & Meta revocation alerts",
+    notificationsChannelDisconnectedDesc:
+      "Notify me if an Instagram channel is disconnected or revoked via Meta callbacks.",
+    notificationsCriticalFailureLabel: "Critical delivery & queue failure alerts",
+    notificationsCriticalFailureDesc:
+      "Notify me when an automation requires manual inspection in the Activity log.",
+    notificationsWeeklyDigestLabel: "Weekly workspace operational digest",
+    notificationsWeeklyDigestDesc:
+      "Receive a weekly summary of active channels, automation runs, and tracked link clicks.",
+    notificationsSaveButton: "Save alert preferences",
+    notificationsSavedSuccess: "Operational notification preferences saved.",
     dangerTitle: "Membership & workspace lifecycle",
     dangerBodyTeam:
       "Leave this team workspace anytime (when another Owner exists), or permanently close a team workspace without affecting your personal BioLink.",

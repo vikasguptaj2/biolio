@@ -272,10 +272,18 @@ export function createAdminErasureDeps(
       }
     },
     async disableAutomationRules(targetWorkspaceId, nowIso) {
+      const { error: cleanupErr } = await db.rpc("instadm_cleanup_closed_workspace", {
+        p_workspace_id: targetWorkspaceId,
+        p_reason: "WORKSPACE_CLOSED",
+      });
+      if (cleanupErr) {
+        throw new Error("Could not finalize InstaDM workspace closure cleanup.");
+      }
       const { error } = await db
         .from("automation_rules")
         .update({
           is_enabled: false,
+          status: "PAUSED",
           updated_at: nowIso,
         })
         .eq("workspace_id", targetWorkspaceId);

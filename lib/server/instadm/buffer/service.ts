@@ -31,6 +31,7 @@ import type {
 import {
   decryptCredentialEnvelope,
   encryptCredentialEnvelope,
+  getPrimaryCredentialKeyId,
 } from "@/lib/server/instadm/security/credentials";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -593,5 +594,94 @@ export async function resolveArmedBufferAutomations(options?: {
     boundCount,
     rateLimited,
     errors,
+  };
+}
+
+/**
+ * Incrementally re-encrypts Buffer integration credentials stored under old key IDs
+ * without touching external Buffer GraphQL endpoints or exposing plaintext secrets.
+ */
+export async function rotateBufferEncryptionKeys(options?: {
+  limit?: number;
+}): Promise<{
+  scanned: number;
+  reencrypted: number;
+  conflicts: number;
+  failed: number;
+}> {
+  const primaryKeyId = getPrimaryCredentialKeyId();
+  if (!primaryKeyId) {
+    return { scanned: 0, reencrypted: 0, conflicts: 0, failed: 0 };
+  }
+
+  const adminDb = createAdminClient();
+  const limit = Math.min(Math.max(options?.limit ?? 50, 1), 100);
+  const { data, error } = await adminDb.rpc("instadm_list_and_claim_buffer_rotation", {
+    p_primary_key_id: primaryKeyId,
+    p_limit: limit,
+  });
+
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new RouteAccessError(
+      500,
+      "BUFFER_ROTATION_QUERY_FAILED",
+      "Could not scan Buffer credentials for key rotation."
+    );
+  }
+
+  const items = Array.isArray((data as Record<string, unknown>).items)
+    ? ((data as Record<string, unknown>).items as Array<Record<string, unknown>>)
+    : [];
+
+  let reencrypted = 0;
+  let conflicts = 0;
+  let failed = 0;
+
+  for (const item of items) {
+    const workspaceId = typeof item.workspace_id === "string" ? item.workspace_id : "";
+    const cipher = typeof item.encrypted_api_key === "string" ? item.encrypted_api_key : "";
+    if (!workspaceId || !cipher) {
+      failed += 1;
+      continue;
+    }
+
+    try {
+      const unwrapped = decryptCredentialEnvelope(cipher);
+      const next = encryptCredentialEnvelope(unwrapped.plaintext);
+      const { data: rotRes, error: rotErr } = await adminDb.rpc(
+        "instadm_rotate_buffer_credential",
+        {
+          p_workspace_id: workspaceId,
+          p_expected_ciphertext: cipher,
+          p_new_ciphertext: next.ciphertext,
+          p_new_key_id: next.keyId,
+          p_new_key_version: next.keyVersion,
+        }
+      );
+      if (rotErr) {
+        failed += 1;
+        continue;
+      }
+      const rotObj =
+        rotRes && typeof rotRes === "object" && !Array.isArray(rotRes)
+          ? (rotRes as Record<string, unknown>)
+          : null;
+      if (rotObj?.ok === true) {
+        reencrypted += 1;
+      } else if (rotObj?.code === "VERSION_CONFLICT") {
+        conflicts += 1;
+      } else {
+        failed += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return {
+    scanned: items.length,
+    reencrypted,
+    conflicts,
+    failed,
   };
 }
