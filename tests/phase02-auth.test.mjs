@@ -559,8 +559,8 @@ test("DPDP account export column projections match database.types.ts schema pari
     "bio_published_versions does not have a created_at column"
   );
 
-  // Extract every `.from("table") ... .select("col1, col2, ...")` in app/api/account/export/route.ts
-  const queryPattern = /\.from\(\s*"([a-z0-9_]+)"\s*\)\s*\.select\(\s*"([^"]+)"\s*\)/g;
+  // Extract every `.from("table") ... .select("col1, col2, ...", ...)` in app/api/account/export/route.ts
+  const queryPattern = /\.from\(\s*"([a-z0-9_]+)"\s*\)\s*\.select\(\s*"([^"]+)"(?:\s*,\s*wantCount \? \{ count: "exact" \} : undefined)?\s*\)/g;
   const matches = Array.from(exportTs.matchAll(queryPattern));
   assert.equal(matches.length, 28, `Expected 28 export table queries, found ${matches.length}`);
 
